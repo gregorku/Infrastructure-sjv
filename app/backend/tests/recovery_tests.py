@@ -33,12 +33,6 @@ def month_start(stamp: datetime) -> date:
     return date(utc.year, utc.month, 1)
 
 
-def _previous_month(month: date) -> date:
-    if month.month == 1:
-        return date(month.year - 1, 12, 1)
-    return date(month.year, month.month - 1, 1)
-
-
 def ensure_partitions(conn, month: date):
     """Create month partitions as the bootstrap/maintenance-capable role."""
 
@@ -225,15 +219,11 @@ def insert_explicit_payload_item(conn, source_id, endpoint_id, device_id, payloa
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         stamp = datetime.now(timezone.utc).strftime("%H%M%S%f")
+        # Shared isolated DB may still hold intentionally corrupt accept-suite rows.
+        # Wipe ingest facts before creating this suite's fixtures (do not evaluate them).
+        _reset_ingest_rows_from_prior_suites(conn)
         source_id, endpoint_id, device_id = bootstrap_fixture(conn, stamp)
         try:
-            # Finish leftovers from earlier suites (e.g. ingest_accept) in hot-path months.
-            for month in (
-                month_start(datetime.now(timezone.utc)),
-                _previous_month(month_start(datetime.now(timezone.utc))),
-            ):
-                ensure_partitions(conn, month)
-                _drain_unfinished(conn, month)
             _first_page_zero_and_negative(conn, source_id, endpoint_id, device_id, stamp)
             _keyset_next_pages(conn, source_id, endpoint_id, device_id, stamp)
             _multi_item_and_existing_receipt(conn, source_id, endpoint_id, device_id, stamp)
@@ -452,8 +442,42 @@ def _injected_db_errors(conn, source_id, endpoint_id, device_id, stamp):
     print("PASS injected deadlock/serialization/connection handling")
 
 
+def _reset_ingest_rows_from_prior_suites(conn):
+    """Drop ingest rows left by earlier suites on the shared isolated database.
+
+    Recovery must not ``evaluate_item`` foreign unfinished fixtures: accept tests
+    intentionally leave identity-corrupt originals while asserting rollback.
+    Privileged TRUNCATE clears only ingest fact tables; catalog fixtures
+    (devices/endpoints/sources) are recreated by ``bootstrap_fixture``.
+    """
+
+    previous = conn.execute("SELECT current_user").fetchone()[0]
+    conn.execute("RESET ROLE")
+    conn.execute("SET ROLE sjv_owner")
+    try:
+        conn.execute(
+            """
+            TRUNCATE
+                ingest_message_keys,
+                ingest_receipts,
+                ingest_payload_items,
+                ingest_payloads,
+                ingest_dedup_candidates,
+                ingest_rejections
+            RESTART IDENTITY CASCADE
+            """
+        )
+    finally:
+        conn.execute("RESET ROLE")
+        if previous == "sjv_collector":
+            conn.execute("SET ROLE sjv_collector")
+
+
 def _drain_unfinished(conn, month):
-    """Finish every unfinished item in ``month`` so later tests start clean."""
+    """Finish every unfinished item in ``month`` so later tests start clean.
+
+    Only for unfinished items created by this recovery suite (consistent data).
+    """
 
     while True:
         batch = fetch_unfinished(conn, month, after=None, batch_size=100)

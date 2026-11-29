@@ -2292,6 +2292,21 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("receipt/R20 identity mismatch left a receipt after rollback")
     if _key_row(conn, source_id, "mqtt", bind_key) != bind_row:
         fail("receipt/R20 identity mismatch mutated R20")
+    # Restore receipt identity and finish aborted delivery for suite isolation.
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET msg_key = %s
+        WHERE id = %s AND partition_month = %s
+        """,
+        (bind_key, bind_first.receipt_id, bind_first.receipt_partition_month),
+    )
+    bind_done = evaluate_item(
+        conn, bind_next.payload_id, bind_next.payload_partition_month, 0
+    )
+    if bind_done.receipt_status != "duplicate_delivery":
+        fail(f"bind-mismatch cleanup evaluate wrong: {bind_done}")
     print("PASS O1 mismatched receipt identity aborts TX2")
 
     # Integrity: payload item identity must match R20 key
@@ -2344,7 +2359,25 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("item/R20 identity mismatch left a receipt after rollback")
     if _key_row(conn, source_id, "mqtt", item_bind_key) != item_row:
         fail("item/R20 identity mismatch mutated R20")
-    # keep receipt pointer consistent for later inspection
+    # Restore original item identity and finish aborted delivery for suite isolation.
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_payload_items
+        SET msg_key = %s
+        WHERE payload_id = %s AND payload_partition_month = %s AND item_index = 0
+        """,
+        (
+            item_bind_key,
+            item_seed.payload_id,
+            item_seed.payload_partition_month,
+        ),
+    )
+    item_done = evaluate_item(
+        conn, item_next.payload_id, item_next.payload_partition_month, 0
+    )
+    if item_done.receipt_status != "duplicate_delivery":
+        fail(f"item-bind cleanup evaluate wrong: {item_done}")
     _ = item_first
     print("PASS O1 mismatched payload item identity aborts TX2")
 
