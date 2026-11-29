@@ -2736,14 +2736,39 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
     print("PASS O1 short-circuit disagrees on namespace aborts TX2")
 
     # receipt source disagrees with envelope
+    # uq_ingest_sources_device: one device-kind source per device → use a separate device.
+    other_device_code = f"o1-sc-other-dev-{sc_key}"
+    bootstrap_sql(
+        conn,
+        """
+        INSERT INTO devices (code, kind, status)
+        VALUES (%s, 'esp32', 'active')
+        """,
+        (other_device_code,),
+    )
+    other_device_id = conn.execute(
+        "SELECT id FROM devices WHERE code = %s",
+        (other_device_code,),
+    ).fetchone()[0]
     other_source = conn.execute(
         """
         INSERT INTO ingest_sources (code, kind, device_id)
         VALUES (%s, 'device', %s)
         RETURNING id
         """,
-        (f"o1-sc-other-src-{sc_key}", device_id),
+        (f"o1-sc-other-src-{sc_key}", other_device_id),
     ).fetchone()[0]
+    if other_source == source_id:
+        fail("short-circuit source fixture did not create a distinct ingest_source")
+    payload_source = conn.execute(
+        """
+        SELECT ingest_source_id FROM ingest_payloads
+        WHERE id = %s AND partition_month = %s
+        """,
+        (sc_seed.payload_id, sc_seed.payload_partition_month),
+    ).fetchone()[0]
+    if payload_source != source_id:
+        fail("short-circuit fixture lost envelope source binding")
     bootstrap_sql(
         conn,
         """
