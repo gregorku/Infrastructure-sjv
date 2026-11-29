@@ -24,3 +24,5 @@ ALTER TABLE ingest_receipts ADD CONSTRAINT ck_ingest_receipts_status CHECK (
         'conflict'
     )
 );
+
+RESET ROLE;
