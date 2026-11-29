@@ -409,6 +409,7 @@ ingest_receipts = Table(
             "probable_duplicate",
             "needs_review",
             "duplicate_delivery",
+            "content_mismatch",
             "uncertain",
             "id_collision",
             "suspect_replay",
