@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 import psycopg
 from psycopg.errors import DeadlockDetected, SerializationFailure
 
-from sjv_ingest.contract import Envelope, Item
+from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
 from sjv_ingest.evaluator import evaluate_item
 from sjv_ingest.recovery import (
     RunAbort,
@@ -80,6 +80,28 @@ def mark_esp_queue_v1(conn, payload_id, partition_month):
     """Simulate trusted TX1 storing ``proof_basis = esp_queue_v1``."""
 
     set_proof_basis(conn, payload_id, partition_month, "esp_queue_v1")
+
+
+def esp_rx_time(**overrides):
+    values = {
+        "rx_instance_id": "9f3c51a07be2d410",
+        "rx_boot": 17,
+        "rx_uptime_ms": 104233,
+        "device_rx_unix_ms": 1_700_000_000_000,
+    }
+    values.update(overrides)
+    return SourceTime(**values)
+
+
+def esp_frame(**overrides):
+    values = {
+        "original": b"\x2a\x44",
+        "frame_format": "A",
+        "crc_included": True,
+        "rssi": -72,
+    }
+    values.update(overrides)
+    return Frame(**values)
 
 
 def item_proof_basis(conn, payload_id, partition_month, item_index=0):
@@ -439,6 +461,10 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
     month = month_start(datetime.now(timezone.utc))
     _drain_unfinished(conn, month)
     key = f"recv-priv-{stamp}"
+    # Same immutable content so the second delivery hits R20 UPDATE (duplicate_delivery).
+    priv_body = b"\x07priv-body-" + stamp.encode()
+    priv_rx = esp_rx_time()
+    priv_frame = esp_frame()
     first = accept(
         Envelope(
             source_id,
@@ -448,10 +474,12 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
             (
                 Item(
                     index=0,
-                    original=b"\x07priv-first-body",
+                    original=priv_body,
                     message_kind="raw_wmbus",
                     msg_key=key,
                     msg_key_namespace="mqtt",
+                    source_time=priv_rx,
+                    frame=priv_frame,
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -470,10 +498,12 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
             (
                 Item(
                     index=0,
-                    original=b"\x07priv-second-body",
+                    original=priv_body,
                     message_kind="raw_wmbus",
                     msg_key=key,
                     msg_key_namespace="mqtt",
+                    source_time=priv_rx,
+                    frame=priv_frame,
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -759,6 +789,8 @@ def _proof_basis_gate_recovery(conn, source_id, endpoint_id, device_id, stamp):
                     message_kind="raw_wmbus",
                     msg_key=esp_key,
                     msg_key_namespace="mqtt",
+                    source_time=esp_rx_time(),
+                    frame=esp_frame(),
                 ),
             ),
             endpoint_id=endpoint_id,

@@ -7,11 +7,15 @@ does not send a transport response and it does not enqueue decoder work.
 from dataclasses import dataclass, replace
 from datetime import date
 
+from sjv_ingest.esp_queue_immutable import esp_queue_immutable_v1
 from sjv_ingest.restore import load_envelope
 from sjv_ingest.tx import ingest_transaction
 from sjv_ingest.validate import INVALID_ITEM_INDEX, ValidationIssue, validate
 
 
+# Maps item ``message_kind`` → ``ingest_message_keys.message_kind``.
+# Required by schema: keys.message_kind is NOT NULL with CHECK enum that uses
+# ``telegram`` (not ``raw_wmbus``). This is not an O1 gate; see ``_allows_r20``.
 _KEY_MESSAGE_KIND = {
     "raw_wmbus": "telegram",
     "decoded": "decoded",
@@ -52,6 +56,8 @@ class EvaluationResult:
     ``outcome`` is the outcome of the first evaluation.  On a duplicate
     delivery it remains the original outcome so a transport adapter can
     construct the same application result after the transaction commits.
+    For ``content_mismatch``, ``receipt_status`` is ``content_mismatch`` while
+    ``outcome`` remains the original R20 outcome (R37-O1 D1 vs D2).
     """
 
     payload_id: int
@@ -79,8 +85,12 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
 
     R20 (``ingest_message_keys``) is opened only when the stored item has
     ``proof_basis = esp_queue_v1``, ``msg_key_namespace = mqtt``, and a valid
-    identity.  For that basis the R20 ``item_index`` is always 0; the receipt
+    identity, and the ``(namespace, msg_key)`` is not duplicated inside the
+    envelope.  For that basis the R20 ``item_index`` is always 0; the receipt
     keeps the TX1 ``item.index``.
+
+    ``ingest_message_keys.message_kind`` also requires a mapped kind (schema
+    NOT NULL + CHECK); unmapped kinds cannot open R20 without a schema change.
     """
 
     if not isinstance(item_index, int) or isinstance(item_index, bool) or item_index < 0:
@@ -106,6 +116,10 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
         if item is None:
             raise LookupError("stored item was not found")
 
+        duplicate_keys = _duplicate_msg_key_identities(envelope)
+        identity = _identity(item.msg_key, item.msg_key_namespace)
+        envelope_duplicate = identity is not None and identity in duplicate_keys
+
         # Validate only the selected item while retaining the stored envelope
         # metadata and authoritative server_received_at.
         selected = replace(envelope, items=(replace(item, index=0),))
@@ -116,9 +130,17 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
         first_status = "accepted" if not item_issues else "invalid"
         outcome = first_status
 
-        identity = _identity(item.msg_key, item.msg_key_namespace)
-        key_kind = None if identity is None else _KEY_MESSAGE_KIND.get(item.message_kind)
-        if identity is not None and key_kind is None:
+        if envelope_duplicate:
+            first_status = "invalid"
+            outcome = first_status
+
+        # R20 schema mapping applies only when the O1 gate would open R20.
+        # Unmapped kind must not alter validation for NULL/unknown proof_basis.
+        allows_r20 = _allows_r20(
+            item.proof_basis, item.msg_key, item.msg_key_namespace
+        )
+        key_kind = _r20_message_kind(item.message_kind) if allows_r20 else None
+        if allows_r20 and key_kind is None:
             first_status = "invalid"
             outcome = first_status
 
@@ -131,9 +153,7 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
             first_status,
         )
 
-        if not _allows_r20(
-            item.proof_basis, item.msg_key, item.msg_key_namespace, item.message_kind
-        ):
+        if envelope_duplicate or not allows_r20 or key_kind is None:
             return _result_without_key(
                 payload_id,
                 payload_partition_month,
@@ -144,7 +164,10 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
                 outcome,
             )
 
-        row = conn.execute(
+        # Fail closed before R20 writes if the current item is not hashable.
+        current_hash = esp_queue_immutable_v1(item)
+
+        inserted = conn.execute(
             """
             INSERT INTO ingest_message_keys (
                 ingest_source_id, msg_key_namespace, msg_key, item_index,
@@ -158,28 +181,12 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
             ON CONFLICT (
                 ingest_source_id, msg_key_namespace, msg_key, item_index
             )
-            DO UPDATE SET
-                last_received_at = GREATEST(
-                    COALESCE(
-                        ingest_message_keys.last_received_at,
-                        EXCLUDED.last_received_at
-                    ),
-                    EXCLUDED.last_received_at
-                ),
-                delivery_count = COALESCE(
-                    ingest_message_keys.delivery_count,
-                    1
-                ) + 1
+            DO NOTHING
             RETURNING
                 receipt_id,
                 receipt_partition_month,
                 delivery_count,
-                outcome,
-                (
-                    receipt_id IS NOT DISTINCT FROM %(receipt_id)s
-                    AND receipt_partition_month IS NOT DISTINCT FROM
-                        %(receipt_partition_month)s
-                ) AS first_delivery
+                outcome
             """,
             {
                 "ingest_source_id": envelope.ingest_source_id,
@@ -194,33 +201,224 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
             },
         ).fetchone()
 
-        original_receipt_id, original_receipt_month, _, original_outcome, first_delivery = row
-        receipt_status = first_status if first_delivery else "duplicate_delivery"
-        conn.execute(
-            """
-            UPDATE ingest_receipts
-            SET status = %(status)s
-            WHERE id = %(receipt_id)s
-              AND partition_month = %(receipt_partition_month)s
-            """,
-            {
-                "status": receipt_status,
-                "receipt_id": receipt_id,
-                "receipt_partition_month": receipt_month,
-            },
-        )
-        return EvaluationResult(
+        if inserted is not None:
+            original_receipt_id, original_receipt_month, _, original_outcome = inserted
+            return EvaluationResult(
+                payload_id,
+                payload_partition_month,
+                item.index,
+                receipt_id,
+                receipt_month,
+                first_status,
+                True,
+                original_outcome,
+                original_receipt_id,
+                original_receipt_month,
+            )
+
+        return _resolve_r20_conflict(
+            conn,
+            envelope,
+            item,
             payload_id,
             payload_partition_month,
-            item.index,
             receipt_id,
             receipt_month,
-            receipt_status,
-            bool(first_delivery),
-            original_outcome,
-            original_receipt_id,
-            original_receipt_month,
+            current_hash,
         )
+
+
+def _resolve_r20_conflict(
+    conn,
+    envelope,
+    item,
+    payload_id,
+    payload_partition_month,
+    receipt_id,
+    receipt_month,
+    current_hash,
+):
+    key = conn.execute(
+        """
+        SELECT
+            receipt_id,
+            receipt_partition_month,
+            delivery_count,
+            outcome
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %(ingest_source_id)s
+          AND msg_key_namespace = %(msg_key_namespace)s
+          AND msg_key = %(msg_key)s
+          AND item_index = %(item_index)s
+        FOR UPDATE
+        """,
+        {
+            "ingest_source_id": envelope.ingest_source_id,
+            "msg_key_namespace": item.msg_key_namespace,
+            "msg_key": item.msg_key,
+            "item_index": _ESP_QUEUE_R20_ITEM_INDEX,
+        },
+    ).fetchone()
+    if key is None:
+        raise LookupError("existing R20 key was not found after conflict")
+
+    original_receipt_id, original_receipt_month, _delivery_count, original_outcome = key
+    if original_receipt_id is None or original_receipt_month is None:
+        raise LookupError("original receipt for R20 key was not found")
+
+    original_item = _load_item_for_r20(
+        conn,
+        ingest_source_id=envelope.ingest_source_id,
+        msg_key_namespace=item.msg_key_namespace,
+        msg_key=item.msg_key,
+        receipt_id=original_receipt_id,
+        receipt_partition_month=original_receipt_month,
+    )
+    original_hash = esp_queue_immutable_v1(original_item)
+
+    if original_hash == current_hash:
+        updated = conn.execute(
+            """
+            UPDATE ingest_message_keys
+            SET
+                last_received_at = GREATEST(
+                    COALESCE(last_received_at, %(received_at)s),
+                    %(received_at)s
+                ),
+                delivery_count = COALESCE(delivery_count, 1) + 1
+            WHERE ingest_source_id = %(ingest_source_id)s
+              AND msg_key_namespace = %(msg_key_namespace)s
+              AND msg_key = %(msg_key)s
+              AND item_index = %(item_index)s
+            """,
+            {
+                "received_at": envelope.server_received_at,
+                "ingest_source_id": envelope.ingest_source_id,
+                "msg_key_namespace": item.msg_key_namespace,
+                "msg_key": item.msg_key,
+                "item_index": _ESP_QUEUE_R20_ITEM_INDEX,
+            },
+        )
+        _require_one_row(updated, "ingest_message_keys delivery_count update")
+        receipt_status = "duplicate_delivery"
+    else:
+        receipt_status = "content_mismatch"
+
+    updated_receipt = conn.execute(
+        """
+        UPDATE ingest_receipts
+        SET status = %(status)s
+        WHERE id = %(receipt_id)s
+          AND partition_month = %(receipt_partition_month)s
+        """,
+        {
+            "status": receipt_status,
+            "receipt_id": receipt_id,
+            "receipt_partition_month": receipt_month,
+        },
+    )
+    _require_one_row(updated_receipt, "ingest_receipts status update")
+    return EvaluationResult(
+        payload_id,
+        payload_partition_month,
+        item.index,
+        receipt_id,
+        receipt_month,
+        receipt_status,
+        False,
+        original_outcome,
+        original_receipt_id,
+        original_receipt_month,
+    )
+
+
+def _load_item_for_r20(
+    conn,
+    *,
+    ingest_source_id,
+    msg_key_namespace,
+    msg_key,
+    receipt_id,
+    receipt_partition_month,
+):
+    """Load the original item bound to an R20 key; abort on any identity mismatch."""
+
+    row = conn.execute(
+        """
+        SELECT
+            payload_id,
+            payload_partition_month,
+            item_index,
+            ingest_source_id,
+            msg_key,
+            msg_key_namespace
+        FROM ingest_receipts
+        WHERE id = %(receipt_id)s
+          AND partition_month = %(receipt_partition_month)s
+        """,
+        {
+            "receipt_id": receipt_id,
+            "receipt_partition_month": receipt_partition_month,
+        },
+    ).fetchone()
+    if row is None:
+        raise LookupError("original receipt for R20 key was not found")
+
+    (
+        payload_id,
+        payload_month,
+        item_index,
+        receipt_source_id,
+        receipt_msg_key,
+        receipt_namespace,
+    ) = row
+
+    if (
+        receipt_source_id != ingest_source_id
+        or receipt_namespace != msg_key_namespace
+        or receipt_msg_key != msg_key
+    ):
+        raise LookupError("original receipt identity does not match R20 key")
+
+    if payload_id is None or payload_month is None or item_index is None:
+        raise LookupError("original receipt is missing payload binding")
+
+    envelope = load_envelope(conn, payload_id, payload_month)
+    if envelope.ingest_source_id != ingest_source_id:
+        raise LookupError("original payload source does not match R20 key")
+
+    item = next(
+        (candidate for candidate in envelope.items if candidate.index == item_index),
+        None,
+    )
+    if item is None:
+        raise LookupError("original payload item for R20 key was not found")
+
+    if item.msg_key != msg_key or item.msg_key_namespace != msg_key_namespace:
+        raise LookupError("original payload item identity does not match R20 key")
+
+    if item.proof_basis != _ESP_QUEUE_PROOF_BASIS:
+        raise LookupError(
+            "original payload item proof_basis is not esp_queue_v1"
+        )
+
+    return item
+
+
+def _require_one_row(result, what):
+    count = result.rowcount
+    if count != 1:
+        raise RuntimeError(f"{what} affected {count} rows; expected exactly 1")
+
+
+def _duplicate_msg_key_identities(envelope):
+    counts = {}
+    for candidate in envelope.items:
+        identity = _identity(candidate.msg_key, candidate.msg_key_namespace)
+        if identity is None:
+            continue
+        counts[identity] = counts.get(identity, 0) + 1
+    return frozenset(identity for identity, count in counts.items() if count > 1)
 
 
 def _lock_tx1_item(conn, payload_id, payload_partition_month, item_index):
@@ -279,13 +477,27 @@ def _result_from_existing_receipt(
     ).fetchone()
     if stored is None:
         raise LookupError("stored item was not found")
-    proof_basis, item_msg_key, item_namespace, message_kind = stored
+    proof_basis, item_msg_key, item_namespace, _message_kind = stored
     if item_msg_key is None and msg_key is not None:
         item_msg_key = msg_key
     if item_namespace is None and msg_key_namespace is not None:
         item_namespace = msg_key_namespace
 
-    if not _allows_r20(proof_basis, item_msg_key, item_namespace, message_kind):
+    # S3 must be re-checked on short-circuit: never read R20 for in-envelope duplicates.
+    envelope = load_envelope(conn, payload_id, payload_partition_month)
+    identity = _identity(item_msg_key, item_namespace)
+    if identity is not None and identity in _duplicate_msg_key_identities(envelope):
+        return _result_without_key(
+            payload_id,
+            payload_partition_month,
+            item_index,
+            receipt_id,
+            receipt_month,
+            receipt_status,
+            receipt_status,
+        )
+
+    if not _allows_r20(proof_basis, item_msg_key, item_namespace):
         return _result_without_key(
             payload_id,
             payload_partition_month,
@@ -342,8 +554,8 @@ def _result_from_existing_receipt(
     )
 
 
-def _allows_r20(proof_basis, msg_key, msg_key_namespace, message_kind):
-    """R20 is only for the approved ESP queue proof basis on MQTT."""
+def _allows_r20(proof_basis, msg_key, msg_key_namespace):
+    """O1 R20 gate: esp_queue_v1 + mqtt namespace + valid msg_key."""
 
     if proof_basis != _ESP_QUEUE_PROOF_BASIS:
         return False
@@ -351,9 +563,13 @@ def _allows_r20(proof_basis, msg_key, msg_key_namespace, message_kind):
         return False
     if _identity(msg_key, msg_key_namespace) is None:
         return False
-    if _KEY_MESSAGE_KIND.get(message_kind) is None:
-        return False
     return True
+
+
+def _r20_message_kind(message_kind):
+    """Map item kind to ``ingest_message_keys.message_kind``, or None if unmappable."""
+
+    return _KEY_MESSAGE_KIND.get(message_kind)
 
 
 def _identity(msg_key, msg_key_namespace):
