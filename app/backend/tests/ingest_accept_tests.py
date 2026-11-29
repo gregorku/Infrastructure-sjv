@@ -2646,6 +2646,247 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("original-basis fixture corrupted first receipt")
     print("PASS O1 missing/wrong original proof_basis aborts TX2")
 
+    # Short-circuit integrity: disagreeing receipt vs item / broken R20 pointer
+    sc_key = "o1-sc-integrity"
+    sc_body = b"\x55-sc-integrity"
+    sc_seed = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        sc_key,
+        datetime(2026, 11, 24, 12, 0, tzinfo=timezone.utc),
+        sc_body,
+    )
+    sc_first = evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    sc_row = _key_row(conn, source_id, "mqtt", sc_key)
+    if sc_row != (1, "accepted", sc_first.receipt_id, 0):
+        fail(f"short-circuit integrity fixture R20 wrong: {sc_row}")
+
+    # repeated TX1 must not bump delivery_count
+    sc_again = evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    if sc_again != sc_first:
+        fail(f"short-circuit re-evaluate changed result: {sc_first} -> {sc_again}")
+    if _key_row(conn, source_id, "mqtt", sc_key) != sc_row:
+        fail("short-circuit re-evaluate changed delivery_count")
+    if _receipt_count_for_item(
+        conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0
+    ) != 1:
+        fail("short-circuit re-evaluate created another receipt")
+    print("PASS O1 short-circuit repeated TX1 keeps delivery_count")
+
+    # receipt msg_key disagrees with payload item
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET msg_key = %s
+        WHERE id = %s AND partition_month = %s
+        """,
+        (sc_key + "-receipt-tamper", sc_first.receipt_id, sc_first.receipt_partition_month),
+    )
+    try:
+        evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    except LookupError as exc:
+        if "msg_key" not in str(exc):
+            fail(f"short-circuit msg_key mismatch wrong error: {exc}")
+    else:
+        fail("short-circuit msg_key mismatch did not abort")
+    if _key_row(conn, source_id, "mqtt", sc_key) != sc_row:
+        fail("short-circuit msg_key mismatch mutated R20")
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET msg_key = %s
+        WHERE id = %s AND partition_month = %s
+        """,
+        (sc_key, sc_first.receipt_id, sc_first.receipt_partition_month),
+    )
+    print("PASS O1 short-circuit disagrees on msg_key aborts TX2")
+
+    # receipt namespace disagrees with payload item
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET msg_key_namespace = 'https'
+        WHERE id = %s AND partition_month = %s
+        """,
+        (sc_first.receipt_id, sc_first.receipt_partition_month),
+    )
+    try:
+        evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    except LookupError as exc:
+        if "msg_key_namespace" not in str(exc):
+            fail(f"short-circuit namespace mismatch wrong error: {exc}")
+    else:
+        fail("short-circuit namespace mismatch did not abort")
+    if _key_row(conn, source_id, "mqtt", sc_key) != sc_row:
+        fail("short-circuit namespace mismatch mutated R20")
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET msg_key_namespace = 'mqtt'
+        WHERE id = %s AND partition_month = %s
+        """,
+        (sc_first.receipt_id, sc_first.receipt_partition_month),
+    )
+    print("PASS O1 short-circuit disagrees on namespace aborts TX2")
+
+    # receipt source disagrees with envelope
+    other_source = conn.execute(
+        """
+        INSERT INTO ingest_sources (code, kind, device_id)
+        VALUES (%s, 'device', %s)
+        RETURNING id
+        """,
+        (f"o1-sc-other-src-{sc_key}", device_id),
+    ).fetchone()[0]
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET ingest_source_id = %s
+        WHERE id = %s AND partition_month = %s
+        """,
+        (other_source, sc_first.receipt_id, sc_first.receipt_partition_month),
+    )
+    try:
+        evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    except LookupError as exc:
+        if "ingest_source_id" not in str(exc):
+            fail(f"short-circuit source mismatch wrong error: {exc}")
+    else:
+        fail("short-circuit source mismatch did not abort")
+    if _key_row(conn, source_id, "mqtt", sc_key) != sc_row:
+        fail("short-circuit source mismatch mutated R20")
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_receipts
+        SET ingest_source_id = %s
+        WHERE id = %s AND partition_month = %s
+        """,
+        (source_id, sc_first.receipt_id, sc_first.receipt_partition_month),
+    )
+    print("PASS O1 short-circuit disagrees on source id aborts TX2")
+
+    # R20 points at missing original receipt
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = NULL, receipt_partition_month = NULL
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, sc_key),
+    )
+    try:
+        evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    except LookupError as exc:
+        if "original receipt" not in str(exc):
+            fail(f"short-circuit missing original receipt wrong error: {exc}")
+    else:
+        fail("short-circuit missing original receipt did not abort")
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = %s, receipt_partition_month = %s
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (
+            sc_first.receipt_id,
+            sc_first.receipt_partition_month,
+            source_id,
+            sc_key,
+        ),
+    )
+    print("PASS O1 short-circuit missing original receipt aborts TX2")
+
+    # R20 points at a foreign receipt with a different identity
+    decoy = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        "o1-sc-decoy",
+        datetime(2026, 11, 24, 12, 1, tzinfo=timezone.utc),
+        b"\x55-sc-decoy",
+    )
+    decoy_result = evaluate_item(conn, decoy.payload_id, decoy.payload_partition_month, 0)
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = %s, receipt_partition_month = %s
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (
+            decoy_result.receipt_id,
+            decoy_result.receipt_partition_month,
+            source_id,
+            sc_key,
+        ),
+    )
+    try:
+        evaluate_item(conn, sc_seed.payload_id, sc_seed.payload_partition_month, 0)
+    except LookupError as exc:
+        if "does not match R20" not in str(exc):
+            fail(f"short-circuit wrong-original-receipt wrong error: {exc}")
+    else:
+        fail("short-circuit R20 pointing at foreign receipt did not abort")
+    if _key_row(conn, source_id, "mqtt", sc_key)[0] != 1:
+        fail("short-circuit foreign receipt path mutated delivery_count")
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = %s, receipt_partition_month = %s
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (
+            sc_first.receipt_id,
+            sc_first.receipt_partition_month,
+            source_id,
+            sc_key,
+        ),
+    )
+    print("PASS O1 short-circuit R20 foreign receipt identity aborts TX2")
+
+    # Current TX1 still allows R20; original (seed) item loses esp_queue_v1 → abort
+    sc_dup = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        sc_key,
+        datetime(2026, 11, 24, 12, 2, tzinfo=timezone.utc),
+        sc_body,
+    )
+    sc_dup_result = evaluate_item(conn, sc_dup.payload_id, sc_dup.payload_partition_month, 0)
+    if sc_dup_result.receipt_status != "duplicate_delivery":
+        fail(f"short-circuit proof fixture duplicate wrong: {sc_dup_result}")
+    before_dup_count = _key_row(conn, source_id, "mqtt", sc_key)[0]
+    set_proof_basis(conn, sc_seed.payload_id, sc_seed.payload_partition_month, None)
+    try:
+        evaluate_item(conn, sc_dup.payload_id, sc_dup.payload_partition_month, 0)
+    except LookupError as exc:
+        if "proof_basis" not in str(exc):
+            fail(f"short-circuit bad original proof_basis wrong error: {exc}")
+    else:
+        fail("short-circuit bad original proof_basis did not abort")
+    if _key_row(conn, source_id, "mqtt", sc_key)[0] != before_dup_count:
+        fail("short-circuit bad original proof_basis mutated delivery_count")
+    mark_esp_queue_v1(conn, sc_seed.payload_id, sc_seed.payload_partition_month)
+    print("PASS O1 short-circuit bad original proof_basis aborts TX2")
+
     # 15: same msg_key text in different namespace is not S3
     ns_stored = accept(
         Envelope(

@@ -478,13 +478,19 @@ def _result_from_existing_receipt(
     if stored is None:
         raise LookupError("stored item was not found")
     proof_basis, item_msg_key, item_namespace, _message_kind = stored
-    if item_msg_key is None and msg_key is not None:
-        item_msg_key = msg_key
-    if item_namespace is None and msg_key_namespace is not None:
-        item_namespace = msg_key_namespace
+
+    # Integrity first: disagreeing filled fields are permanent corruption, not a merge.
+    envelope = load_envelope(conn, payload_id, payload_partition_month)
+    if ingest_source_id != envelope.ingest_source_id:
+        raise LookupError("receipt ingest_source_id does not match stored envelope")
+    item_msg_key = _require_agreeing_optional(
+        msg_key, item_msg_key, "msg_key"
+    )
+    item_namespace = _require_agreeing_optional(
+        msg_key_namespace, item_namespace, "msg_key_namespace"
+    )
 
     # S3 must be re-checked on short-circuit: never read R20 for in-envelope duplicates.
-    envelope = load_envelope(conn, payload_id, payload_partition_month)
     identity = _identity(item_msg_key, item_namespace)
     if identity is not None and identity in _duplicate_msg_key_identities(envelope):
         return _result_without_key(
@@ -536,6 +542,20 @@ def _result_from_existing_receipt(
         )
 
     original_receipt_id, original_receipt_month, outcome = key
+    if original_receipt_id is None or original_receipt_month is None:
+        raise LookupError("original receipt for R20 key was not found")
+
+    # Reuse the conflict-path integrity checks; short-circuit must not trust a
+    # dangling or rewritten R20 pointer.
+    _load_item_for_r20(
+        conn,
+        ingest_source_id=ingest_source_id,
+        msg_key_namespace=item_namespace,
+        msg_key=item_msg_key,
+        receipt_id=original_receipt_id,
+        receipt_partition_month=original_receipt_month,
+    )
+
     first_delivery = (
         original_receipt_id == receipt_id
         and original_receipt_month == receipt_month
@@ -552,6 +572,22 @@ def _result_from_existing_receipt(
         original_receipt_id,
         original_receipt_month,
     )
+
+
+def _require_agreeing_optional(receipt_value, item_value, field_name):
+    """Return the agreed optional identity field; abort if both are set and differ."""
+
+    if (
+        receipt_value is not None
+        and item_value is not None
+        and receipt_value != item_value
+    ):
+        raise LookupError(
+            f"receipt and payload item {field_name} disagree"
+        )
+    if item_value is not None:
+        return item_value
+    return receipt_value
 
 
 def _allows_r20(proof_basis, msg_key, msg_key_namespace):

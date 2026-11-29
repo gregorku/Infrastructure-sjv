@@ -8,6 +8,7 @@ from sjv_ingest.contract import Envelope, Item, SourceTime
 from sjv_ingest.evaluator import (
     _allows_r20,
     _duplicate_msg_key_identities,
+    _require_agreeing_optional,
     _require_one_row,
     _r20_message_kind,
 )
@@ -115,6 +116,16 @@ class EvaluatorO1UnitTest(unittest.TestCase):
             _require_one_row(_RowCount(0), "zero")
         with self.assertRaises(RuntimeError):
             _require_one_row(_RowCount(2), "many")
+
+    def test_require_agreeing_optional_rejects_filled_disagreement(self):
+        with self.assertRaises(LookupError):
+            _require_agreeing_optional("a", "b", "msg_key")
+        with self.assertRaises(LookupError):
+            _require_agreeing_optional("mqtt", "https", "msg_key_namespace")
+        self.assertEqual(_require_agreeing_optional("a", "a", "msg_key"), "a")
+        self.assertEqual(_require_agreeing_optional(None, "a", "msg_key"), "a")
+        self.assertEqual(_require_agreeing_optional("a", None, "msg_key"), "a")
+        self.assertIsNone(_require_agreeing_optional(None, None, "msg_key"))
 
 
 if __name__ == "__main__":
