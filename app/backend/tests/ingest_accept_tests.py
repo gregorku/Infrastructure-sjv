@@ -1873,7 +1873,7 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("missing original receipt left a receipt after rollback")
     if _key_row(conn, source_id, "mqtt", miss_receipt_key) != (1, "accepted", None, 0):
         fail("missing original receipt mutated R20 delivery_count")
-    # restore pointer so later tests stay clean
+    # restore pointer and finish the aborted delivery so later recovery is clean
     bootstrap_sql(
         conn,
         """
@@ -1889,6 +1889,11 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
             miss_receipt_key,
         ),
     )
+    orphan_done = evaluate_item(
+        conn, orphan.payload_id, orphan.payload_partition_month, 0
+    )
+    if orphan_done.receipt_status != "duplicate_delivery":
+        fail(f"miss-receipt cleanup evaluate wrong: {orphan_done}")
     print("PASS O1 missing original receipt rolls back TX2")
 
     # 10: missing original payload item → TX2 rollback
@@ -1941,6 +1946,47 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         0,
     ):
         fail("missing original payload item mutated R20")
+    # Restore deleted original item and finish aborted delivery for later recovery.
+    rx = esp_rx_time()
+    frame = esp_frame()
+    bootstrap_sql(
+        conn,
+        """
+        INSERT INTO ingest_payload_items (
+            partition_month, payload_id, payload_partition_month, item_index,
+            original, message_kind, msg_key, msg_key_namespace, proof_basis,
+            identifier_proven,
+            rx_instance_id, rx_boot, rx_uptime_ms, device_rx_unix_ms,
+            frame_original, frame_format, crc_included, rssi
+        ) VALUES (
+            %s, %s, %s, 0,
+            %s, 'raw_wmbus', %s, 'mqtt', 'esp_queue_v1',
+            false,
+            %s, %s, %s, %s,
+            %s, %s, %s, %s
+        )
+        """,
+        (
+            miss_item_seed.payload_partition_month,
+            miss_item_seed.payload_id,
+            miss_item_seed.payload_partition_month,
+            b"\x44-miss-item",
+            miss_item_key,
+            rx.rx_instance_id,
+            rx.rx_boot,
+            rx.rx_uptime_ms,
+            rx.device_rx_unix_ms,
+            frame.original,
+            frame.frame_format,
+            frame.crc_included,
+            frame.rssi,
+        ),
+    )
+    miss_item_done = evaluate_item(
+        conn, miss_item_next.payload_id, miss_item_next.payload_partition_month, 0
+    )
+    if miss_item_done.receipt_status != "duplicate_delivery":
+        fail(f"miss-item cleanup evaluate wrong: {miss_item_done}")
     print("PASS O1 missing original payload item rolls back TX2")
 
     # 11: original hash ValueError → TX2 rollback
@@ -1992,6 +2038,25 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         0,
     ):
         fail("original hash error mutated R20")
+    # Restore valid rx_instance_id and finish aborted delivery for later recovery.
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_payload_items
+        SET rx_instance_id = %s
+        WHERE payload_id = %s AND payload_partition_month = %s AND item_index = 0
+        """,
+        (
+            esp_rx_time().rx_instance_id,
+            hash_seed.payload_id,
+            hash_seed.payload_partition_month,
+        ),
+    )
+    hash_done = evaluate_item(
+        conn, hash_next.payload_id, hash_next.payload_partition_month, 0
+    )
+    if hash_done.receipt_status != "duplicate_delivery":
+        fail(f"hash-err cleanup evaluate wrong: {hash_done}")
     print("PASS O1 original hash error rolls back TX2")
 
     # 12: NULL proof_basis never reads/writes R20 (probe)
@@ -2350,6 +2415,12 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("zero-row receipt UPDATE mutated R20 (partial commit)")
     if zero_first.receipt_status != "accepted":
         fail("zero-row fixture corrupted original receipt")
+    zero_next_done = evaluate_item(
+        conn, zero_next.payload_id, zero_next.payload_partition_month, 0
+    )
+    if zero_next_done.receipt_status != "duplicate_delivery":
+        fail(f"zero-row receipt cleanup evaluate wrong: {zero_next_done}")
+    zero_row = _key_row(conn, source_id, "mqtt", zero_key)
     print("PASS O1 zero-row receipt UPDATE rolls back TX2 including R20 bump")
 
     class _ZeroKeysUpdate:
@@ -2398,6 +2469,11 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("zero-row keys UPDATE left a receipt after rollback")
     if _key_row(conn, source_id, "mqtt", zero_key) != zero_row:
         fail("zero-row keys UPDATE mutated R20")
+    zero_keys_done = evaluate_item(
+        conn, zero_keys_next.payload_id, zero_keys_next.payload_partition_month, 0
+    )
+    if zero_keys_done.receipt_status != "duplicate_delivery":
+        fail(f"zero-row keys cleanup evaluate wrong: {zero_keys_done}")
     print("PASS O1 zero-row keys UPDATE rolls back TX2 including new receipt")
 
     # Unmapped message_kind + esp_queue_v1 → invalid, no R20 (schema + O1 path)
@@ -2644,6 +2720,13 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("wrong original proof_basis mutated R20")
     if basis_first.receipt_status != "accepted":
         fail("original-basis fixture corrupted first receipt")
+    mark_esp_queue_v1(conn, basis_seed.payload_id, basis_seed.payload_partition_month)
+    for leftover in (basis_next, basis_wrong):
+        done = evaluate_item(
+            conn, leftover.payload_id, leftover.payload_partition_month, 0
+        )
+        if done.receipt_status != "duplicate_delivery":
+            fail(f"original-basis cleanup evaluate wrong: {done}")
     print("PASS O1 missing/wrong original proof_basis aborts TX2")
 
     # Short-circuit integrity: disagreeing receipt vs item / broken R20 pointer

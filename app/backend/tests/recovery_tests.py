@@ -33,6 +33,12 @@ def month_start(stamp: datetime) -> date:
     return date(utc.year, utc.month, 1)
 
 
+def _previous_month(month: date) -> date:
+    if month.month == 1:
+        return date(month.year - 1, 12, 1)
+    return date(month.year, month.month - 1, 1)
+
+
 def ensure_partitions(conn, month: date):
     """Create month partitions as the bootstrap/maintenance-capable role."""
 
@@ -221,6 +227,13 @@ def main():
         stamp = datetime.now(timezone.utc).strftime("%H%M%S%f")
         source_id, endpoint_id, device_id = bootstrap_fixture(conn, stamp)
         try:
+            # Finish leftovers from earlier suites (e.g. ingest_accept) in hot-path months.
+            for month in (
+                month_start(datetime.now(timezone.utc)),
+                _previous_month(month_start(datetime.now(timezone.utc))),
+            ):
+                ensure_partitions(conn, month)
+                _drain_unfinished(conn, month)
             _first_page_zero_and_negative(conn, source_id, endpoint_id, device_id, stamp)
             _keyset_next_pages(conn, source_id, endpoint_id, device_id, stamp)
             _multi_item_and_existing_receipt(conn, source_id, endpoint_id, device_id, stamp)
