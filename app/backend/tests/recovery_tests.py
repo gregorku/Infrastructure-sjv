@@ -57,6 +57,43 @@ def receipt_count_for_item(conn, payload_id, payload_month, item_index):
     ).fetchone()[0]
 
 
+def set_proof_basis(conn, payload_id, partition_month, proof_basis):
+    """Write stored ``proof_basis`` as bootstrap (collector cannot UPDATE items)."""
+
+    previous = conn.execute("SELECT current_user").fetchone()[0]
+    conn.execute("RESET ROLE")
+    try:
+        conn.execute(
+            """
+            UPDATE ingest_payload_items
+            SET proof_basis = %s
+            WHERE payload_id = %s AND payload_partition_month = %s
+            """,
+            (proof_basis, payload_id, partition_month),
+        )
+    finally:
+        if previous == "sjv_collector":
+            conn.execute("SET ROLE sjv_collector")
+
+
+def mark_esp_queue_v1(conn, payload_id, partition_month):
+    """Simulate trusted TX1 storing ``proof_basis = esp_queue_v1``."""
+
+    set_proof_basis(conn, payload_id, partition_month, "esp_queue_v1")
+
+
+def item_proof_basis(conn, payload_id, partition_month, item_index=0):
+    return conn.execute(
+        """
+        SELECT proof_basis FROM ingest_payload_items
+        WHERE payload_id = %s
+          AND payload_partition_month = %s
+          AND item_index = %s
+        """,
+        (payload_id, partition_month, item_index),
+    ).fetchone()[0]
+
+
 def unfinished_count(conn, partition_month):
     return len(fetch_unfinished(conn, partition_month, after=None, batch_size=10000))
 
@@ -173,6 +210,7 @@ def main():
             _concurrent_with_evaluator(conn, source_id, endpoint_id, device_id, stamp)
             _crash_and_rerun(conn, source_id, endpoint_id, device_id, stamp)
             _partition_restriction(conn, source_id, endpoint_id, device_id, stamp)
+            _proof_basis_gate_recovery(conn, source_id, endpoint_id, device_id, stamp)
         finally:
             conn.execute("RESET ROLE")
         print("PASS recovery integration suite")
@@ -413,7 +451,7 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
                     original=b"\x07priv-first-body",
                     message_kind="raw_wmbus",
                     msg_key=key,
-                    msg_key_namespace="https",
+                    msg_key_namespace="mqtt",
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -421,6 +459,7 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
         ),
         conn,
     )
+    mark_esp_queue_v1(conn, first.payload_id, first.payload_partition_month)
     evaluate_item(conn, first.payload_id, first.payload_partition_month, 0)
     second = accept(
         Envelope(
@@ -434,7 +473,7 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
                     original=b"\x07priv-second-body",
                     message_kind="raw_wmbus",
                     msg_key=key,
-                    msg_key_namespace="https",
+                    msg_key_namespace="mqtt",
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -442,6 +481,7 @@ def _insufficient_privilege_aborts(conn, source_id, endpoint_id, device_id, stam
         ),
         conn,
     )
+    mark_esp_queue_v1(conn, second.payload_id, second.payload_partition_month)
     leftover = fetch_unfinished(conn, month, after=None, batch_size=10000)
     target_ids = {
         (item.payload_id, item.payload_partition_month, item.item_index)
@@ -631,6 +671,151 @@ def _partition_restriction(conn, source_id, endpoint_id, device_id, stamp):
     if query.count("partition_month = %(partition_month)s") < 2:
         fail("SQL does not constrain items and receipts partitions explicitly")
     print("PASS partition restriction")
+
+
+def _proof_basis_gate_recovery(conn, source_id, endpoint_id, device_id, stamp):
+    month = month_start(datetime.now(timezone.utc))
+    _drain_unfinished(conn, month)
+
+    # Same TX1 identity with NULL proof_basis: recovery must keep basis and skip R20.
+    null_key = f"recv-null-gate-{stamp}"
+    null_stored = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime.now(timezone.utc),
+            b"\x0cnull-" + stamp.encode(),
+            (
+                Item(
+                    index=0,
+                    original=b"\x0cnull-body",
+                    message_kind="raw_wmbus",
+                    msg_key=null_key,
+                    msg_key_namespace="mqtt",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    if item_proof_basis(conn, null_stored.payload_id, month, 0) is not None:
+        fail("NULL recovery fixture did not keep proof_basis NULL after accept")
+    keys_before = conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = %s",
+        (null_key,),
+    ).fetchone()[0]
+    unfinished = fetch_unfinished(conn, month, after=None, batch_size=10000)
+    if not any(
+        item.payload_id == null_stored.payload_id and item.item_index == 0
+        for item in unfinished
+    ):
+        fail("NULL recovery fixture was not unfinished before recover")
+    metrics = recover_month(conn, month, batch_size=50)
+    if metrics.evaluated < 1:
+        fail(f"NULL recovery evaluated nothing: {metrics}")
+    if item_proof_basis(conn, null_stored.payload_id, month, 0) is not None:
+        fail("NULL recovery changed stored proof_basis")
+    if receipt_count_for_item(conn, null_stored.payload_id, month, 0) != 1:
+        fail("NULL recovery did not create a receipt")
+    if conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = %s",
+        (null_key,),
+    ).fetchone()[0] != keys_before:
+        fail("NULL recovery opened or changed R20")
+    null_first = evaluate_item(conn, null_stored.payload_id, month, 0)
+    if null_first.receipt_status != "accepted" or not null_first.first_delivery:
+        fail(f"NULL recovery short-circuit wrong: {null_first}")
+    if receipt_count_for_item(conn, null_stored.payload_id, month, 0) != 1:
+        fail("NULL recovery short-circuit created another receipt")
+    null_again = evaluate_item(conn, null_stored.payload_id, month, 0)
+    if null_again != null_first:
+        fail(f"NULL recovery idempotence broken: {null_first} -> {null_again}")
+    metrics_again = recover_month(conn, month, batch_size=50)
+    if any(
+        item.payload_id == null_stored.payload_id and item.item_index == 0
+        for item in fetch_unfinished(conn, month, after=None, batch_size=10000)
+    ):
+        fail("NULL item remained unfinished after recovery")
+    if metrics_again.evaluated != 0 and receipt_count_for_item(
+        conn, null_stored.payload_id, month, 0
+    ) != 1:
+        fail("second NULL recovery disturbed committed receipt")
+    print("PASS recovery NULL proof_basis keeps basis and creates receipt without R20")
+
+    # Same TX1 identity with esp_queue_v1: recovery alone must open R20 item_index=0.
+    _drain_unfinished(conn, month)
+    esp_key = f"recv-esp-gate-{stamp}"
+    esp_stored = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime.now(timezone.utc),
+            b"\x0cesp-" + stamp.encode(),
+            (
+                Item(
+                    index=0,
+                    original=b"\x0cesp-body",
+                    message_kind="raw_wmbus",
+                    msg_key=esp_key,
+                    msg_key_namespace="mqtt",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    mark_esp_queue_v1(conn, esp_stored.payload_id, esp_stored.payload_partition_month)
+    if item_proof_basis(conn, esp_stored.payload_id, month, 0) != "esp_queue_v1":
+        fail("esp recovery fixture lost proof_basis before recover")
+    if receipt_count_for_item(conn, esp_stored.payload_id, month, 0) != 0:
+        fail("esp recovery fixture already had a receipt")
+    if conn.execute(
+        """
+        SELECT count(*) FROM ingest_message_keys
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, esp_key),
+    ).fetchone()[0] != 0:
+        fail("esp recovery fixture already had R20")
+    metrics = recover_month(conn, month, batch_size=50)
+    if metrics.evaluated < 1:
+        fail(f"esp_queue_v1 recovery evaluated nothing: {metrics}")
+    if item_proof_basis(conn, esp_stored.payload_id, month, 0) != "esp_queue_v1":
+        fail("esp recovery changed stored proof_basis")
+    if receipt_count_for_item(conn, esp_stored.payload_id, month, 0) != 1:
+        fail("esp recovery did not create a receipt")
+    recovered = evaluate_item(conn, esp_stored.payload_id, month, 0)
+    if recovered.receipt_status != "accepted" or not recovered.first_delivery:
+        fail(f"esp recovery short-circuit wrong: {recovered}")
+    row = conn.execute(
+        """
+        SELECT item_index, delivery_count, outcome, receipt_id
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, esp_key),
+    ).fetchone()
+    if row != (0, 1, "accepted", recovered.receipt_id):
+        fail(f"esp recovery R20 wrong: {row}")
+    recovered_again = evaluate_item(conn, esp_stored.payload_id, month, 0)
+    if recovered_again != recovered:
+        fail(f"esp recovery idempotence broken: {recovered} -> {recovered_again}")
+    if conn.execute(
+        """
+        SELECT delivery_count FROM ingest_message_keys
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, esp_key),
+    ).fetchone()[0] != 1:
+        fail("esp recovery short-circuit changed delivery_count")
+    if receipt_count_for_item(conn, esp_stored.payload_id, month, 0) != 1:
+        fail("esp recovery short-circuit created another receipt")
+    print("PASS recovery esp_queue_v1 keeps basis and opens R20 item_index=0")
 
 
 if __name__ == "__main__":

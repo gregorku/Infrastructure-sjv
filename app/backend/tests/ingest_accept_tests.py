@@ -77,6 +77,44 @@ def one_item(original, **overrides):
     return (Item(**values),)
 
 
+def set_proof_basis(conn, payload_id, partition_month, proof_basis, item_indexes=None):
+    """Write stored ``proof_basis`` as bootstrap (collector cannot UPDATE items)."""
+
+    previous = conn.execute("SELECT current_user").fetchone()[0]
+    conn.execute("RESET ROLE")
+    try:
+        if item_indexes is None:
+            conn.execute(
+                """
+                UPDATE ingest_payload_items
+                SET proof_basis = %s
+                WHERE payload_id = %s AND payload_partition_month = %s
+                """,
+                (proof_basis, payload_id, partition_month),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE ingest_payload_items
+                SET proof_basis = %s
+                WHERE payload_id = %s AND payload_partition_month = %s
+                  AND item_index = ANY(%s)
+                """,
+                (proof_basis, payload_id, partition_month, list(item_indexes)),
+            )
+    finally:
+        if previous == "sjv_collector":
+            conn.execute("SET ROLE sjv_collector")
+
+
+def mark_esp_queue_v1(conn, payload_id, partition_month, item_indexes=None):
+    """Simulate trusted TX1 storing ``proof_basis = esp_queue_v1``."""
+
+    set_proof_basis(
+        conn, payload_id, partition_month, "esp_queue_v1", item_indexes=item_indexes
+    )
+
+
 def payload_count(conn, original):
     return conn.execute(
         "SELECT count(*) FROM ingest_payloads WHERE payload = %s",
@@ -321,7 +359,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
                     original=body,
                     message_kind="raw_wmbus",
                     msg_key="evaluator-key",
-                    msg_key_namespace="https",
+                    msg_key_namespace="mqtt",
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -329,6 +367,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
         ),
         conn,
     )
+    mark_esp_queue_v1(conn, stored.payload_id, stored.payload_partition_month)
     _evaluate_invalid_item_indexes(conn, stored)
     first = evaluate_item(conn, stored.payload_id, stored.payload_partition_month, 0)
     if (
@@ -355,7 +394,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
         SELECT first_received_at, last_received_at, delivery_count, outcome,
                receipt_id, receipt_partition_month, message_kind
         FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'evaluator-key' AND item_index = 0
         """,
         (source_id,),
@@ -384,7 +423,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
                     original=b"\x0b-evaluator-older",
                     message_kind="raw_wmbus",
                     msg_key="evaluator-key",
-                    msg_key_namespace="https",
+                    msg_key_namespace="mqtt",
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -392,6 +431,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
         ),
         conn,
     )
+    mark_esp_queue_v1(conn, older.payload_id, older.payload_partition_month)
     duplicate = evaluate_item(conn, older.payload_id, older.payload_partition_month, 0)
     if (
         duplicate.receipt_status != "duplicate_delivery"
@@ -410,7 +450,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
         SELECT first_received_at, last_received_at, delivery_count, outcome,
                receipt_id, receipt_partition_month
         FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'evaluator-key' AND item_index = 0
         """,
         (source_id,),
@@ -443,6 +483,7 @@ def _evaluate(conn, source_id, endpoint_id, device_id):
     _evaluate_concurrent(conn, source_id, endpoint_id, device_id)
     _evaluate_concurrent_same_tx1(conn, source_id, endpoint_id, device_id)
     _evaluate_advisory_lock_sql(conn)
+    _proof_basis_gate(conn, source_id, endpoint_id, device_id)
 
 
 def _evaluate_invalid_item_indexes(conn, stored):
@@ -507,8 +548,30 @@ class _FailingConnection:
         return self._conn.transaction()
 
 
+class _MessageKeysProbe:
+    """Record any SQL that touches ``ingest_message_keys`` (read or write)."""
+
+    def __init__(self, conn):
+        self._conn = conn
+        self.touched_message_keys = []
+
+    @property
+    def autocommit(self):
+        return self._conn.autocommit
+
+    def execute(self, query, params=None):
+        if "ingest_message_keys" in query:
+            self.touched_message_keys.append(query)
+        if params is None:
+            return self._conn.execute(query)
+        return self._conn.execute(query, params)
+
+    def transaction(self):
+        return self._conn.transaction()
+
+
 def _new_evaluation_payload(conn, source_id, endpoint_id, device_id, key, stamp, body):
-    return accept(
+    stored = accept(
         Envelope(
             source_id,
             "https",
@@ -520,7 +583,7 @@ def _new_evaluation_payload(conn, source_id, endpoint_id, device_id, key, stamp,
                     original=body,
                     message_kind="raw_wmbus",
                     msg_key=key,
-                    msg_key_namespace="https",
+                    msg_key_namespace="mqtt",
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -528,6 +591,8 @@ def _new_evaluation_payload(conn, source_id, endpoint_id, device_id, key, stamp,
         ),
         conn,
     )
+    mark_esp_queue_v1(conn, stored.payload_id, stored.payload_partition_month)
+    return stored
 
 
 def _evaluate_rollbacks(conn, source_id, endpoint_id, device_id):
@@ -599,7 +664,7 @@ def _evaluate_null_history(conn, source_id, endpoint_id, device_id):
         """
         UPDATE ingest_message_keys
         SET last_received_at = NULL, delivery_count = NULL
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'null-history' AND item_index = 0
         """,
         (source_id,),
@@ -613,7 +678,7 @@ def _evaluate_null_history(conn, source_id, endpoint_id, device_id):
         """
         SELECT first_received_at, last_received_at, delivery_count, receipt_id
         FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'null-history' AND item_index = 0
         """,
         (source_id,),
@@ -663,7 +728,7 @@ def _evaluate_tx1_idempotence(conn, source_id, endpoint_id, device_id):
     keyed_count = conn.execute(
         """
         SELECT delivery_count FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'tx1-idempotent' AND item_index = 0
         """,
         (source_id,),
@@ -734,7 +799,7 @@ def _evaluate_repeat_after_duplicate(conn, source_id, endpoint_id, device_id):
     before = conn.execute(
         """
         SELECT delivery_count FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = %s AND item_index = 0
         """,
         (source_id, key),
@@ -751,7 +816,7 @@ def _evaluate_repeat_after_duplicate(conn, source_id, endpoint_id, device_id):
     after = conn.execute(
         """
         SELECT delivery_count FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = %s AND item_index = 0
         """,
         (source_id, key),
@@ -777,7 +842,7 @@ def _evaluate_selected_item(conn, source_id, endpoint_id, device_id):
                     original=selected_body,
                     message_kind="raw_wmbus",
                     msg_key="selected-index",
-                    msg_key_namespace="https",
+                    msg_key_namespace="mqtt",
                 ),
             ),
             endpoint_id=endpoint_id,
@@ -785,6 +850,7 @@ def _evaluate_selected_item(conn, source_id, endpoint_id, device_id):
         ),
         conn,
     )
+    mark_esp_queue_v1(conn, stored.payload_id, stored.payload_partition_month, (1,))
     result = evaluate_item(conn, stored.payload_id, stored.payload_partition_month, 1)
     if result.receipt_status != "accepted" or not result.first_delivery:
         fail(f"selected valid item was affected by another item: {result}")
@@ -800,13 +866,13 @@ def _evaluate_selected_item(conn, source_id, endpoint_id, device_id):
     key = conn.execute(
         """
         SELECT item_index FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'selected-index'
         """,
         (source_id,),
     ).fetchone()
-    if key != (1,):
-        fail(f"original item index was not preserved in dedup key: {key}")
+    if key != (0,):
+        fail(f"esp_queue_v1 R20 item_index must be 0, got: {key}")
     print("PASS evaluator validates only the selected item and preserves its index")
 
 
@@ -848,7 +914,7 @@ def _evaluate_concurrent(conn, source_id, endpoint_id, device_id):
                         original=body,
                         message_kind="raw_wmbus",
                         msg_key="concurrent-key",
-                        msg_key_namespace="https",
+                        msg_key_namespace="mqtt",
                     ),
                 ),
                 endpoint_id=endpoint_id,
@@ -856,6 +922,7 @@ def _evaluate_concurrent(conn, source_id, endpoint_id, device_id):
             ),
             conn,
         )
+        mark_esp_queue_v1(conn, result.payload_id, result.payload_partition_month)
         payloads.append((result.payload_id, result.payload_partition_month))
 
     barrier = threading.Barrier(2)
@@ -885,7 +952,7 @@ def _evaluate_concurrent(conn, source_id, endpoint_id, device_id):
         """
         SELECT delivery_count, first_received_at, last_received_at
         FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'concurrent-key' AND item_index = 0
         """,
         (source_id,),
@@ -919,7 +986,7 @@ def _evaluate_concurrent(conn, source_id, endpoint_id, device_id):
         """
         SELECT receipt_id, receipt_partition_month
         FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'concurrent-key' AND item_index = 0
         """,
         (source_id,),
@@ -988,7 +1055,7 @@ def _evaluate_concurrent_duplicates(conn, source_id, endpoint_id, device_id):
         SELECT delivery_count, last_received_at, receipt_id, receipt_partition_month,
                outcome
         FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = %s AND item_index = 0
         """,
         (source_id, key),
@@ -1063,7 +1130,7 @@ def _evaluate_concurrent_same_tx1(conn, source_id, endpoint_id, device_id):
     keyed_count = conn.execute(
         """
         SELECT delivery_count FROM ingest_message_keys
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'https'
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
           AND msg_key = 'tx1-concurrent-key' AND item_index = 0
         """,
         (source_id,),
@@ -1188,6 +1255,363 @@ def _evaluate_advisory_lock_sql(conn):
         if again != key:
             fail(f"advisory lock key is not stable: {key} -> {again}")
     print("PASS evaluate_item advisory lock SQL converts md5 to bigint on PostgreSQL")
+
+
+def _key_row(conn, source_id, namespace, key):
+    return conn.execute(
+        """
+        SELECT delivery_count, outcome, receipt_id, item_index
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %s AND msg_key_namespace = %s
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, namespace, key),
+    ).fetchone()
+
+
+def _proof_basis_gate(conn, source_id, endpoint_id, device_id):
+    # esp_queue_v1 + new key → R20 with item_index 0
+    proved = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        "gate-esp-new",
+        datetime(2026, 11, 23, 8, 0, tzinfo=timezone.utc),
+        b"\x30-esp-new",
+    )
+    proved_result = evaluate_item(
+        conn, proved.payload_id, proved.payload_partition_month, 0
+    )
+    if proved_result.receipt_status != "accepted" or not proved_result.first_delivery:
+        fail(f"esp_queue_v1 new key result wrong: {proved_result}")
+    if _key_row(conn, source_id, "mqtt", "gate-esp-new") != (
+        1,
+        "accepted",
+        proved_result.receipt_id,
+        0,
+    ):
+        fail("esp_queue_v1 new key did not create R20 item_index=0")
+    print("PASS esp_queue_v1 opens R20 for a new mqtt key")
+
+    # NULL + non-empty msg_key → receipt, no R20
+    null_key = "gate-null-key"
+    keys_before = conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = %s",
+        (null_key,),
+    ).fetchone()[0]
+    null_stored = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime(2026, 11, 23, 8, 5, tzinfo=timezone.utc),
+            b"\x31-null-key",
+            (
+                Item(
+                    index=0,
+                    original=b"\x31-null-key",
+                    message_kind="raw_wmbus",
+                    msg_key=null_key,
+                    msg_key_namespace="mqtt",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    null_result = evaluate_item(
+        conn, null_stored.payload_id, null_stored.payload_partition_month, 0
+    )
+    if null_result.receipt_status != "accepted" or not null_result.first_delivery:
+        fail(f"NULL basis result wrong: {null_result}")
+    if null_result.receipt_status == "duplicate_delivery":
+        fail("NULL basis must not be duplicate_delivery")
+    keys_after = conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = %s",
+        (null_key,),
+    ).fetchone()[0]
+    if keys_after != keys_before:
+        fail("NULL basis opened or changed R20")
+    print("PASS NULL proof_basis with msg_key creates receipt without R20")
+
+    # NULL + existing R20 → own receipt, R20 untouched, not duplicate_delivery
+    shared = "gate-shared-key"
+    seed = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        shared,
+        datetime(2026, 11, 23, 8, 10, tzinfo=timezone.utc),
+        b"\x32-seed-proven",
+    )
+    seed_result = evaluate_item(conn, seed.payload_id, seed.payload_partition_month, 0)
+    seed_row = _key_row(conn, source_id, "mqtt", shared)
+    null_clash = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime(2026, 11, 23, 8, 11, tzinfo=timezone.utc),
+            b"\x33-null-clash",
+            (
+                Item(
+                    index=0,
+                    original=b"\x33-null-clash",
+                    message_kind="raw_wmbus",
+                    msg_key=shared,
+                    msg_key_namespace="mqtt",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    clash_result = evaluate_item(
+        conn, null_clash.payload_id, null_clash.payload_partition_month, 0
+    )
+    if clash_result.receipt_status == "duplicate_delivery":
+        fail(f"NULL with existing R20 became duplicate_delivery: {clash_result}")
+    if clash_result.receipt_status != "accepted" or not clash_result.first_delivery:
+        fail(f"NULL with existing R20 should be first_delivery accepted: {clash_result}")
+    if clash_result.receipt_id == seed_result.receipt_id:
+        fail("NULL clash reused proven receipt id")
+    if _key_row(conn, source_id, "mqtt", shared) != seed_row:
+        fail("NULL clash mutated existing R20")
+    print("PASS NULL with existing R20 keeps its own receipt and leaves R20 alone")
+
+    # repeated NULL evaluate → short-circuit, still no R20 for this key-only path
+    again = evaluate_item(
+        conn, null_stored.payload_id, null_stored.payload_partition_month, 0
+    )
+    if again != null_result:
+        fail(f"repeated NULL evaluate changed result: {null_result} -> {again}")
+    if _receipt_count_for_item(
+        conn, null_stored.payload_id, null_stored.payload_partition_month, 0
+    ) != 1:
+        fail("repeated NULL evaluate created another receipt")
+    if conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = %s",
+        (null_key,),
+    ).fetchone()[0] != keys_before:
+        fail("repeated NULL evaluate created R20")
+    print("PASS repeated NULL evaluate short-circuits without R20")
+
+    # R20 item_index = 0 while TX1 item.index = 2
+    batch = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime(2026, 11, 23, 8, 20, tzinfo=timezone.utc),
+            b"\x34-batch",
+            (
+                Item(index=0, original=b"\x34-a", message_kind="raw_wmbus"),
+                Item(index=1, original=b"\x34-b", message_kind="raw_wmbus"),
+                Item(
+                    index=2,
+                    original=b"\x34-c",
+                    message_kind="raw_wmbus",
+                    msg_key="gate-batch-2",
+                    msg_key_namespace="mqtt",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    mark_esp_queue_v1(conn, batch.payload_id, batch.payload_partition_month, (2,))
+    batch_result = evaluate_item(conn, batch.payload_id, batch.payload_partition_month, 2)
+    receipt = conn.execute(
+        """
+        SELECT item_index, status FROM ingest_receipts
+        WHERE id = %s AND partition_month = %s
+        """,
+        (batch_result.receipt_id, batch_result.receipt_partition_month),
+    ).fetchone()
+    if receipt != (2, "accepted"):
+        fail(f"receipt TX1 index not preserved: {receipt}")
+    if _key_row(conn, source_id, "mqtt", "gate-batch-2") != (
+        1,
+        "accepted",
+        batch_result.receipt_id,
+        0,
+    ):
+        fail("R20 item_index was not 0 for TX1 index 2")
+    print("PASS esp_queue_v1 R20 uses item_index 0 when TX1 index is 2")
+
+    # invalid namespace even with esp_queue_v1 → no R20
+    bad_ns = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime(2026, 11, 23, 8, 25, tzinfo=timezone.utc),
+            b"\x35-bad-ns",
+            (
+                Item(
+                    index=0,
+                    original=b"\x35-bad-ns",
+                    message_kind="raw_wmbus",
+                    msg_key="gate-bad-ns",
+                    msg_key_namespace="https",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    mark_esp_queue_v1(conn, bad_ns.payload_id, bad_ns.payload_partition_month)
+    before_bad = conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = 'gate-bad-ns'"
+    ).fetchone()[0]
+    bad_result = evaluate_item(conn, bad_ns.payload_id, bad_ns.payload_partition_month, 0)
+    if bad_result.receipt_status != "accepted" or not bad_result.first_delivery:
+        fail(f"invalid namespace result wrong: {bad_result}")
+    if conn.execute(
+        "SELECT count(*) FROM ingest_message_keys WHERE msg_key = 'gate-bad-ns'"
+    ).fetchone()[0] != before_bad:
+        fail("esp_queue_v1 with non-mqtt namespace opened R20")
+    print("PASS esp_queue_v1 with non-mqtt namespace does not open R20")
+
+    # unknown proof_basis → own receipt, no R20 create/read/write; existing R20 untouched
+    unknown_key = "gate-unknown-basis"
+    unknown_seed = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        unknown_key,
+        datetime(2026, 11, 23, 8, 35, tzinfo=timezone.utc),
+        b"\x37-unknown-seed",
+    )
+    unknown_seed_result = evaluate_item(
+        conn, unknown_seed.payload_id, unknown_seed.payload_partition_month, 0
+    )
+    unknown_seed_row = _key_row(conn, source_id, "mqtt", unknown_key)
+    if unknown_seed_row is None:
+        fail("unknown-basis fixture failed to seed R20")
+    unknown_stored = accept(
+        Envelope(
+            source_id,
+            "https",
+            datetime(2026, 11, 23, 8, 36, tzinfo=timezone.utc),
+            b"\x38-unknown-basis",
+            (
+                Item(
+                    index=0,
+                    original=b"\x38-unknown-basis",
+                    message_kind="raw_wmbus",
+                    msg_key=unknown_key,
+                    msg_key_namespace="mqtt",
+                ),
+            ),
+            endpoint_id=endpoint_id,
+            device_id=device_id,
+        ),
+        conn,
+    )
+    set_proof_basis(
+        conn,
+        unknown_stored.payload_id,
+        unknown_stored.payload_partition_month,
+        "legacy_or_unknown",
+    )
+    stored_basis = conn.execute(
+        """
+        SELECT proof_basis FROM ingest_payload_items
+        WHERE payload_id = %s AND payload_partition_month = %s AND item_index = 0
+        """,
+        (unknown_stored.payload_id, unknown_stored.payload_partition_month),
+    ).fetchone()[0]
+    if stored_basis != "legacy_or_unknown":
+        fail(f"unknown proof_basis was not stored: {stored_basis!r}")
+    probe = _MessageKeysProbe(conn)
+    unknown_result = evaluate_item(
+        probe, unknown_stored.payload_id, unknown_stored.payload_partition_month, 0
+    )
+    if probe.touched_message_keys:
+        fail(
+            "unknown proof_basis touched ingest_message_keys: "
+            f"{probe.touched_message_keys}"
+        )
+    if unknown_result.receipt_status != "accepted" or not unknown_result.first_delivery:
+        fail(f"unknown proof_basis result wrong: {unknown_result}")
+    if unknown_result.receipt_status == "duplicate_delivery":
+        fail("unknown proof_basis must not be duplicate_delivery")
+    if unknown_result.receipt_id == unknown_seed_result.receipt_id:
+        fail("unknown proof_basis reused proven receipt id")
+    if _key_row(conn, source_id, "mqtt", unknown_key) != unknown_seed_row:
+        fail("unknown proof_basis mutated existing R20")
+    if _receipt_count_for_item(
+        conn, unknown_stored.payload_id, unknown_stored.payload_partition_month, 0
+    ) != 1:
+        fail("unknown proof_basis did not leave exactly one receipt")
+    again_probe = _MessageKeysProbe(conn)
+    unknown_again = evaluate_item(
+        again_probe,
+        unknown_stored.payload_id,
+        unknown_stored.payload_partition_month,
+        0,
+    )
+    if again_probe.touched_message_keys:
+        fail(
+            "unknown proof_basis short-circuit touched ingest_message_keys: "
+            f"{again_probe.touched_message_keys}"
+        )
+    if unknown_again != unknown_result:
+        fail(
+            "repeated unknown proof_basis evaluate changed result: "
+            f"{unknown_result} -> {unknown_again}"
+        )
+    if _key_row(conn, source_id, "mqtt", unknown_key) != unknown_seed_row:
+        fail("repeated unknown proof_basis evaluate mutated R20")
+    print("PASS unknown proof_basis creates own receipt without touching R20")
+
+    # partial TX2 rollback (fail on R20 insert) then recover → final R20+receipt
+    rollback_payload = _new_evaluation_payload(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        "gate-tx2-rollback",
+        datetime(2026, 11, 23, 8, 30, tzinfo=timezone.utc),
+        b"\x36-tx2-rollback",
+    )
+    try:
+        evaluate_item(
+            _FailingConnection(conn, "INSERT INTO ingest_message_keys"),
+            rollback_payload.payload_id,
+            rollback_payload.payload_partition_month,
+            0,
+        )
+    except RuntimeError:
+        pass
+    else:
+        fail("forced R20 failure was not raised")
+    if _receipt_count_for_item(
+        conn, rollback_payload.payload_id, rollback_payload.payload_partition_month, 0
+    ) != 0:
+        fail("partial TX2 left a receipt after rollback")
+    if _key_row(conn, source_id, "mqtt", "gate-tx2-rollback") is not None:
+        fail("partial TX2 left an R20 row after rollback")
+    recovered = evaluate_item(
+        conn,
+        rollback_payload.payload_id,
+        rollback_payload.payload_partition_month,
+        0,
+    )
+    if recovered.receipt_status != "accepted" or not recovered.first_delivery:
+        fail(f"recovery after TX2 rollback wrong: {recovered}")
+    if _key_row(conn, source_id, "mqtt", "gate-tx2-rollback") != (
+        1,
+        "accepted",
+        recovered.receipt_id,
+        0,
+    ):
+        fail("recovery after TX2 rollback did not create R20")
+    print("PASS TX2 rollback then re-evaluate recovers receipt and R20 together")
 
 
 def _boolean_is_not_proof(conn, source_id, endpoint_id, device_id):

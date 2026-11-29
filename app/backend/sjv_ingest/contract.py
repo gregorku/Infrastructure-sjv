@@ -64,6 +64,7 @@ class Item:
     msg_key: str | None = None
     msg_key_namespace: str | None = None
     identifier_proven: bool = False
+    proof_basis: str | None = None
     source_time: SourceTime | None = None
     frame: Frame | None = None
     fragment: Fragment | None = None

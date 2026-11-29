@@ -1,6 +1,6 @@
 # Rozhodnutí
 
-Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Schválení R37/O1/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru. Schválení dokumentace neznamená souhlas s nasazením.
+Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením.
 
 ## Potvrzená rozhodnutí
 
@@ -269,7 +269,7 @@ R37 plní požadavek R35 bodu 6 na samostatné schválení významu `proof_basis
 3. Přetečení `boot_counter` nebo neopravitelné poškození identity ⇒ nový `instance_id` (ne wrap na 0 ve stejné instance) nebo stav identity unsafe.
 4. Identity unsafe: MUST NOT vytvářet nové položky fronty s novými `msg_key`, dokud není bezpečný commit boot / nová instance.
 5. Staré záznamy LittleFS MUST zachovat původní `msg_key` i po nové `instance_id`. Nová instance se vztahuje jen na nové záchyty.
-6. Pořadí inkrementace `seq` vůči commit záznamu LittleFS (před/po) zůstává implementační volbou firmwaru — O2. Brown-out záruky konkrétního ESP32-S3 NVS — O3.
+6. Pořadí inkrementace `seq` vůči durable LittleFS commit, obnova poškozených záznamů, vyčerpání `seq` a zákaz dropu nepotvrzených položek jsou v **R37-O2**. Obnova NVS boot epochy, provisioning, eFuse a zařízeníová strana rotace `esp_instance` jsou v **R37-O3**. Fyzické brown-out ověření na ESP32-S3 zůstává otevřené pod O3 (implementace / HW).
 
 ### 6. Registrace `esp_instance`
 
@@ -282,7 +282,7 @@ R37 plní požadavek R35 bodu 6 na samostatné schválení významu `proof_basis
    2. uplink obsahuje kanonickou `instance_id = V`;
    3. existuje aktivní vazba `device_external_ids(kind = 'esp_instance', value = V)` patřící právě zařízení `D`; **nebo** jde o první registraci volné hodnoty `V` u zařízení `D` bez dosavadní aktivní instance a tato registrace byla úspěšně provedena podle tohoto §6 (body 1–4). První registrace není rotace;
    4. všechny ostatní podmínky P1–P7 (§3) jsou splněny.
-6. **Neshoda A ≠ B:** Pokud zařízení `D` již má aktivní instanci `A` a aktuální uplink obsahuje jinou instanci `B`, pak samotná autentizace zařízení `D` ani existence aktivní vazby `A` neopravňuje collector k přidělení `esp_queue_v1` pro `B`. V takovém případě MUST `proof_basis` zůstat NULL; collector MUST NOT automaticky uzavřít vazbu `A`; MUST NOT automaticky zaregistrovat `B` jako náhradu `A`; změnu instance MUST odmítnout jako prokázanou identitu fronty. Rotace `A` → `B` MAY proběhnout pouze po samostatně definované a ověřené autorizaci. **Automatická rotace** pouze proto, že uplink poslal jinou `instance_id`, **není tímto rozhodnutím schválena.** Pravidla autorizace rotace (automaticky vs admin) zůstávají **otevřená implementační podmínka**; dokud nejsou schválena a implementována, nesmějí se prezentovat jako hotová.
+6. **Neshoda A ≠ B:** Pokud zařízení `D` již má aktivní instanci `A` a aktuální uplink obsahuje jinou instanci `B`, pak samotná autentizace zařízení `D` ani existence aktivní vazby `A` neopravňuje collector k přidělení `esp_queue_v1` pro `B`. V takovém případě MUST `proof_basis` zůstat NULL; collector MUST NOT automaticky uzavřít vazbu `A`; MUST NOT automaticky zaregistrovat `B` jako náhradu `A`; změnu instance MUST odmítnout jako prokázanou identitu fronty. Rotace `A` → `B` MAY proběhnout pouze po samostatně definované a ověřené autorizaci. **Automatická rotace** pouze proto, že uplink poslal jinou `instance_id`, **není tímto rozhodnutím schválena.** Model autorizace (výhradně explicitní schválení administrátorem, vázané na D/A/B/`rotation_id`) schvaluje **R37-O3** §3a. Persistence, API, ověření schválení při požadavku ESP, wire literály a technická idempotence zůstávají otevřené pod **R37-O4**.
 
 ### 7. Mimo rozsah R37
 
@@ -338,7 +338,7 @@ Uzavírá otevřený bod O4 u R37. Znění R20, R29, R35, R37 a R37-O1 se neměn
 
 1. Produkční ESP MQTT příjem MUST používat samostatnou cestu `trusted_esp_accept(authenticated_device_id, envelope)`. Obecná knihovní `accept()` MUST vždy ukládat `proof_basis = NULL` (vhodné pro non-ESP a testy; ESP MQTT s bází MUST jít trusted cestou).
 2. Trusted cesta v **jedné TX1** ověří P1–P7 včetně P4 a uloží položky s **konečným** `proof_basis ∈ {esp_queue_v1, NULL}`. Durable pending stav mezi TX1 a pozdějším nastavením báze se **nezavádí**.
-3. První registrace volné `esp_instance` hodnoty `V` u zařízení `D` bez dosavadní aktivní instance MUST probíhat výhradně přes `sjv_esp_instance_register_free(device_id, value)` (`SECURITY DEFINER`, OWNER `sjv_owner`, pevný `search_path`, plně kvalifikované názvy, `REVOKE ALL … FROM PUBLIC`, `EXECUTE` jen `sjv_collector`). Parametry jsou pouze `device_id` a `value`; volající MUST NOT předávat `kind`, `origin` ani `valid_to`. Funkce hardcoduje `kind = 'esp_instance'`, drží zámky R37 §6 a při 23505 / 23P01 MUST NOT uzavírat cizí ani stávající vazbu. Automatická rotace A→B zůstává zakázaná (R37 §6 bod 6).
+3. První registrace volné `esp_instance` hodnoty `V` u zařízení `D` bez dosavadní aktivní instance MUST probíhat výhradně přes `sjv_esp_instance_register_free(device_id, value)` (`SECURITY DEFINER`, OWNER `sjv_owner`, pevný `search_path`, plně kvalifikované názvy, `REVOKE ALL … FROM PUBLIC`, `EXECUTE` jen `sjv_collector`). Parametry jsou pouze `device_id` a `value`; volající MUST NOT předávat `kind`, `origin` ani `valid_to`. Funkce hardcoduje `kind = 'esp_instance'` a `origin = 'collector'` (**U3** níže), drží zámky R37 §6 a při 23505 / 23P01 MUST NOT uzavírat cizí ani stávající vazbu. `sjv_collector` **MUST NOT** dostat obecné `INSERT` ani `UPDATE` na `device_external_ids`. Automatická rotace A→B zůstává zakázaná (R37 §6 bod 6; O3 §3a). `origin = collector` **není** administrátorské schválení rotace.
 4. `BEFORE INSERT` trigger na `ingest_payload_items` zůstává **`SECURITY INVOKER`**. Při `NEW.proof_basis = 'esp_queue_v1'` MUST ověřit existenci payloadu, `transport = 'mqtt'`, `msg_key_namespace = 'mqtt'`, kanonický `msg_key`, shodu `payload.device_id` s autentizovaným zařízením položky a extrahovanou `instance_id = V`, a povinně zavolat `sjv_esp_p4_assert(device_id, instance_id)`.
 5. `sjv_esp_p4_assert(device_id, instance_id)` je úzká `SECURITY DEFINER` funkce: OWNER `sjv_owner`; pevný `search_path`; plně kvalifikované názvy; `REVOKE ALL … FROM PUBLIC`; `EXECUTE` pouze `sjv_collector`; žádné parametry `kind` / `origin` / `valid_to`; **žádný zápis** do tabulek. Uvnitř: row-locky v pořadí R37 §6 prefixu — (1) `public.devices` řádek `D` `FOR UPDATE`; (2) aktivní `public.device_external_ids` řádky `kind = 'esp_instance'` zařízení `D` `FOR UPDATE` — a ověření, že aktivní instance má přesně hodnotu `V`. Jinak RAISE a INSERT neprojde.
 6. PostgreSQL vyžaduje pro `SELECT … FOR UPDATE` také oprávnění `UPDATE` (alespoň na jednom sloupci zamčené tabulky). `sjv_collector` má na `device_external_ids` jen `SELECT` a **MUST NOT** dostat široké ani sloupcové `UPDATE` na tuto tabulku kvůli zamykání. Zámky P4 proto zajišťuje DEFINER assert (a registrace DEFINER funkce), nikoli INVOKER `FOR UPDATE` collectoru.
@@ -348,12 +348,165 @@ Uzavírá otevřený bod O4 u R37. Znění R20, R29, R35, R37 a R37-O1 se neměn
 
 ### Kontrakt vs implementace
 
-Současný `sjv_ingest.accept` ukládá `proof_basis` prázdnou; `trusted_esp_accept`, `sjv_esp_instance_register_free`, `sjv_esp_p4_assert` a BEFORE INSERT trigger v repozitáři **nejsou**. O4 předepisuje cíl; SQL migrace a úprava collectoru / evaluatoru jsou budoucí implementace.
+Současný `sjv_ingest.accept` ukládá `proof_basis` prázdnou; `trusted_esp_accept`, `sjv_esp_instance_register_free`, `sjv_esp_p4_assert` a BEFORE INSERT trigger v repozitáři **nejsou**. O4 předepisuje cíl; SQL migrace (včetně CHECK/enum `origin` + `collector`) a úprava collectoru / evaluatoru jsou budoucí implementace.
+
+### U3 – `device_external_ids.origin = collector` (schváleno 29. 11. 2026)
+
+Uzavírá otevřený bod U3 u R37-O4. Hodnoty `device_external_ids.origin`:
+
+| Hodnota | Význam |
+| --- | --- |
+| `admin` | administrátorská operace |
+| `heartbeat` | heartbeat |
+| `api` | běžná API operace |
+| `import` | import |
+| `collector` | operace důvěryhodného collectoru |
+
+1. `collector` je **technický původ** operace, nikoli administrátorská role ani oprávnění.
+2. Stávající hodnoty `admin`, `heartbeat`, `api` a `import` zachovávají svůj význam.
+3. První registrace `esp_instance` přes `sjv_esp_instance_register_free` MUST zapsat `origin = 'collector'` (hardcoded ve funkci; volající `origin` nepředává).
+4. `sjv_collector` **MUST NOT** dostat obecné `INSERT` ani `UPDATE` na `device_external_ids`; zápis nové identity jen přes úzce vymezenou DEFINER funkci dle O4-B.
+5. `origin = collector` **MUST NOT** schvalovat ani nahrazovat rotaci A→B. Každá rotace A→B vyžaduje explicitní administrátorské schválení dle **R37-O3** §3a (vazba D/A/B/`rotation_id`).
+6. První registrace volné identity a autorizovaná rotace A→B zůstávají oddělené procesy.
+7. U3 **neimplementuje** SQL migraci ani změnu živého CHECK/enum v repozitáři; je to kontrakt pro budoucí migraci.
 
 ### Otevřené pod O4
 
-- **U3** — hodnota `origin` při první registraci `esp_instance`; enum `device_external_ids.origin` se tímto rozhodnutím **nemění**.
-- R37-O2, R37-O3 a autorizace rotace A→B zůstávají otevřené (viz tabulka níže).
+- **Rotace A→B (serverová implementace):** model „výhradně administrátor“ a vazba na D/A/B/`rotation_id` jsou **schválené** v **R37-O3** §3a (ESP ani VPS nesmí rotaci schválit samy). Stále otevřené pod O4:
+  - databázová persistence administrátorského schválení;
+  - API pro administrátorské schválení;
+  - ověření platného schválení při požadavku ESP;
+  - přesné wire literály a retry sémantika (`A_still_active`, `rotated`, `already_same_rotation`, definitivní odmítnutí — názvy zatím nezávazné);
+  - technické provedení idempotence stejného schváleného `D`/`A`/`B`/`rotation_id`.
+- Idempotentní `sjv_esp_instance_register_free` při již aktivní stejné vazbě D–V.
+- Zařízeníová strana drainu a dvoufázové rotace zůstává v **R37-O3**. R37-O2 je schváleno samostatně.
+
+## Doplnění 29. 11. 2026: R37-O2 – `seq`, LittleFS commit a ochrana fronty
+
+**R37-O2 – Pořadí `seq` vůči LittleFS, obnova poškozených záznamů, vyčerpání `seq` a zákaz dropu nepotvrzených položek**
+
+Uzavírá otevřený bod O2 u R37. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Formát `msg_key` a wire JSON ESP se nemění. R37-O2 je kontrakt firmwaru / persistentní fronty; neimplementuje firmware ani LittleFS port. Fyzické brown-out testy NVS/boot jsou pod [R37-O3](decisions.md) (HW otevřené).
+
+### 1. Durable boundary a přidělení `seq`
+
+1. Úspěšný LittleFS `lfs_file_sync` / `lfs_file_close` (nebo ekvivalentní VFS `fsync` po zápisu) je **durable boundary** položky. Samotný úspěšný `write`, naplnění cache ani aplikační CRC **nejsou** důkazem trvanlivosti.
+2. Přidělení `seq` MUST proběhnout pod mutexem **před** zápisem a durable sync.
+3. Při selhání sync MUST NOT vrátit přidělené číslo. Mezera v číselné řadě `seq` je povolená.
+4. Položka smí vstoupit do uplinku jen po úspěšném durable sync a úplné validaci záznamu.
+5. `msg_key` zůstává `<instance_id>-<boot_counter>-<seq>` (R37 §1). `seq` ve `msg_key` je desítkový zápis uint32 v rozsahu `0` … `UINT32_MAX`.
+
+### 2. Vyčerpání `seq`
+
+1. Hodnotu `UINT32_MAX` lze v dané epoše `(instance_id, boot_counter)` přidělit právě jednou.
+2. Následující přidělení MUST NOT způsobit wrap na `0` ve stejné epoše.
+3. Stav vyčerpání MUST být reprezentovatelný bez přetečení uint32 (interně širší čítač, například `uint64_t seq_next`, **nebo** `uint32` + explicitní `seq_exhausted`). Volba reprezentace zůstává implementační.
+4. Po spotřebování `UINT32_MAX` (stav `seq_exhausted`) MUST firmware přejít na novou boot epochu dle R37 §5, nebo — nelze-li epochu bezpečně potvrdit — zastavit příjem nových položek (identity unsafe / stop RX) a zachovat existující frontu.
+5. Staré položky ve frontě MUST zachovat původní `msg_key` i po nové epoše.
+
+### 3. Tři stavy při obnově LittleFS
+
+Firmware MUST rozlišovat:
+
+| Třída | Význam | Typický znak |
+| --- | --- | --- |
+| **Prokazatelně necommitnutý** | Payload nebyl durable commitnut | Zejména soubor / segment o velikosti **0 B** po `open`+`CREAT` bez úspěšného sync |
+| **Commitnutý, ale poškozený** | Na disku je neprázdný obsah, integrita nesedí | `size > 0` a neplatný magic / version / len / CRC32 nebo jiná délková nekonzistence. Neplatné CRC **samo o sobě neprokazuje** necommitnutý zápis — může jít o poškození již commitnutých dat |
+| **Neurčitelný** | Nelze bezpečně zařadit do předchozích tříd | Např. nečitelná hlavička, I/O chyba, nebo append segment, u kterého nelze dokázat absenci dalších commitnutých dat za vadným místem |
+
+### 4. Obnova souborů a segmentů
+
+1. Prázdný soubor o velikosti **0 B** MAY být odstraněn jako prokazatelně necommitnutý. Neodesílá se a nevzniká pro něj `msg_key`.
+2. Neprázdný poškozený nebo neurčitelný soubor MUST NOT být automaticky odstraněn. MUST zůstat v karanténě s diagnostikou (možnost pozdější obnovy / forenzního exportu). Implementace karantény zůstává otevřená.
+3. U append segmentů MUST NOT automaticky truncate od první chyby. Bez **důkazu**, že za vadným místem nejsou další commitnutá data, MUST zůstat celý segment. Způsob důkazu konce platných dat zůstává otevřený.
+4. Nevalidní záznamy MUST NOT být odesílány. Platné záznamy MAY být odesílány jen po úplné validaci.
+5. Žádná **nepotvrzená** položka MUST NOT zmizet automatickým cleanupem (včetně „opravy“ truncate nebo mazání bad CRC). Potvrzené mazání se řídí aplikačním ACK dle **R37-O1** a schválenými replay pravidly (`REPLAY_HOURS` / `replay_since` ve firmware-design).
+
+### 5. Plná LittleFS
+
+1. Při zaplnění oddílu fronty MUST NOT zahazovat segment ani položku, která obsahuje alespoň jednu nepotvrzenou položku.
+2. Nelze-li bezpečně uvolnit místo bez ztráty nepotvrzených dat, MUST zastavit příjem nových položek nebo použít bezpečný backpressure. Existující fronta zůstává.
+3. Automatický serverový alarm z návrhového `queue_overflow` se nepředpokládá; kontrakt události zůstává otevřený.
+
+### Otevřené pod O2 (implementace)
+
+- Implementace karantény, diagnostiky a případného offline recovery nástroje.
+- Důkaz, kdy lze bezpečně určit konec platných dat v append segmentu a případně provést opravu.
+- Volba interní reprezentace `seq_next` (`uint64_t` nebo `uint32_t` + `seq_exhausted`).
+- Konkrétní LittleFS / VFS port a ověření sync sémantiky na cílové desce.
+- Fyzické power-cut testy fronty na cílovém ESP32-S3 (sdílené s O3 HW).
+
+## Doplnění 29. 11. 2026: R37-O3 – NVS boot epocha, provisioning a rotace na zařízení
+
+**R37-O3 – Obnova NVS identity, eFuse provisioning, dvoufázová rotace `esp_instance` a L5 committed record**
+
+Uzavírá dokumentační bod O3 u R37 v rozsahu **kontraktu zařízení**. Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění. Formát `msg_key` a wire JSON ESP se nemění. Kde R37 §5 bod 3 uvádí „nový `instance_id` … nebo identity unsafe“, O3 **závazně volí** větev UNSAFE / factory P0–P11 a **zakazuje** auto-mint při overflow, běžném bootu s chybějícím NVS nebo `provisioned_once=1`. R37-O3 **neimplementuje** firmware, ESP-IDF konfiguraci ani SQL; **není** potvrzením produkční připravenosti ani náhradou fyzických brown-out testů na ESP32-S3 / T-ETH-Elite.
+
+### 1. Boot epocha (varianta A)
+
+1. `boot_phase` ∈ {`idle`, `prepared`, `committed`}; klíče `boot_counter`, `boot_next` (skaláry).
+2. Pořadí advance: `boot_next = N+1` → commit/read-back → `prepared` → commit/read-back → `boot_counter = boot_next` → commit/read-back → `committed` → commit/read-back → `idle`.
+3. Při `idle` je `boot_next` nepovinný a stale hodnota se ignoruje. Při `prepared` je `boot_next` povinný. Při `committed` se `boot_next` ignoruje; autorita je `boot_counter`.
+4. Výpadek v `prepared` s `counter=N`, `next=N+1` se dokončí bez nové rezervace. Stav `prepared` + `counter=next` se dokončí přes `committed` → `idle`.
+5. Přetečení `boot_counter` (`UINT32_MAX`, nelze `next=N+1`) ⇒ **IDENTITY_UNSAFE** (stop nových položek). **MUST NOT** automaticky mintovat nové `instance_id` (R37-O4 zakazuje auto-rotaci `esp_instance`).
+6. Nové položky / `seq` / append jen při `boot_phase=idle` a ¬UNSAFE (viz O2 mutex).
+
+### 2. Provisioning a eFuse
+
+1. Běžný boot **MUST NOT** vytvořit nové `instance_id` při chybějících NVS klíčích.
+2. Rozlišení: **UNPROVISIONED** (HW kotva `provisioned_once` unset/0 + factory authorize) vs **IDENTITY_LOST** (`provisioned_once=1` + chybějící/rozbité NVS) vs **NORMAL**.
+3. Pořadí P0–P11 (zkráceně): factory authorize → RNG `instance_id` → NVS identita + `provision_phase` → commit/read-back → `register_pending` → server `sjv_esp_instance_register_free` / first-reg → ověřené potvrzení → teprve **eFuse/OTP `provisioned_once=1`** → ověření markeru → `operational` → radio RX.
+4. eFuse **MUST NOT** před úspěšným uložením lokální identity a **MUST NOT** před ověřeným serverovým potvrzením registrace.
+5. Marker `0`/unset: smí factory path. Marker `1`: mint zakázán; chybějící NVS ⇒ LOST/UNSAFE. Marker nečitelný/chyba: **MUST NOT** `operational`.
+6. Přerušený provisioning opakuje **stejné** `instance_id`; radio až po `operational`.
+
+### 3. Rotace A→B na zařízení (varianta C)
+
+1. Aktivace B až po **drain complete**: žádné unacked A, žádný in-flight/retry A, žádný dovolený replay A; stop nový RX během drainu. Fyzické smazání A **není nutné**, pokud platí sealed/never-TX + TX filtr (LittleFS S1–S5 dle O2/O3 auditu: segment mazat jen all-settled; mixed bez dropu unacked).
+2. Dvoufázově: lokální drain → trvalý `rotation_pending` → **síť mimo mutexy** → po explicitní odpovědi VPS → lokální apply. Zařízení **MUST NOT** hádat, že server rotoval.
+3. Záznamy NVS: **committed rotation record** (poslední dokončená rotace; dual-slot blob + generation + CRC) a **working rotation record** (`rotation_phase`, from/to/`rotation_id`, working ACK). Committed se **nemění** během M1–M5 ani L1–L4.
+4. Založení rotace: M1 `rotation_prepare` → M2 working from/to/**nové** `rotation_id`, working `acked=0`, clear working `acked_rotation_id` → M3 read-back → M4 `rotation_pending` → M5 VPS. Working ACK **nenahrazuje** committed.
+5. Neúplné M2: zneplatnit jen working; provoz z **committed** + `active_instance`; **ne** odhadovat ACK.
+6. `rotation_id` jednou na rotaci; B→C vždy nové id. `server_rotation_acked=1` platí jen když working `acked_rotation_id == rotation_id`.
+7. L1a: zapsat `acked_rotation_id := rotation_id` + commit/read-back; L1b: `server_rotation_acked := 1` + commit/read-back; pak `rotation_apply` → `active_instance := to` → L5.
+8. **`A_still_active`:** dočasné neprovedeno; opakovat **stejné** `rotation_id`. Opakovaný drain: `pending` → `drain_X` → `pending` **bez** nového id; v `pending` TX OFF.
+9. Požadavek zařízení na VPS **není** schválení. Lokální apply a změna aktivní identity na serveru smí pokračovat jen po **explicitní administrátorské autorizaci** dle §3a níže. Drain a stavy `rotation_prepare` / `rotation_pending` / `rotation_apply` / L1–L5 se tím nemění a **MUST NOT** být obejity.
+
+### 3a. Explicitní administrátorská autorizace rotace A→B
+
+**Každá** rotace identity ESP32 z A na B vyžaduje **výslovné schválení administrátorem**.
+
+1. ESP32 **MUST NOT** samo autorizovat rotaci.
+2. VPS **MUST NOT** automaticky autorizovat rotaci na základě samotného požadavku zařízení (MQTT uplink, drain complete ani `rotation_id` samy o sobě nestačí).
+3. Schválení se vztahuje na konkrétní autentizované zařízení `D`, původní identitu `A` a cílovou identitu `B`.
+4. Schválení **MUST** být jednoznačně svázáno s konkrétním `rotation_id`.
+5. Opakování stejného schváleného požadavku (stejné `D`/`A`/`B`/`rotation_id`) **MUST** být idempotentní.
+6. Bez platného administrátorského schválení server **MUST NOT** změnit aktivní `esp_instance` z A na B.
+7. Odmítnutá nebo neschválená rotace **MUST NOT** se později samovolně aktivovat.
+8. Administrátorské schválení **nenahrazuje** zařízeníový drain ani stavy `rotation_prepare`, `rotation_pending`, `rotation_apply` a L1–L5; obě strany zůstávají povinné.
+9. Konkrétní API endpointy, tabulky, názvy stavů schválení a wire literály odpovědí (`A_still_active`, `rotated`, `already_same_rotation`, definitivní odmítnutí) se tímto **nezavádějí**; jejich provedení zůstává otevřené pod **R37-O4** (viz otevřené body O4). Model „jen admin“ je tímto uzavřený.
+
+### 4. L5 – committed record (dual-slot) a mikro-upřesnění L5-A/B/C
+
+Pořadí C1–C5: sestavit blob do neaktivního slotu (id, from, to, gen+1, CRC) → NVS set/commit/read-back + CRC → kontrola `committed_to == active_instance` → teprve `rotation_phase := idle` + commit/read-back → teprve clear/ignore working.
+
+**L5-A:** Po C2+C3 MAY být nový committed prokazatelný; **RX, TX a běžné zpracování fronty zůstávají vypnuté**, dokud C4 nepotvrdí `idle` (commit + read-back).
+
+**L5-B:** Po L3 před C2: `active_instance = rotation_to` a starý committed ještě potvrzuje předchozí rotaci je přípustné **jen** v `rotation_apply`. Po restartu: **ne** normální provoz; dokončit C1–C5; nelze-li prokázat platný committed pro aktuální `active_instance` → **UNSAFE**; **MUST NOT** odhadovat committed ani auto povolit RX/TX.
+
+**L5-C:** Working `acked_rotation_id` je prázdné **pouze** při `ESP_ERR_NVS_NOT_FOUND`. Úspěch s len 0, jiný error nebo poškození **není** prázdná hodnota → fail-safe / neplatný stav.
+
+### 5. Zámky a fail-safe
+
+1. Pořadí: `identity_mu` → `queue_mu`. Síť (registrace, rotace VPS) **mimo** dlouhodobé držení mutexů.
+2. TX/RX nové identity jen při jednoznačném `idle` + platném committed pro `active_instance` + ¬UNSAFE.
+3. Nekonzistentní NVS / nečitelný eFuse / cizí working ACK → UNSAFE nebo stop TX A i B dle matice O3 auditu; **MUST NOT** auto `instance_id`.
+
+### Otevřené pod O3 (implementace / HW)
+
+- Fyzické brown-out / power-cut testy boot epochy, M1–M5, L1a/b, C1–C5 na ESP32-S3 (T-ETH-Elite).
+- eFuse/OTP dostupnost a politika zápisu `provisioned_once` na cílové desce.
+- Layout dual-slot committed blobu a wrap `generation`.
+- O3 **není** implementované, otestované na HW ani „uzavřené“ ve smyslu produkční důvěry bez těchto bodů. Serverová persistence/API/literály administrátorského schválení rotace jsou pod **O4**, ne pod tímto seznamem.
 
 ## Otevřené body
 
@@ -361,10 +514,10 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 
 | Bod | Blokuje |
 | --- | --- |
-| **R37-O2** Pořadí inkrementace `seq` vůči LittleFS commit | firmware spec a testy reuse `seq` |
-| **R37-O3** Brown-out ověření NVS na skutečném ESP32-S3 | důvěra v §5 R37 na HW |
-| **R37-O4 U3** Hodnota `origin` při `sjv_esp_instance_register_free` (enum beze změny) | dokončení SQL textu registrace |
-| Autorizace rotace `esp_instance` (automat vs admin) po změně `instance_id` | R37 §6 bod 6; produkční collector |
+| **R37-O2** (implementace) Karanténa, důkaz konce segmentu, volba `seq_next`, LittleFS/VFS port | firmware fronty; kontrakt O2 je schválený |
+| **R37-O3** (HW / implementace) Brown-out testy NVS, eFuse na desce, layout committed slotů | důvěra v §5 / O3 na HW; model admin autorizace A→B je schválený (§3a) |
+| **R37-O4** Persistence / API / ověření admin schválení rotace A→B; wire literály a technická idempotence | produkční serverová strana rotace (model „jen admin“ je v O3 §3a) |
+| **R37-O4** (implementace) Migrace CHECK/enum `origin` + `collector` (U3 kontrakt schválený); DEFINER `sjv_esp_instance_register_free` / `sjv_esp_p4_assert` / trigger | produkční první registrace ESP |
 | Kapacita VPS (`<CPU>`, `<RAM>`, disk). Kontejner `sjv-monitoring` má adresu `10.10.10.20` | E1, měření zátěže |
 | Zda DNS účet dovolí druhé veřejné jméno (`MQTT_HOSTNAME` jiné než `SJV_DOMAIN`) a jak se to jméno udržuje | E2, MQTT hostname |
 | Upload domácí linky | odhad RTO před DR testem ve fázi 13 |

@@ -23,6 +23,8 @@ _RECEIPT_MESSAGE_KINDS = frozenset(_KEY_MESSAGE_KIND)
 _RECEIPT_TRANSPORTS = frozenset(
     ("mqtt", "https", "udp_dtls", "platform_api", "file_import")
 )
+_ESP_QUEUE_PROOF_BASIS = "esp_queue_v1"
+_ESP_QUEUE_R20_ITEM_INDEX = 0
 
 _ADVISORY_LOCK_SQL = """
 SELECT pg_advisory_xact_lock(
@@ -74,6 +76,11 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
     Repeated evaluation of the same TX1 item
     ``(payload_id, payload_partition_month, item_index)`` returns the existing
     receipt result without writing again.
+
+    R20 (``ingest_message_keys``) is opened only when the stored item has
+    ``proof_basis = esp_queue_v1``, ``msg_key_namespace = mqtt``, and a valid
+    identity.  For that basis the R20 ``item_index`` is always 0; the receipt
+    keeps the TX1 ``item.index``.
     """
 
     if not isinstance(item_index, int) or isinstance(item_index, bool) or item_index < 0:
@@ -124,7 +131,9 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
             first_status,
         )
 
-        if identity is None or key_kind is None:
+        if not _allows_r20(
+            item.proof_basis, item.msg_key, item.msg_key_namespace, item.message_kind
+        ):
             return _result_without_key(
                 payload_id,
                 payload_partition_month,
@@ -176,7 +185,7 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
                 "ingest_source_id": envelope.ingest_source_id,
                 "msg_key_namespace": item.msg_key_namespace,
                 "msg_key": item.msg_key,
-                "item_index": item.index,
+                "item_index": _ESP_QUEUE_R20_ITEM_INDEX,
                 "message_kind": key_kind,
                 "received_at": envelope.server_received_at,
                 "outcome": outcome,
@@ -254,7 +263,29 @@ def _result_from_existing_receipt(
     receipt_id, receipt_month, receipt_status, ingest_source_id, msg_key, msg_key_namespace = (
         receipt
     )
-    if _identity(msg_key, msg_key_namespace) is None:
+    stored = conn.execute(
+        """
+        SELECT proof_basis, msg_key, msg_key_namespace, message_kind
+        FROM ingest_payload_items
+        WHERE payload_id = %(payload_id)s
+          AND payload_partition_month = %(payload_partition_month)s
+          AND item_index = %(item_index)s
+        """,
+        {
+            "payload_id": payload_id,
+            "payload_partition_month": payload_partition_month,
+            "item_index": item_index,
+        },
+    ).fetchone()
+    if stored is None:
+        raise LookupError("stored item was not found")
+    proof_basis, item_msg_key, item_namespace, message_kind = stored
+    if item_msg_key is None and msg_key is not None:
+        item_msg_key = msg_key
+    if item_namespace is None and msg_key_namespace is not None:
+        item_namespace = msg_key_namespace
+
+    if not _allows_r20(proof_basis, item_msg_key, item_namespace, message_kind):
         return _result_without_key(
             payload_id,
             payload_partition_month,
@@ -276,9 +307,9 @@ def _result_from_existing_receipt(
         """,
         {
             "ingest_source_id": ingest_source_id,
-            "msg_key_namespace": msg_key_namespace,
-            "msg_key": msg_key,
-            "item_index": item_index,
+            "msg_key_namespace": item_namespace,
+            "msg_key": item_msg_key,
+            "item_index": _ESP_QUEUE_R20_ITEM_INDEX,
         },
     ).fetchone()
     if key is None:
@@ -309,6 +340,20 @@ def _result_from_existing_receipt(
         original_receipt_id,
         original_receipt_month,
     )
+
+
+def _allows_r20(proof_basis, msg_key, msg_key_namespace, message_kind):
+    """R20 is only for the approved ESP queue proof basis on MQTT."""
+
+    if proof_basis != _ESP_QUEUE_PROOF_BASIS:
+        return False
+    if msg_key_namespace != "mqtt":
+        return False
+    if _identity(msg_key, msg_key_namespace) is None:
+        return False
+    if _KEY_MESSAGE_KIND.get(message_kind) is None:
+        return False
+    return True
 
 
 def _identity(msg_key, msg_key_namespace):

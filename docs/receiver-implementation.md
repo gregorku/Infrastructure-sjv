@@ -171,14 +171,17 @@ určí M a A pole, případně další identifikační údaje potřebné pro can
 `meter_key`. `frame_hash` a serverové deduplikační okno vznikají až na VPS.
 Firmware pouze zachovává data potřebná pro server.
 
-Firmware vytváří transportní `msg_key`:
+Firmware vytváří transportní `msg_key` dle [R37](decisions.md) /
+[R37-O2](decisions.md):
 
 ```text
 <instance_id hex>-<boot_counter>-<seq>
 ```
 
-Stejná položka při opakování používá stejný `msg_key` i stejné údaje `rx`.
-`tx` a `age_ms` se mohou změnit podle okamžiku odeslání.
+`seq` je uint32 (`0` … `UINT32_MAX`); po spotřebování `UINT32_MAX` nastává
+`seq_exhausted` (nová boot epocha §5 nebo stop příjmu), ve stejné epoše
+bez wrapu na nulu. Stejná položka při opakování používá stejný `msg_key` i
+stejné údaje `rx`. `tx` a `age_ms` se mohou změnit podle okamžiku odeslání.
 
 ## 9. Whitelist měřidel a canonical meter_key
 
@@ -198,29 +201,38 @@ ani měnit serverový katalog.
 
 ## 10. Lokální persistentní fronta
 
-Fronta používá LittleFS podle návrhu firmware:
+Fronta používá LittleFS podle [firmware-design.md](firmware-design.md) a
+[R37-O2](decisions.md):
 
 - segmenty mají 64 kB pouze jako návrhový formát, pokud jej ověří velikost
   flash;
 - záznam obsahuje `magic`, `version`, délku, CRC32, `msg_key`, reference
   `rx`, RSSI, formát, CRC příznak a původní rámec;
-- zápis je append-only;
-- po výpadku napájení se nedokončený poslední záznam ověří a zahodí pouze,
-  pokud má neplatný CRC;
+- zápis je append-only; durable boundary je úspěšný LittleFS sync/close
+  (nebo VFS `fsync`); `seq` se přiděluje pod mutexem před sync;
+- obnova po mountu rozlišuje prokazatelně necommitnutý (0 B MAY smazat),
+  commitnutý ale poškozený a neurčitelný (neprázdné MUST NOT automatic
+  smazat — karanténa); append segment MUST NOT automatic truncate od
+  první chyby bez důkazu absence dalších commitnutých dat;
+- nevalidní záznamy se neodesílají; platné jen po úplné validaci;
 - potvrzení se eviduje pro segment a segment se smaže až po potvrzení všech
-  položek a uplynutí `REPLAY_HOURS`. Dosavadní návrhová výchozí hodnota je
-  24 hodin; definitivní hodnota závisí na kapacitě flash a měření skutečné
-  velikosti záznamů.
+  položek a uplynutí `REPLAY_HOURS` (ACK dle [R37-O1](decisions.md)).
+  Dosavadní návrhová výchozí hodnota je 24 hodin; definitivní hodnota
+  závisí na kapacitě flash a měření skutečné velikosti záznamů.
 
-Při zaplnění se může zahodit nejstarší segment včetně nepotvrzených položek.
+Při zaplnění MUST NOT zahazovat segment s nepotvrzenými položkami; příjem
+nových položek se zastaví nebo použije bezpečný backpressure.
 `queue_overflow` je v [firmware-design.md](firmware-design.md) návrh
-lokální diagnostiky / události s rozsahem ztracených `msg_key` a jejich
-počtem. V [data-ingestion.md](data-ingestion.md) není jako závazný typ
-události doložen. Zůstává otevřeným bodem. Tento dokument proto
-nedefinuje jeho payload ani způsob publikování; případná implementace
-musí využít existující kontrakt událostí.
+lokální diagnostiky / události (ne seznam zahozených nepotvrzených
+`msg_key` z automatic dropu). V [data-ingestion.md](data-ingestion.md)
+není jako závazný typ události doložen. Zůstává otevřeným bodem. Tento
+dokument proto nedefinuje jeho payload ani způsob publikování; případná
+implementace musí využít existující kontrakt událostí.
 Kapacita, životnost a skutečný formát oddílu se změří v Etapě 0/6, neodhadují
-se z typu desky.
+se z typu desky. Karanténa, důkaz konce platných dat v segmentu a LittleFS
+port zůstávají implementační body pod O2. NVS boot/provisioning/rotace dle
+[R37-O3](decisions.md) (kontrakt včetně L5-A/B/C); fyzické brown-out testy
+a eFuse na desce zůstávají otevřené pod O3 HW.
 
 Fronta přežije restart, výpadek sítě i přepnutí Ethernet/LTE. Záznam se
 odstraní až po uložení odpovídajícího aplikačního ACK pro každou jeho položku.
@@ -387,10 +399,15 @@ Testy se dělí na hardware-in-the-loop, simulaci a integrační test s VPS.
   souběžný provoz čtyř rádií.
 - **Radio:** skutečné vzorky všech podporovaných režimů, CRC, krátké/
   neznámé rámce, RSSI a souběžný příjem.
-- **Identita:** restart, vymazání NVS, přetečení `seq`, zvýšení
-  `boot_counter`, nové `instance_id`, opakované odeslání.
-- **Fronta:** výpadek napájení při každé části zápisu, neplatný poslední
-  CRC, zaplnění, replay a zachování pořadí.
+- **Identita:** restart; `seq_exhausted` po `UINT32_MAX`; zvýšení
+  `boot_counter`; opakované odeslání ([R37-O2](decisions.md)). Virgin
+  zařízení (`provisioned_once=0`) s factory autorizací: nové `instance_id`
+  pouze přes P0–P11. Již provisionované (`provisioned_once=1`) s
+  vymazaným nebo poškozeným NVS: `IDENTITY_LOST` / `UNSAFE`, bez
+  automatického mintu ([R37-O3](decisions.md)).
+- **Fronta:** výpadek napájení před/po sync, 0 B vs karanténa bad CRC,
+  zákaz truncate bez důkazu, zaplnění bez dropu unacked, replay a
+  zachování pořadí.
 - **Uplink:** Ethernet výpadek, LTE přechod, návrat Ethernetu, TLS chyba,
   broker reconnect a změna linky bez změny `msg_key` (obě cesty MQTT).
 - **ACK:** ztracený ACK, duplicitní ACK, částečný ACK, `accepted`,
@@ -480,12 +497,15 @@ serveru a že transportní `tx.at` není autoritativní čas příjmu.
 
 ### Etapa 6: persistentní fronta
 
-- **Cíl:** přežít restart, výpadek napájení a síť.
+- **Cíl:** přežít restart, výpadek napájení a síť dle [R37-O2](decisions.md).
 - **Předpoklady:** stabilní položka a `msg_key`.
-- **Úkoly:** LittleFS segmenty, CRC32, replay, overflow a kapacitní měření.
+- **Úkoly:** LittleFS segmenty, durable sync, CRC32 validace, karanténa,
+  `seq`/`seq_exhausted`, replay, plná fronta (backpressure) a kapacitní měření.
 - **Soubory:** `queue`, filesystem konfigurace a fault-injection testy.
-- **Ověření:** přerušení zápisu, obnova segmentu, plná fronta a ACK markery.
-- **Dokončení:** žádný nepotvrzený záznam se nemaže kvůli běžnému reconnectu.
+- **Ověření:** přerušení před/po sync, 0 B cleanup, neprázdný bad CRC
+  zůstane, plná fronta bez dropu unacked, ACK markery.
+- **Dokončení:** žádný nepotvrzený záznam se nemaže automatic cleanupem,
+  reconnectem ani kvůli místu.
 - **Závislosti:** Etapa 5.
 
 ### Etapa 7: MQTT/TLS a datový kontrakt s VPS
@@ -547,8 +567,11 @@ serveru a že transportní `tx.at` není autoritativní čas příjmu.
 | Sdílení antén a elektromagnetické rušení | technické ověření | Etapy 0, 4 |
 | Velikost flash oddílu a životnost LittleFS | technické ověření/měření | Etapa 6 |
 | Segmenty LittleFS 64 kB | návrhový formát do ověření kapacity flash | Etapa 6 |
+| Karanténa / diagnostika poškozených záznamů; důkaz konce platných dat v append segmentu | implementace pod [R37-O2](decisions.md) | Etapa 6 |
+| LittleFS/VFS port a sync sémantika; volba `seq_next` | implementace pod R37-O2 | Etapa 6 |
+| Brown-out NVS / eFuse / L5 dual-slot na ESP32-S3 (kontrakt O3 schválen; HW otevřené) | [R37-O3](decisions.md) | Etapa 6 / HW |
 | `REPLAY_HOURS = 24 h` | návrhová hodnota; ověřit podle skutečné flash a velikosti záznamů | Etapa 6 |
-| `queue_overflow` jako typ události | návrh lokální diagnostiky ve firmware-design; v data-ingestion není závazně doložen | kapitola 10, Etapa 6 |
+| `queue_overflow` jako typ události | návrh lokální diagnostiky (bez dropu unacked dle O2); v data-ingestion není závazně doložen | kapitola 10, Etapa 6 |
 | Maximální počet měřidel a intervaly vysílání | vstup od provozu/měření | kapacita fronty |
 | APN, SIM, LTE režim a failover politika | schválení + technické ověření | Etapa 9 |
 | Secure boot v2 a flash encryption na konkrétní desce | technické ověření | kapitola 16 „Aktualizace firmware a bezpečnost“ |

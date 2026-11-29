@@ -78,15 +78,18 @@ Kontrakt identity položky fronty a serverového důkazu `esp_queue_v1` je v [R3
 
 | Hodnota | Uložení | Chování |
 | --- | --- | --- |
-| `instance_id` | NVS | náhodných 64 bitů z hardwarového RNG při prvním startu (16 lowercase hex). Nové po vymazání NVS nebo flash, nebo po neopravitelném poškození / overflow dle R37 §5 |
-| `boot_counter` (uint32) | NVS | monotónní; rezervace přes `boot_phase` ∈ {`idle`, `prepared`, `committed`} a `boot_next`, aby výpadek během startu nezdvojil inkrement (R37 §5). Brown-out záruky na konkrétním ESP32-S3 jsou otevřené (R37-O3) |
-| `seq` (uint32) | RAM | od 0 po každém startu; identifikuje položku v rámci bootu. Pořadí inkrementace vůči LittleFS commit je otevřené (R37-O2) |
+| `instance_id` | NVS | náhodných 64 bitů z hardwarového RNG **jen** na factory provisioning cestě P0–P11 ([R37-O3](decisions.md)). Běžný boot **MUST NOT** mintovat při chybějících NVS. Přetečení `boot_counter` / poškození / `provisioned_once=1` + chybějící NVS ⇒ **UNSAFE** / IDENTITY_LOST, ne auto nová instance. Autorizovaná rotace A→B je samostatná (O3 drain + L5 + **admin schválení** D/A/B/`rotation_id`), ne mint při overflow; ESP samo rotaci neschvaluje |
+| `boot_counter` (uint32) | NVS | monotónní; rezervace přes `boot_phase` ∈ {`idle`, `prepared`, `committed`} a `boot_next` dle R37 §5 a [R37-O3](decisions.md) (pořadí next→prepared→counter→committed→idle). Fyzické brown-out testy na ESP32-S3 zůstávají otevřené pod O3 (HW) |
+| `seq` (uint32 ve `msg_key`) | RAM (+ interní stav) | od 0 po nové boot epoše; identifikuje položku v rámci bootu. Přidělení pod mutexem **před** durable LittleFS sync ([R37-O2](decisions.md)); při chybě sync se číslo nevrací (mezera OK). Po `UINT32_MAX` nastává `seq_exhausted` → nová epocha §5 nebo stop příjmu; ve stejné epoše žádný wrap na 0 |
 
-`msg_key = "<instance_id>-<boot_counter>-<seq>"` identifikuje položku fronty, ne fyzické měřidlo. Je jednoznačný napříč restarty bez zápisu do flash při každé zprávě. Po nové `instance_id` staré záznamy fronty MUST zachovat původní `msg_key`. Při stavu identity unsafe se nesmějí vytvářet nové položky s neověřenou identitou.
+`msg_key = "<instance_id>-<boot_counter>-<seq>"` identifikuje položku fronty, ne fyzické měřidlo. Je jednoznačný napříč restarty bez zápisu do flash při každé zprávě (nová epocha přes `boot_counter`). Po nové `instance_id` nebo novém `boot_counter` staré záznamy fronty MUST zachovat původní `msg_key`. Při stavu identity unsafe se nesmějí vytvářet nové položky s neověřenou identitou. Provisioning (eFuse `provisioned_once`, P0–P11), zákaz auto-mintu `instance_id` při běžném bootu, přetečení `boot_counter` → UNSAFE a zařízeníová strana rotace `esp_instance` (drain C, `rotation_prepare`/`pending`/`apply`, L5 dual-slot včetně L5-A/B/C: rádio až po `idle`) jsou v [R37-O3](decisions.md). Požadavek zařízení na VPS není schválení; výslovné admin schválení A→B (O3 §3a) neobchází drain ani L1–L5. Persistence/API/literály schválení jsou otevřené pod O4. O3 není implementace ani HW ověření.
 
 ## Persistentní fronta
 
-- LittleFS, segmenty po 64 kB, jen přidávání na konec. Každý záznam má hlavičku `magic`, `version`, `len`, `crc32` (integrita záznamu fronty, nikoli CRC Wireless M-Bus).
+Kontrakt trvanlivosti, obnovy a plné fronty je v [R37-O2](decisions.md). Wire JSON se nemění.
+
+- LittleFS, segmenty po 64 kB (návrhový formát do ověření kapacity), jen přidávání na konec. Každý záznam má hlavičku `magic`, `version`, `len`, `crc32` (integrita záznamu fronty, nikoli CRC Wireless M-Bus).
+- **Durable boundary:** položka je uložená až po úspěšném LittleFS sync/close (nebo VFS `fsync`). Teprve pak smí uplink a teprve pak se rámec považuje za přijatý do fronty.
 - **Záznam obsahuje:**
   - `msg_key` (tedy `instance_id`, `boot_counter`, `seq`),
   - referenci zachycení: `rx_instance`, `rx_boot`, `rx_uptime_ms` a `rx_unix_ms` (0, když čas nebyl synchronizovaný),
@@ -94,9 +97,9 @@ Kontrakt identity položky fronty a serverového důkazu `esp_queue_v1` je v [R3
 
   Interní `crc_flag` odpovídá wire poli `crc` v JSON raw kontraktu: příznak přítomnosti CRC bloků v rámci, nikoli výsledek serverové validace.
   Záznam se po zápisu nemění. Při každém, i opakovaném, odeslání se z něj posílají stejné údaje `rx` a stejný `msg_key`.
-- Potvrzení se nezapisuje k jednotlivým záznamům. Ukládá se jako „potvrzeno do“ pro každý segment. Segment se smaže, až jsou potvrzené všechny jeho záznamy a uplynulo `REPLAY_HOURS`.
-- Po výpadku napájení se při startu segmenty projdou a záznam s neplatným `crc32` na konci se zahodí. Ztratí se nejvýš rozepsaný záznam.
-- Při zaplnění se smaže nejstarší segment, i nepotvrzený. Diagnostika přetečení (návrhový příklad `queue_overflow` s rozsahem ztracených `msg_key` a počtem) není dokončený autoritativní event kontrakt. Firmware nesmí slibovat uložení této události do stejné plné fronty. Automatický serverový alarm z `queue_overflow` se nepředpokládá.
+- Potvrzení se nezapisuje k jednotlivým záznamům. Ukládá se jako „potvrzeno do“ pro každý segment. Segment se smaže, až jsou potvrzené všechny jeho záznamy a uplynulo `REPLAY_HOURS`. Mazání nepotvrzených položek se řídí aplikačním ACK ([R37-O1](decisions.md)), ne automatic cleanupem.
+- **Obnova po mountu** ([R37-O2](decisions.md)): rozlišit prokazatelně necommitnutý / commitnutý ale poškozený / neurčitelný. Soubor **0 B** MAY smazat (neodesílat, bez `msg_key`). Neprázdný poškozený nebo neurčitelný soubor MUST NOT automaticky smazat — karanténa s diagnostikou. Append segment MUST NOT automaticky truncate od první chyby bez důkazu, že za vadou nejsou další commitnutá data. Nevalidní záznamy se nikdy neodesílají.
+- **Plná fronta:** MUST NOT zahazovat nejstarší segment ani položku s nepotvrzeným obsahem. Nelze-li uvolnit místo bez ztráty nepotvrzených dat, zastavit příjem nových položek nebo bezpečný backpressure. Diagnostika přetečení (návrhový příklad `queue_overflow`) není dokončený autoritativní event kontrakt. Firmware nesmí slibovat uložení této události do stejné plné fronty. Automatický serverový alarm z `queue_overflow` se nepředpokládá.
 - **Kapacita** se určí až podle skutečné flash a změřené velikosti záznamů: `kapacita ≈ velikost oddílu fronty / průměrná velikost záznamu`. Doba, kterou fronta pokryje, je `kapacita / počet přijatých telegramů za hodinu`. Obojí se zapíše po PoC.
 
 ## Čas
@@ -119,7 +122,7 @@ Kontrakt identity položky fronty a serverového důkazu `esp_queue_v1` je v [R3
 - Obsah:
   - časová reference: `instance`, `boot`, `uptime_ms`, `at` a stav SNTP,
   - verze firmware,
-  - fronta: hloubka, reference nejstaršího nepotvrzeného záznamu, počet zahozených,
+  - fronta: hloubka, reference nejstaršího nepotvrzeného záznamu, diagnostika plné fronty / karantény (počet automaticky zahozených nepotvrzených položek MUST být 0 dle R37-O2),
   - indikátor rádiového / síťového signálu a volná paměť. Pole `rssi_wifi` v [data-ingestion.md](data-ingestion.md#heartbeat) zůstává názvem kontraktu; u T-ETH-Elite (Ethernet/LTE, bez Wi-Fi jako požadavku) není jasné, zda a jakou hodnotu má nést, a zůstává otevřenou otázkou,
   - počet přijatých a odfiltrovaných rámců.
 - LWT `status = offline` (retained). Po připojení `online`.
@@ -137,12 +140,13 @@ Kontrakt identity položky fronty a serverového důkazu `esp_queue_v1` je v [R3
 
 ## Testy firmware (při implementaci)
 
-- Simulace výpadku sítě a napájení během zápisu.
-- Zaplnění fronty.
+- Simulace výpadku sítě a napájení během zápisu (před/po sync; R37-O2) a NVS boot/rotace L1–L5 / C1–C5 (R37-O3 HW).
+- Zaplnění fronty bez dropu nepotvrzených položek (stop příjmu / backpressure).
+- Obnova: 0 B soubor; neprázdný bad CRC v karanténě; zákaz truncate segmentu bez důkazu.
 - Ztráta ACK a duplicitní ACK.
 - Opakované odeslání: stejné `msg_key` a `rx`, nové `tx` a `age_ms`.
-- Restart před a po SNTP, záznamy z předchozího bootu.
-- Vymazání flash: nové `instance_id`.
-- Přetečení `seq` a `boot_counter`.
+- Restart před a po SNTP, záznamy z předchozího bootu se zachovaným `msg_key`.
+- Vymazání NVS/flash: při `provisioned_once=1` ⇒ IDENTITY_LOST / UNSAFE (ne auto mint); nové `instance_id` jen factory P0–P11 při UNPROVISIONED ([R37-O3](decisions.md)).
+- Vyčerpání `seq` (`UINT32_MAX` → `seq_exhausted` → nová epocha nebo stop) a přetečení `boot_counter` → UNSAFE bez auto mintu `instance_id` (O3).
 - Měření driftu monotónního času proti NTP během několika dní.
 - Testovací server se simulátorem ACK.

@@ -22,6 +22,7 @@ _ITEM = (
     "msg_key",
     "msg_key_namespace",
     "identifier_proven",
+    "proof_basis",
     "rx_instance_id",
     "rx_boot",
     "rx_uptime_ms",
@@ -107,6 +108,7 @@ def _item(row):
         msg_key=row["msg_key"],
         msg_key_namespace=row["msg_key_namespace"],
         identifier_proven=bool(row["identifier_proven"]),
+        proof_basis=row["proof_basis"],
         source_time=_source_time(row),
         frame=_frame(row),
         fragment=_fragment(row),
@@ -131,7 +133,7 @@ def load_envelope(conn, payload_id, payload_partition_month):
     rows = conn.execute(
         """
         SELECT item_index, original, message_kind, msg_key, msg_key_namespace,
-               identifier_proven,
+               identifier_proven, proof_basis,
                rx_instance_id, rx_boot, rx_uptime_ms, device_rx_unix_ms, age_ms,
                tx_instance_id, tx_boot, tx_uptime_ms, tx_at,
                frame_original, frame_format, crc_included, rssi,
