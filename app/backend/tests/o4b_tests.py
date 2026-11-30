@@ -23,6 +23,7 @@ from decimal import Decimal
 
 import psycopg
 
+from check_constraint_util import O4B_UINT_CHECKS, uint_check_mismatch
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
 from sjv_ingest.esp_queue_immutable import esp_queue_immutable_v1
 from sjv_ingest.evaluator import evaluate_item
@@ -1227,38 +1228,20 @@ def main():
             fail(f"alembic version is {version}")
         print("PASS alembic head is 0006_esp_o4b")
 
-        # Constraint names unique per table; definitions carry uint bounds.
-        for table, names in (
-            (
-                "ingest_payload_items",
-                (
-                    "ck_ingest_payload_items_rx_boot",
-                    "ck_ingest_payload_items_rx_uptime_ms",
-                    "ck_ingest_payload_items_device_rx_unix_ms",
-                ),
-            ),
-            (
-                "ingest_receipts",
-                (
-                    "ck_ingest_receipts_rx_boot",
-                    "ck_ingest_receipts_rx_uptime_ms",
-                    "ck_ingest_receipts_device_rx_unix_ms",
-                ),
-            ),
-        ):
-            for conname in names:
-                n = conn.execute(
-                    """
-                    SELECT count(*), min(pg_get_constraintdef(oid))
-                    FROM pg_constraint
-                    WHERE conrelid = %s::regclass AND conname = %s AND contype = 'c'
-                    """,
-                    (f"public.{table}", conname),
-                ).fetchone()
-                if n[0] != 1:
-                    fail(f"{table}.{conname} count={n[0]}")
-                if "4294967295" not in n[1] and "18446744073709551615" not in n[1]:
-                    fail(f"{conname} missing uint bound: {n[1]}")
+        for table, conname, column, upper in O4B_UINT_CHECKS:
+            n = conn.execute(
+                """
+                SELECT count(*), min(pg_get_constraintdef(oid))
+                FROM pg_constraint
+                WHERE conrelid = %s::regclass AND conname = %s AND contype = 'c'
+                """,
+                (f"public.{table}", conname),
+            ).fetchone()
+            if n[0] != 1:
+                fail(f"{table}.{conname} count={n[0]}")
+            mismatch = uint_check_mismatch(n[1], column, upper)
+            if mismatch is not None:
+                fail(f"{table}.{conname}: {mismatch}")
         print("PASS uint CHECK constraints unique with expected bounds")
 
         stamp = datetime.now(timezone.utc).strftime("%H%M%S%f")

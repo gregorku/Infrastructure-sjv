@@ -4,6 +4,8 @@ import os
 
 import psycopg
 
+from check_constraint_util import O4B_UINT_CHECKS, uint_check_mismatch
+
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 
 TABLES = (
@@ -110,48 +112,9 @@ def main():
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
-        # 0006 uint CHECKs: unique names per table, correct definitions (pg_constraint).
-        # Fresh 0001→0006 may create these via metadata in 0001/0002; 0006 must not
-        # leave duplicates or wrong expressions.
-        o4b_checks = (
-            (
-                "ingest_payload_items",
-                "ck_ingest_payload_items_rx_boot",
-                "4294967295",
-                "rx_boot",
-            ),
-            (
-                "ingest_payload_items",
-                "ck_ingest_payload_items_rx_uptime_ms",
-                "18446744073709551615",
-                "rx_uptime_ms",
-            ),
-            (
-                "ingest_payload_items",
-                "ck_ingest_payload_items_device_rx_unix_ms",
-                "18446744073709551615",
-                "device_rx_unix_ms",
-            ),
-            (
-                "ingest_receipts",
-                "ck_ingest_receipts_rx_boot",
-                "4294967295",
-                "rx_boot",
-            ),
-            (
-                "ingest_receipts",
-                "ck_ingest_receipts_rx_uptime_ms",
-                "18446744073709551615",
-                "rx_uptime_ms",
-            ),
-            (
-                "ingest_receipts",
-                "ck_ingest_receipts_device_rx_unix_ms",
-                "18446744073709551615",
-                "device_rx_unix_ms",
-            ),
-        )
-        for table, conname, bound, column in o4b_checks:
+        # 0006 uint CHECKs: unique names per table; logical defs via normalization
+        # (PG may render ">= 0" as ">= (0)::numeric").
+        for table, conname, column, upper in O4B_UINT_CHECKS:
             rows = conn.execute(
                 """
                 SELECT c.conname, pg_get_constraintdef(c.oid)
@@ -164,11 +127,9 @@ def main():
             ).fetchall()
             if len(rows) != 1:
                 fail(f"{table}.{conname} count={len(rows)} (want exactly 1)")
-            definition = rows[0][1]
-            if column not in definition or bound not in definition:
-                fail(f"{conname} definition missing {column}/{bound}: {definition}")
-            if ">= 0" not in definition and ">=0" not in definition.replace(" ", ""):
-                fail(f"{conname} missing >= 0: {definition}")
+            mismatch = uint_check_mismatch(rows[0][1], column, upper)
+            if mismatch is not None:
+                fail(f"{table}.{conname}: {mismatch}")
         dup_names = conn.execute(
             """
             SELECT n.nspname, c.relname, con.conname, count(*)

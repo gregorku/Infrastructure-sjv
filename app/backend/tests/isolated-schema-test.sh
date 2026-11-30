@@ -1277,7 +1277,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         run_in_test_image "${logfile}" python "tests/${name}"
@@ -1340,6 +1340,7 @@ migrate() {
     set -e
     show_log "${TEST_ROOT}/schema-${database}.log"
     if [[ "${schema_status}" -ne 0 ]]; then
+        printf '%s\n' "Schema checks failed on database '${database}' (exit ${schema_status})." >&2
         exit "${schema_status}"
     fi
     set +e
@@ -1402,10 +1403,12 @@ migrate() {
         chmod 600 "${urlfile}"
     fi
     rm -f "${urlfile}"
+    printf '%s\n' "PASS migrate+integration on empty database ${database}"
 }
 
 run_unit_tests
 
+# Sequential: failure on sjv exits before sjv_repeat is created or migrated.
 migrate sjv
 
 docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 \
@@ -1418,4 +1421,4 @@ docker exec "${CONTAINER}" psql -U sjv_bootstrap -d sjv_repeat -v ON_ERROR_STOP=
     -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest" >/dev/null
 
 migrate sjv_repeat
-printf '%s\n' "Isolated ingest migration passed on two empty databases."
+printf '%s\n' "Isolated ingest migration passed on two empty databases (sjv, sjv_repeat)."
