@@ -44,10 +44,37 @@ def insert_items(conn, envelope, payload_id, payload_partition_month):
     empty-envelope receipt.
     """
 
+    _insert_items(
+        conn,
+        envelope,
+        payload_id,
+        payload_partition_month,
+        use_item_proof_basis=False,
+    )
+
+
+def insert_items_with_proof_basis(conn, envelope, payload_id, payload_partition_month):
+    """Store items using each ``Item.proof_basis`` (trusted TX1 path only).
+
+    General ``accept()`` / ``insert_items`` must keep calling the NULL-basis
+    path. Trusted code sets final ``proof_basis`` on items before this insert.
+    """
+
+    _insert_items(
+        conn,
+        envelope,
+        payload_id,
+        payload_partition_month,
+        use_item_proof_basis=True,
+    )
+
+
+def _insert_items(conn, envelope, payload_id, payload_partition_month, *, use_item_proof_basis):
     for item in envelope.items:
         source_time = item.source_time
         frame = item.frame
         fragment = item.fragment
+        proof_basis = item.proof_basis if use_item_proof_basis else None
         conn.execute(
             """
             INSERT INTO ingest_payload_items (
@@ -60,7 +87,7 @@ def insert_items(conn, envelope, payload_id, payload_partition_month):
                 group_key, fragment_index, source_message_ref, external_message_id
             ) VALUES (
                 %(partition_month)s, %(payload_id)s, %(payload_partition_month)s, %(item_index)s,
-                %(original)s, %(message_kind)s, %(msg_key)s, %(msg_key_namespace)s, NULL,
+                %(original)s, %(message_kind)s, %(msg_key)s, %(msg_key_namespace)s, %(proof_basis)s,
                 %(identifier_proven)s,
                 %(rx_instance_id)s, %(rx_boot)s, %(rx_uptime_ms)s, %(device_rx_unix_ms)s, %(age_ms)s,
                 %(tx_instance_id)s, %(tx_boot)s, %(tx_uptime_ms)s, %(tx_at)s,
@@ -77,6 +104,7 @@ def insert_items(conn, envelope, payload_id, payload_partition_month):
                 "message_kind": item.message_kind,
                 "msg_key": item.msg_key,
                 "msg_key_namespace": item.msg_key_namespace,
+                "proof_basis": proof_basis,
                 "identifier_proven": bool(item.identifier_proven),
                 "rx_instance_id": None if source_time is None else source_time.rx_instance_id,
                 "rx_boot": None if source_time is None else source_time.rx_boot,
