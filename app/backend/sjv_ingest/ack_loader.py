@@ -22,6 +22,7 @@ from sjv_ingest.evaluator import (
     _ESP_QUEUE_R20_ITEM_INDEX,
     _allows_r20,
     _identity,
+    _load_item_for_r20,
 )
 
 # ``ingest_receipts.status`` CHECK enum (metadata + migration 0005).
@@ -120,13 +121,6 @@ WHERE ingest_source_id = %(ingest_source_id)s
   AND item_index = %(item_index)s
 """
 
-_R20_RECEIPT_EXISTS_SQL = """
-SELECT 1
-FROM ingest_receipts
-WHERE id = %(receipt_id)s
-  AND partition_month = %(receipt_partition_month)s
-"""
-
 
 class DeliverySnapshotError(LookupError):
     """Stored delivery state is missing, inconsistent, or not ACK-loadable."""
@@ -141,9 +135,10 @@ def load_delivery_terminal_state(conn, payload_id, partition_month) -> DeliveryS
 
     Raises:
         LookupError / DeliverySnapshotError: payload missing, inconsistent
-            receipt binding, multiple receipts for one TX1 item, dangling R20
-            original-receipt pointer, unknown receipt status, or missing
-            ``msg_key`` / ``msg_key_namespace`` on an item.
+            receipt binding, multiple receipts for one TX1 item, R20 original
+            receipt missing/mismatched identity (via ``_load_item_for_r20``),
+            unknown receipt status, or missing ``msg_key`` /
+            ``msg_key_namespace`` on an item.
 
     This function only SELECTs. It does not open or commit a transaction and
     does not change isolation; callers that need a frozen multi-statement view
@@ -328,19 +323,22 @@ def _load_r20_outcome(conn, *, ingest_source_id, msg_key_namespace, msg_key):
             f"{type(original_receipt_month)!r}"
         )
 
-    exists = conn.execute(
-        _R20_RECEIPT_EXISTS_SQL,
-        {
-            "receipt_id": original_receipt_id,
-            "receipt_partition_month": original_receipt_month,
-        },
-    ).fetchone()
-    if exists is None:
-        raise DeliverySnapshotError(
-            "R20 original receipt was not found: "
-            f"receipt_id={original_receipt_id!r} "
-            f"receipt_partition_month={original_receipt_month!r}"
+    # Same identity rule as evaluate_item short-circuit / conflict path.
+    try:
+        _load_item_for_r20(
+            conn,
+            ingest_source_id=ingest_source_id,
+            msg_key_namespace=msg_key_namespace,
+            msg_key=msg_key,
+            receipt_id=original_receipt_id,
+            receipt_partition_month=original_receipt_month,
         )
+    except LookupError as exc:
+        raise DeliverySnapshotError(
+            "R20 original receipt identity does not match key "
+            f"({msg_key_namespace!r}, {msg_key!r}): {exc}"
+        ) from exc
+
     if outcome is None:
         raise DeliverySnapshotError(
             f"R20 key has NULL outcome for ({msg_key_namespace!r}, {msg_key!r})"

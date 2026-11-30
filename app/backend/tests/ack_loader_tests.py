@@ -211,6 +211,7 @@ def main():
                 conn, source_id, endpoint_id, device_id
             )
             _dangling_r20_original_receipt(conn, source_id, endpoint_id, device_id)
+            _r20_foreign_receipt_identity(conn, source_id, endpoint_id, device_id)
             _inconsistent_receipt_binding(conn, source_id, endpoint_id, device_id)
             _unknown_status_fail_closed(conn, source_id, endpoint_id, device_id)
             _missing_payload(conn)
@@ -814,6 +815,155 @@ def _dangling_r20_original_receipt(conn, source_id, endpoint_id, device_id):
         (original_id, original_month, source_id, key),
     )
     print("PASS 10 R20 dangling FK rejected; NULL pointer → exception")
+
+
+def _r20_foreign_receipt_identity(conn, source_id, endpoint_id, device_id):
+    """FK allows pointing R20 at another existing receipt; loader must not."""
+
+    key_a = msg_key(1051)
+    key_b = msg_key(1052)
+    body_a = b"\x0aack-id-a"
+    body_b = b"\x0aack-id-b"
+    delivery_a, results_a = accept_and_evaluate(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        [
+            Item(
+                index=0,
+                original=body_a,
+                message_kind="raw_wmbus",
+                msg_key=key_a,
+                msg_key_namespace="mqtt",
+                source_time=esp_rx_time(),
+                frame=esp_frame(),
+            )
+        ],
+        body=body_a,
+        stamp=datetime(2026, 11, 30, 12, 12, 10, tzinfo=timezone.utc),
+    )
+    _delivery_b, results_b = accept_and_evaluate(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        [
+            Item(
+                index=0,
+                original=body_b,
+                message_kind="raw_wmbus",
+                msg_key=key_b,
+                msg_key_namespace="mqtt",
+                source_time=esp_rx_time(rx_uptime_ms=104234),
+                frame=esp_frame(),
+            )
+        ],
+        body=body_b,
+        stamp=datetime(2026, 11, 30, 12, 12, 20, tzinfo=timezone.utc),
+    )
+    original_a = results_a[0]
+    foreign_b = results_b[0]
+    if (
+        original_a.receipt_id == foreign_b.receipt_id
+        and original_a.receipt_partition_month == foreign_b.receipt_partition_month
+    ):
+        fail("A and B must have distinct receipts")
+    if key_a == key_b:
+        fail("A and B must use distinct msg_key values")
+
+    # Point R20(A) at an existing receipt that belongs to message B (FK OK).
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = %s, receipt_partition_month = %s
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (
+            foreign_b.receipt_id,
+            foreign_b.receipt_partition_month,
+            source_id,
+            key_a,
+        ),
+    )
+    pointed = conn.execute(
+        """
+        SELECT receipt_id, receipt_partition_month
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, key_a),
+    ).fetchone()
+    if pointed != (foreign_b.receipt_id, foreign_b.receipt_partition_month):
+        fail(f"FK should allow foreign receipt pointer, got {pointed}")
+
+    before = table_counts(conn)
+    try:
+        load_delivery_terminal_state(
+            conn, delivery_a.payload_id, delivery_a.payload_partition_month
+        )
+    except DeliverySnapshotError as exc:
+        if "identity does not match" not in str(exc):
+            fail(f"unexpected foreign-receipt error: {exc}")
+    else:
+        fail("R20 pointing at another message receipt must raise")
+    assert_no_writes(conn, before, "foreign-r20-receipt")
+
+    # Restore A, then verify a normal repeat delivery still uses A's original.
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = %s, receipt_partition_month = %s
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (
+            original_a.receipt_id,
+            original_a.receipt_partition_month,
+            source_id,
+            key_a,
+        ),
+    )
+    repeat, repeat_results = accept_and_evaluate(
+        conn,
+        source_id,
+        endpoint_id,
+        device_id,
+        [
+            Item(
+                index=0,
+                original=body_a,
+                message_kind="raw_wmbus",
+                msg_key=key_a,
+                msg_key_namespace="mqtt",
+                source_time=esp_rx_time(),
+                frame=esp_frame(),
+            )
+        ],
+        body=body_a,
+        stamp=datetime(2026, 11, 30, 12, 12, 30, tzinfo=timezone.utc),
+    )
+    if repeat_results[0].receipt_status != "duplicate_delivery":
+        fail(f"expected duplicate_delivery after restore: {repeat_results[0]}")
+    before_repeat = table_counts(conn)
+    ack = build_application_ack(
+        conn, repeat.payload_id, repeat.payload_partition_month
+    )
+    assert_no_writes(conn, before_repeat, "foreign-r20-repeat")
+    if ack.results[0].status != original_a.outcome:
+        fail(f"repeat ACK must use original outcome: {ack}")
+    snap = load_delivery_terminal_state(
+        conn, repeat.payload_id, repeat.payload_partition_month
+    )
+    if snap.items[0].r20_outcome != original_a.outcome:
+        fail(f"repeat snapshot R20 wrong: {snap.items[0]}")
+    if snap.items[0].receipt_status != "duplicate_delivery":
+        fail(f"repeat current receipt wrong: {snap.items[0]}")
+    print("PASS 10b R20 foreign receipt identity → exception; valid repeat OK")
 
 
 def _inconsistent_receipt_binding(conn, source_id, endpoint_id, device_id):
