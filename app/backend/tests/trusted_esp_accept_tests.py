@@ -22,11 +22,17 @@ from sjv_ingest.tx import ingest_transaction
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 
-# Disjoint from o4b_tests (aaaaaaaaaaaaaaaa / bbbbbbbbbbbbbbbb /
-# cccccccccccccccc / eeeeeeeeeeeeeeee) — shared DB after O4-B leaves A active.
-INSTANCE_A = "f20000000000000a"
-INSTANCE_B = "f20000000000000b"
-INSTANCE_C = "f20000000000000c"
+# All values: 16 lowercase hex, mutually unique, disjoint from o4b_tests
+# (aaaaaaaaaaaaaaaa / bbbbbbbbbbbbbbbb / cccccccccccccccc / eeeeeeeeeeeeeeee).
+#
+# Main shared device (first-reg → already → rotation → … → ack):
+MAIN_A = "f20000000000000a"  # registered once by test_first_registration
+MAIN_B = "f20000000000000b"  # rotation / multi-V peer; never registered
+# Isolated registration scenarios (own devices — must not reuse MAIN_*):
+SP_A = "f200000000000010"  # admin_register on SJ014 device
+SP_B = "f200000000000011"  # uplink / register_free under SJ014
+FOREIGN_C = "f200000000000012"  # admin on foreign device for SJ015
+ROLLBACK_V = "f200000000000013"  # register_free then forced INSERT fail
 
 
 def fail(message):
@@ -92,7 +98,7 @@ def esp_item(
     index,
     body,
     *,
-    instance=INSTANCE_A,
+    instance=MAIN_A,
     boot=1,
     seq=1,
     uptime=100,
@@ -174,7 +180,7 @@ def test_first_registration(conn, auth, received):
         delivery(
             auth,
             body,
-            (esp_item(0, body, instance=INSTANCE_A, boot=1),),
+            (esp_item(0, body, instance=MAIN_A, boot=1),),
             received,
         ),
     )
@@ -184,7 +190,7 @@ def test_first_registration(conn, auth, received):
     if ns != "mqtt":
         fail(f"first-reg namespace={ns!r}")
     rows = active_instances(conn, auth.device_id)
-    if rows != [(INSTANCE_A, "collector")]:
+    if rows != [(MAIN_A, "collector")]:
         fail(f"first-reg DEI={rows!r}")
     print("PASS first registration")
 
@@ -196,7 +202,7 @@ def test_already_registered(conn, auth, received):
         delivery(
             auth,
             body,
-            (esp_item(0, body, instance=INSTANCE_A, boot=2, seq=2),),
+            (esp_item(0, body, instance=MAIN_A, boot=2, seq=2),),
             received,
         ),
     )
@@ -204,7 +210,7 @@ def test_already_registered(conn, auth, received):
     if basis != ESP_QUEUE_PROOF_BASIS:
         fail(f"already-registered basis={basis!r}")
     rows = active_instances(conn, auth.device_id)
-    if len(rows) != 1 or rows[0][0] != INSTANCE_A:
+    if len(rows) != 1 or rows[0][0] != MAIN_A:
         fail(f"already-registered DEI changed: {rows!r}")
     print("PASS already registered instance")
 
@@ -217,7 +223,7 @@ def test_rotation_forbidden(conn, auth, received):
         delivery(
             auth,
             body,
-            (esp_item(0, body, instance=INSTANCE_B, boot=1),),
+            (esp_item(0, body, instance=MAIN_B, boot=1),),
             received,
         ),
     )
@@ -235,15 +241,15 @@ def test_multi_v_order(conn, auth, received):
         (
             "A,B",
             (
-                esp_item(0, b"m0", instance=INSTANCE_A, boot=10, seq=1),
-                esp_item(1, b"m1", instance=INSTANCE_B, boot=10, seq=1),
+                esp_item(0, b"m0", instance=MAIN_A, boot=10, seq=1),
+                esp_item(1, b"m1", instance=MAIN_B, boot=10, seq=1),
             ),
         ),
         (
             "B,A",
             (
-                esp_item(0, b"m2", instance=INSTANCE_B, boot=11, seq=1),
-                esp_item(1, b"m3", instance=INSTANCE_A, boot=11, seq=1),
+                esp_item(0, b"m2", instance=MAIN_B, boot=11, seq=1),
+                esp_item(1, b"m3", instance=MAIN_A, boot=11, seq=1),
             ),
         ),
     ):
@@ -276,9 +282,9 @@ def test_key_a_rx_b(conn, auth, received):
                 esp_item(
                     0,
                     body,
-                    instance=INSTANCE_A,
+                    instance=MAIN_A,
                     boot=20,
-                    rx_instance=INSTANCE_B,
+                    rx_instance=MAIN_B,
                 ),
             ),
             received,
@@ -294,10 +300,10 @@ def test_key_a_rx_b(conn, auth, received):
 
 def test_p7_duplicates(conn, auth, received):
     body = b"p7"
-    key = msg_key(INSTANCE_A, 30, 1)
+    key = msg_key(MAIN_A, 30, 1)
     items = (
-        esp_item(0, b"p7a", msg_key_override=key, instance=INSTANCE_A, boot=30, seq=1),
-        esp_item(1, b"p7b", msg_key_override=key, instance=INSTANCE_A, boot=30, seq=1),
+        esp_item(0, b"p7a", msg_key_override=key, instance=MAIN_A, boot=30, seq=1),
+        esp_item(1, b"p7b", msg_key_override=key, instance=MAIN_A, boot=30, seq=1),
     )
     stored = trusted_esp_accept(conn, delivery(auth, body, items, received))
     for idx in (0, 1):
@@ -334,7 +340,7 @@ def test_invalid_p3_p6(conn, auth, received):
                     0,
                     body,
                     msg_key_override="not-canonical",
-                    rx_instance=INSTANCE_A,
+                    rx_instance=MAIN_A,
                     rx_boot=1,
                 ),
             ),
@@ -359,7 +365,7 @@ def test_wire_namespace_and_proof_basis_ignored(conn, auth, received):
                 esp_item(
                     0,
                     body,
-                    instance=INSTANCE_A,
+                    instance=MAIN_A,
                     boot=40,
                     namespace="https",
                     proof_basis="forged",
@@ -384,12 +390,12 @@ def test_savepoint_sj014_then_insert(conn, stamp, received):
 
     d = create_device(conn, f"t2-sp-{stamp}")
     source_id, endpoint_id = create_mqtt_source(conn, f"t2-sp-src-{stamp}", d)
-    admin_register(conn, d, INSTANCE_A)
+    admin_register(conn, d, SP_A)
     auth = TrustedEspAuth(d, source_id, endpoint_id)
     before = active_instances(conn, d)
 
     body = b"savepoint"
-    item = esp_item(0, body, instance=INSTANCE_B, boot=1)
+    item = esp_item(0, body, instance=SP_B, boot=1)
 
     # Drive the savepoint path explicitly inside one TX1 (same as production).
     from sjv_ingest.payloads import insert_items_with_proof_basis, insert_payload
@@ -418,7 +424,7 @@ def test_savepoint_sj014_then_insert(conn, stamp, received):
             with conn.transaction():
                 conn.execute(
                     "SELECT sjv_esp_instance_register_free(%s, %s)",
-                    (d, INSTANCE_B),
+                    (d, SP_B),
                 )
             fail("expected SJ014 from register_free A→B")
         except psycopg.Error as exc:
@@ -445,7 +451,7 @@ def test_savepoint_sj014_then_insert(conn, stamp, received):
         delivery(
             auth,
             b"savepoint-prod",
-            (esp_item(0, b"savepoint-prod", instance=INSTANCE_B, boot=2),),
+            (esp_item(0, b"savepoint-prod", instance=SP_B, boot=2),),
             received,
         ),
     )
@@ -461,7 +467,7 @@ def test_savepoint_sj015_foreign(conn, stamp, received):
     d1 = create_device(conn, f"t2-f1-{stamp}")
     d2 = create_device(conn, f"t2-f2-{stamp}")
     source_id, endpoint_id = create_mqtt_source(conn, f"t2-f-src-{stamp}", d1)
-    admin_register(conn, d2, INSTANCE_C)
+    admin_register(conn, d2, FOREIGN_C)
     auth = TrustedEspAuth(d1, source_id, endpoint_id)
     before_d1 = active_instances(conn, d1)
     before_d2 = active_instances(conn, d2)
@@ -471,7 +477,7 @@ def test_savepoint_sj015_foreign(conn, stamp, received):
         delivery(
             auth,
             b"foreign",
-            (esp_item(0, b"foreign", instance=INSTANCE_C, boot=1),),
+            (esp_item(0, b"foreign", instance=FOREIGN_C, boot=1),),
             received,
         ),
     )
@@ -499,7 +505,7 @@ def test_register_rollback_on_insert_fail(conn, stamp, received):
     )
 
     body = b"rb"
-    items = (esp_item(0, body, instance=INSTANCE_A, boot=1),)
+    items = (esp_item(0, body, instance=ROLLBACK_V, boot=1),)
     envelope = build_trusted_envelope(auth, received, body, items)
 
     try:
@@ -511,7 +517,7 @@ def test_register_rollback_on_insert_fail(conn, stamp, received):
             with conn.transaction():
                 conn.execute(
                     "SELECT sjv_esp_instance_register_free(%s, %s)",
-                    (d, INSTANCE_A),
+                    (d, ROLLBACK_V),
                 )
             # Force INSERT failure after successful register (bad endpoint FK).
             bad = Envelope(
@@ -569,7 +575,7 @@ def test_trigger_abort_invalid_esp_queue_v1(conn, auth, received):
                 esp_item(
                     0,
                     body,
-                    instance=INSTANCE_A,
+                    instance=MAIN_A,
                     boot=50,
                     rx_boot=51,
                 ),
@@ -622,8 +628,8 @@ def test_trigger_abort_invalid_esp_queue_v1(conn, auth, received):
                     payload_id,
                     month,
                     b"trig-direct",
-                    msg_key(INSTANCE_A, 50),
-                    INSTANCE_A,
+                    msg_key(MAIN_A, 50),
+                    MAIN_A,
                     51,  # rx_boot mismatch
                 ),
             )
@@ -636,13 +642,13 @@ def test_trigger_abort_invalid_esp_queue_v1(conn, auth, received):
 
 def test_ack_after_tx2(conn, auth, received):
     body = b"ack-path"
-    key = msg_key(INSTANCE_A, 60, 7)
+    key = msg_key(MAIN_A, 60, 7)
     stored = trusted_esp_accept(
         conn,
         delivery(
             auth,
             body,
-            (esp_item(0, body, instance=INSTANCE_A, boot=60, seq=7),),
+            (esp_item(0, body, instance=MAIN_A, boot=60, seq=7),),
             received,
         ),
     )
@@ -690,7 +696,7 @@ def test_accept_regression(conn, source_id, endpoint_id, device_id, received):
             received,
             b"accept-reg",
             (
-                esp_item(0, b"accept-reg", instance=INSTANCE_A, boot=70),
+                esp_item(0, b"accept-reg", instance=MAIN_A, boot=70),
             ),
             endpoint_id=endpoint_id,
             device_id=device_id,
