@@ -712,6 +712,8 @@ def _r20_item_index_zero_not_envelope_index(conn, source_id, endpoint_id, device
 
 
 def _dangling_r20_original_receipt(conn, source_id, endpoint_id, device_id):
+    """FK forbids a dangling R20 receipt pointer; loader fails closed on NULL."""
+
     key = msg_key(1001)
     body = b"\x0aack-dang"
     stored, results = accept_and_evaluate(
@@ -735,38 +737,83 @@ def _dangling_r20_original_receipt(conn, source_id, endpoint_id, device_id):
     )
     original_id = results[0].receipt_id
     original_month = results[0].receipt_partition_month
-    # Break the R20 pointer to a non-existent receipt while keeping the key.
-    bootstrap_sql(
-        conn,
-        """
-        UPDATE ingest_message_keys
-        SET receipt_id = %s
-        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
-          AND msg_key = %s AND item_index = 0
-        """,
-        (original_id + 10_000_000, source_id, key),
-    )
-    missing = conn.execute(
+    dangling_id = original_id + 10_000_000
+    if conn.execute(
         """
         SELECT 1 FROM ingest_receipts
         WHERE id = %s AND partition_month = %s
         """,
-        (original_id + 10_000_000, original_month),
+        (dangling_id, original_month),
+    ).fetchone() is not None:
+        fail("dangling receipt id fixture accidentally exists")
+
+    # Prefer schema invariant: composite FK must reject a non-existent pointer.
+    try:
+        bootstrap_sql(
+            conn,
+            """
+            UPDATE ingest_message_keys
+            SET receipt_id = %s
+            WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+              AND msg_key = %s AND item_index = 0
+            """,
+            (dangling_id, source_id, key),
+        )
+    except psycopg.Error as exc:
+        if exc.sqlstate != "23503":
+            fail(
+                "dangling R20 UPDATE expected FK sqlstate 23503, "
+                f"got {exc.sqlstate}: {exc}"
+            )
+    else:
+        fail("FK fk_ingest_message_keys_receipt_id_ingest_receipts must reject dangling receipt_id")
+
+    intact = conn.execute(
+        """
+        SELECT receipt_id, receipt_partition_month
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, key),
     ).fetchone()
-    if missing is not None:
-        fail("dangling receipt fixture accidentally exists")
+    if intact != (original_id, original_month):
+        fail(f"rejected dangling UPDATE must leave R20 pointer intact: {intact}")
+
+    # Schema allows NULL receipt_* (MATCH SIMPLE); loader must not treat that as OK.
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = NULL, receipt_partition_month = NULL
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (source_id, key),
+    )
     before = table_counts(conn)
     try:
         load_delivery_terminal_state(
             conn, stored.payload_id, stored.payload_partition_month
         )
     except DeliverySnapshotError as exc:
-        if "original receipt was not found" not in str(exc):
-            fail(f"unexpected dangling error: {exc}")
+        if "missing original receipt pointer" not in str(exc):
+            fail(f"unexpected NULL-pointer error: {exc}")
     else:
-        fail("dangling R20 original receipt must raise")
-    assert_no_writes(conn, before, "dangling-r20")
-    print("PASS 10 dangling R20 original receipt → exception")
+        fail("R20 with NULL original receipt pointer must raise")
+    assert_no_writes(conn, before, "null-r20-pointer")
+
+    bootstrap_sql(
+        conn,
+        """
+        UPDATE ingest_message_keys
+        SET receipt_id = %s, receipt_partition_month = %s
+        WHERE ingest_source_id = %s AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s AND item_index = 0
+        """,
+        (original_id, original_month, source_id, key),
+    )
+    print("PASS 10 R20 dangling FK rejected; NULL pointer → exception")
 
 
 def _inconsistent_receipt_binding(conn, source_id, endpoint_id, device_id):
