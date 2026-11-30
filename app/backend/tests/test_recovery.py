@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import unittest
+from contextlib import redirect_stderr
 from datetime import date, datetime, timezone
 from unittest.mock import Mock
 
@@ -139,11 +141,15 @@ class BatchSizeValidationTest(unittest.TestCase):
             recover_month(conn, MONTH, batch_size=-3)
 
     def test_cli_rejects_zero_and_negative_batch_size(self):
+        # argparse prints to stderr on rejection; silence it so isolated-schema
+        # logs do not look like a harness failure. Validation stays in recovery.py.
         parser = build_arg_parser()
         with self.assertRaises(SystemExit):
-            parser.parse_args(["--batch-size", "0"])
+            with redirect_stderr(io.StringIO()):
+                parser.parse_args(["--batch-size", "0"])
         with self.assertRaises(SystemExit):
-            parser.parse_args(["--batch-size", "-1"])
+            with redirect_stderr(io.StringIO()):
+                parser.parse_args(["--batch-size", "-1"])
 
 
 class ConnectionUnusableTest(unittest.TestCase):

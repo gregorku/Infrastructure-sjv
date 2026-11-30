@@ -35,18 +35,70 @@ ALTER TABLE ingest_payload_items ADD CONSTRAINT ck_ingest_payload_items_proof_ba
     )
 );
 
-ALTER TABLE ingest_payload_items ADD CONSTRAINT ck_ingest_payload_items_rx_boot CHECK (
-    rx_boot IS NULL OR (rx_boot >= 0 AND rx_boot <= 4294967295)
+-- Range CHECKs may already exist on a fresh 0001→0006 path: 0001/0002 create
+-- tables from live metadata.py, which already declares these constraints.
+-- Upgrades from a 0005 database still need them added. Ensure (skip if the
+-- normalized definition already matches; otherwise DROP + ADD).
+CREATE FUNCTION pg_temp.sjv_ensure_check(
+    p_table regclass,
+    p_name text,
+    p_check_body text
+)
+RETURNS void
+LANGUAGE plpgsql
+AS $ensure$
+DECLARE
+    existing_def text;
+    have text;
+    want text;
+BEGIN
+    want := regexp_replace(lower(p_check_body), '\s+', '', 'g');
+    want := regexp_replace(want, '::[a-z_][a-z0-9_]*', '', 'g');
+    want := regexp_replace(want, '[()]', '', 'g');
+
+    SELECT pg_get_constraintdef(c.oid)
+    INTO existing_def
+    FROM pg_constraint AS c
+    WHERE c.conrelid = p_table
+      AND c.conname = p_name
+      AND c.contype = 'c';
+
+    IF existing_def IS NOT NULL THEN
+        have := regexp_replace(lower(existing_def), '\s+', '', 'g');
+        have := regexp_replace(have, '^check', '');
+        have := regexp_replace(have, '::[a-z_][a-z0-9_]*', '', 'g');
+        have := regexp_replace(have, '[()]', '', 'g');
+        IF have = want THEN
+            RETURN;
+        END IF;
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', p_table, p_name);
+    END IF;
+
+    EXECUTE format(
+        'ALTER TABLE %s ADD CONSTRAINT %I CHECK (%s)',
+        p_table,
+        p_name,
+        p_check_body
+    );
+END;
+$ensure$;
+
+SELECT pg_temp.sjv_ensure_check(
+    'public.ingest_payload_items'::regclass,
+    'ck_ingest_payload_items_rx_boot',
+    'rx_boot IS NULL OR (rx_boot >= 0 AND rx_boot <= 4294967295)'
 );
 
-ALTER TABLE ingest_payload_items ADD CONSTRAINT ck_ingest_payload_items_rx_uptime_ms CHECK (
-    rx_uptime_ms IS NULL
-    OR (rx_uptime_ms >= 0 AND rx_uptime_ms <= 18446744073709551615)
+SELECT pg_temp.sjv_ensure_check(
+    'public.ingest_payload_items'::regclass,
+    'ck_ingest_payload_items_rx_uptime_ms',
+    'rx_uptime_ms IS NULL OR (rx_uptime_ms >= 0 AND rx_uptime_ms <= 18446744073709551615)'
 );
 
-ALTER TABLE ingest_payload_items ADD CONSTRAINT ck_ingest_payload_items_device_rx_unix_ms CHECK (
-    device_rx_unix_ms IS NULL
-    OR (device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)
+SELECT pg_temp.sjv_ensure_check(
+    'public.ingest_payload_items'::regclass,
+    'ck_ingest_payload_items_device_rx_unix_ms',
+    'device_rx_unix_ms IS NULL OR (device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)'
 );
 
 -- ---------------------------------------------------------------------------
@@ -64,18 +116,22 @@ ALTER TABLE ingest_receipts
     ALTER COLUMN device_rx_unix_ms TYPE numeric(20, 0)
     USING device_rx_unix_ms::numeric(20, 0);
 
-ALTER TABLE ingest_receipts ADD CONSTRAINT ck_ingest_receipts_rx_boot CHECK (
-    rx_boot IS NULL OR (rx_boot >= 0 AND rx_boot <= 4294967295)
+SELECT pg_temp.sjv_ensure_check(
+    'public.ingest_receipts'::regclass,
+    'ck_ingest_receipts_rx_boot',
+    'rx_boot IS NULL OR (rx_boot >= 0 AND rx_boot <= 4294967295)'
 );
 
-ALTER TABLE ingest_receipts ADD CONSTRAINT ck_ingest_receipts_rx_uptime_ms CHECK (
-    rx_uptime_ms IS NULL
-    OR (rx_uptime_ms >= 0 AND rx_uptime_ms <= 18446744073709551615)
+SELECT pg_temp.sjv_ensure_check(
+    'public.ingest_receipts'::regclass,
+    'ck_ingest_receipts_rx_uptime_ms',
+    'rx_uptime_ms IS NULL OR (rx_uptime_ms >= 0 AND rx_uptime_ms <= 18446744073709551615)'
 );
 
-ALTER TABLE ingest_receipts ADD CONSTRAINT ck_ingest_receipts_device_rx_unix_ms CHECK (
-    device_rx_unix_ms IS NULL
-    OR (device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)
+SELECT pg_temp.sjv_ensure_check(
+    'public.ingest_receipts'::regclass,
+    'ck_ingest_receipts_device_rx_unix_ms',
+    'device_rx_unix_ms IS NULL OR (device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)'
 );
 
 -- ---------------------------------------------------------------------------

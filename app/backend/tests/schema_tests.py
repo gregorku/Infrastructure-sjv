@@ -110,6 +110,97 @@ def main():
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
+        # 0006 uint CHECKs: unique names per table, correct definitions (pg_constraint).
+        # Fresh 0001→0006 may create these via metadata in 0001/0002; 0006 must not
+        # leave duplicates or wrong expressions.
+        o4b_checks = (
+            (
+                "ingest_payload_items",
+                "ck_ingest_payload_items_rx_boot",
+                "4294967295",
+                "rx_boot",
+            ),
+            (
+                "ingest_payload_items",
+                "ck_ingest_payload_items_rx_uptime_ms",
+                "18446744073709551615",
+                "rx_uptime_ms",
+            ),
+            (
+                "ingest_payload_items",
+                "ck_ingest_payload_items_device_rx_unix_ms",
+                "18446744073709551615",
+                "device_rx_unix_ms",
+            ),
+            (
+                "ingest_receipts",
+                "ck_ingest_receipts_rx_boot",
+                "4294967295",
+                "rx_boot",
+            ),
+            (
+                "ingest_receipts",
+                "ck_ingest_receipts_rx_uptime_ms",
+                "18446744073709551615",
+                "rx_uptime_ms",
+            ),
+            (
+                "ingest_receipts",
+                "ck_ingest_receipts_device_rx_unix_ms",
+                "18446744073709551615",
+                "device_rx_unix_ms",
+            ),
+        )
+        for table, conname, bound, column in o4b_checks:
+            rows = conn.execute(
+                """
+                SELECT c.conname, pg_get_constraintdef(c.oid)
+                FROM pg_constraint AS c
+                WHERE c.conrelid = %s::regclass
+                  AND c.contype = 'c'
+                  AND c.conname = %s
+                """,
+                (f"public.{table}", conname),
+            ).fetchall()
+            if len(rows) != 1:
+                fail(f"{table}.{conname} count={len(rows)} (want exactly 1)")
+            definition = rows[0][1]
+            if column not in definition or bound not in definition:
+                fail(f"{conname} definition missing {column}/{bound}: {definition}")
+            if ">= 0" not in definition and ">=0" not in definition.replace(" ", ""):
+                fail(f"{conname} missing >= 0: {definition}")
+        dup_names = conn.execute(
+            """
+            SELECT n.nspname, c.relname, con.conname, count(*)
+            FROM pg_constraint AS con
+            JOIN pg_class AS c ON c.oid = con.conrelid
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relname IN ('ingest_payload_items', 'ingest_receipts')
+              AND con.contype = 'c'
+              AND con.conname LIKE 'ck\\_ingest\\_%rx\\_%' ESCAPE '\\'
+            GROUP BY n.nspname, c.relname, con.conname
+            HAVING count(*) > 1
+            """
+        ).fetchall()
+        if dup_names:
+            fail(f"duplicate CHECK names: {dup_names}")
+        # Items vs receipts must not share constraint names.
+        shared = conn.execute(
+            """
+            SELECT a.conname
+            FROM pg_constraint AS a
+            JOIN pg_constraint AS b ON a.conname = b.conname AND a.oid <> b.oid
+            WHERE a.conrelid = 'public.ingest_payload_items'::regclass
+              AND b.conrelid = 'public.ingest_receipts'::regclass
+              AND a.contype = 'c'
+              AND b.contype = 'c'
+            """
+        ).fetchall()
+        if shared:
+            fail(f"items/receipts share CHECK names: {shared}")
+        print("PASS O4-B uint CHECK constraints (unique + definitions)")
+
         missing_pk = conn.execute(
             """
             SELECT relname
