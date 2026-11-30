@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 
 import psycopg
 
-from sjv_ingest.ack import APPLICATION_ACK_STATUSES, build_application_ack
-from sjv_ingest.ack_loader import load_delivery_terminal_state
+from sjv_ingest.ack import APPLICATION_ACK_STATUSES
+from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
 from sjv_ingest.evaluator import evaluate_item
 from sjv_ingest.service import IngestRejected, accept
@@ -306,10 +306,11 @@ def test_p7_duplicates(conn, auth, received):
             fail(f"P7 basis[{idx}]={basis!r}")
     evaluate_item(conn, stored.payload_id, stored.payload_partition_month, 0)
     evaluate_item(conn, stored.payload_id, stored.payload_partition_month, 1)
-    snap = load_delivery_terminal_state(
+    ack = build_application_ack(
         conn, stored.payload_id, stored.payload_partition_month
     )
-    ack = build_application_ack(snap)
+    if ack is None:
+        fail("P7 ACK incomplete after TX2")
     if len(ack.results) != 1:
         fail(f"P7 ACK results={ack.results!r}")
     if ack.results[0].status != "invalid":
@@ -644,10 +645,11 @@ def test_ack_after_tx2(conn, auth, received):
         ),
     )
     evaluate_item(conn, stored.payload_id, stored.payload_partition_month, 0)
-    snap = load_delivery_terminal_state(
+    ack = build_application_ack(
         conn, stored.payload_id, stored.payload_partition_month
     )
-    ack = build_application_ack(snap)
+    if ack is None:
+        fail("ACK incomplete after TX2")
     if len(ack.results) != 1:
         fail(f"ACK results={ack.results!r}")
     if ack.results[0].msg_key != key:
