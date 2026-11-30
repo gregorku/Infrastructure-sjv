@@ -1549,23 +1549,8 @@ def _proof_basis_gate(conn, source_id, endpoint_id, device_id):
         fail("esp_queue_v1 with non-mqtt namespace opened R20")
     print("PASS esp_queue_v1 with non-mqtt namespace does not open R20")
 
-    # unknown proof_basis → own receipt, no R20 create/read/write; existing R20 untouched
-    unknown_key = "gate-unknown-basis"
-    unknown_seed = _new_evaluation_payload(
-        conn,
-        source_id,
-        endpoint_id,
-        device_id,
-        unknown_key,
-        datetime(2026, 11, 23, 8, 35, tzinfo=timezone.utc),
-        b"\x37-unknown-seed",
-    )
-    unknown_seed_result = evaluate_item(
-        conn, unknown_seed.payload_id, unknown_seed.payload_partition_month, 0
-    )
-    unknown_seed_row = _key_row(conn, source_id, "mqtt", unknown_key)
-    if unknown_seed_row is None:
-        fail("unknown-basis fixture failed to seed R20")
+    # legacy_or_unknown proof_basis is rejected by CHECK (23514); unit tests cover
+    # evaluator gating for non-whitelist strings that never reach the DB.
     unknown_stored = accept(
         Envelope(
             source_id,
@@ -1577,7 +1562,7 @@ def _proof_basis_gate(conn, source_id, endpoint_id, device_id):
                     index=0,
                     original=b"\x38-unknown-basis",
                     message_kind="raw_wmbus",
-                    msg_key=unknown_key,
+                    msg_key="gate-unknown-basis",
                     msg_key_namespace="mqtt",
                 ),
             ),
@@ -1586,12 +1571,18 @@ def _proof_basis_gate(conn, source_id, endpoint_id, device_id):
         ),
         conn,
     )
-    set_proof_basis(
-        conn,
-        unknown_stored.payload_id,
-        unknown_stored.payload_partition_month,
-        "legacy_or_unknown",
-    )
+    try:
+        set_proof_basis(
+            conn,
+            unknown_stored.payload_id,
+            unknown_stored.payload_partition_month,
+            "legacy_or_unknown",
+        )
+    except psycopg.errors.CheckViolation as exc:
+        if exc.sqlstate != "23514":
+            fail(f"legacy_or_unknown wrong sqlstate: {exc.sqlstate}")
+    else:
+        fail("legacy_or_unknown proof_basis was accepted by CHECK")
     stored_basis = conn.execute(
         """
         SELECT proof_basis FROM ingest_payload_items
@@ -1599,49 +1590,9 @@ def _proof_basis_gate(conn, source_id, endpoint_id, device_id):
         """,
         (unknown_stored.payload_id, unknown_stored.payload_partition_month),
     ).fetchone()[0]
-    if stored_basis != "legacy_or_unknown":
-        fail(f"unknown proof_basis was not stored: {stored_basis!r}")
-    probe = _MessageKeysProbe(conn)
-    unknown_result = evaluate_item(
-        probe, unknown_stored.payload_id, unknown_stored.payload_partition_month, 0
-    )
-    if probe.touched_message_keys:
-        fail(
-            "unknown proof_basis touched ingest_message_keys: "
-            f"{probe.touched_message_keys}"
-        )
-    if unknown_result.receipt_status != "accepted" or not unknown_result.first_delivery:
-        fail(f"unknown proof_basis result wrong: {unknown_result}")
-    if unknown_result.receipt_status == "duplicate_delivery":
-        fail("unknown proof_basis must not be duplicate_delivery")
-    if unknown_result.receipt_id == unknown_seed_result.receipt_id:
-        fail("unknown proof_basis reused proven receipt id")
-    if _key_row(conn, source_id, "mqtt", unknown_key) != unknown_seed_row:
-        fail("unknown proof_basis mutated existing R20")
-    if _receipt_count_for_item(
-        conn, unknown_stored.payload_id, unknown_stored.payload_partition_month, 0
-    ) != 1:
-        fail("unknown proof_basis did not leave exactly one receipt")
-    again_probe = _MessageKeysProbe(conn)
-    unknown_again = evaluate_item(
-        again_probe,
-        unknown_stored.payload_id,
-        unknown_stored.payload_partition_month,
-        0,
-    )
-    if again_probe.touched_message_keys:
-        fail(
-            "unknown proof_basis short-circuit touched ingest_message_keys: "
-            f"{again_probe.touched_message_keys}"
-        )
-    if unknown_again != unknown_result:
-        fail(
-            "repeated unknown proof_basis evaluate changed result: "
-            f"{unknown_result} -> {unknown_again}"
-        )
-    if _key_row(conn, source_id, "mqtt", unknown_key) != unknown_seed_row:
-        fail("repeated unknown proof_basis evaluate mutated R20")
-    print("PASS unknown proof_basis creates own receipt without touching R20")
+    if stored_basis is not None:
+        fail(f"legacy_or_unknown left stored proof_basis: {stored_basis!r}")
+    print("PASS legacy_or_unknown proof_basis rejected by CHECK (23514)")
 
     # partial TX2 rollback (fail on R20 insert) then recover → final R20+receipt
     rollback_payload = _new_evaluation_payload(
@@ -1960,7 +1911,7 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
             frame_original, frame_format, crc_included, rssi
         ) VALUES (
             %s, %s, %s, 0,
-            %s, 'raw_wmbus', %s, 'mqtt', 'esp_queue_v1',
+            %s, 'raw_wmbus', %s, 'mqtt', NULL,
             false,
             %s, %s, %s, %s,
             %s, %s, %s, %s
@@ -1982,6 +1933,7 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
             frame.rssi,
         ),
     )
+    mark_esp_queue_v1(conn, miss_item_seed.payload_id, miss_item_seed.payload_partition_month)
     miss_item_done = evaluate_item(
         conn, miss_item_next.payload_id, miss_item_next.payload_partition_month, 0
     )
@@ -2110,19 +2062,7 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("NULL proof_basis reused proven receipt")
     print("PASS O1 NULL proof_basis never reads or changes R20")
 
-    # 13: unknown proof_basis never reads/writes R20
-    unknown_key = "o1-unknown-probe"
-    unknown_seed = _new_evaluation_payload(
-        conn,
-        source_id,
-        endpoint_id,
-        device_id,
-        unknown_key,
-        datetime(2026, 11, 24, 10, 10, tzinfo=timezone.utc),
-        b"\x47-unknown-seed",
-    )
-    evaluate_item(conn, unknown_seed.payload_id, unknown_seed.payload_partition_month, 0)
-    unknown_row = _key_row(conn, source_id, "mqtt", unknown_key)
+    # 13: non-whitelist proof_basis rejected by CHECK (23514)
     unknown_stored = accept(
         Envelope(
             source_id,
@@ -2134,7 +2074,7 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
                     index=0,
                     original=b"\x47-unknown",
                     message_kind="raw_wmbus",
-                    msg_key=unknown_key,
+                    msg_key="o1-unknown-probe",
                     msg_key_namespace="mqtt",
                     source_time=esp_rx_time(),
                     frame=esp_frame(),
@@ -2145,26 +2085,19 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         ),
         conn,
     )
-    set_proof_basis(
-        conn,
-        unknown_stored.payload_id,
-        unknown_stored.payload_partition_month,
-        "not_a_known_basis",
-    )
-    unknown_probe = _MessageKeysProbe(conn)
-    unknown_result = evaluate_item(
-        unknown_probe,
-        unknown_stored.payload_id,
-        unknown_stored.payload_partition_month,
-        0,
-    )
-    if unknown_probe.touched_message_keys:
-        fail(f"unknown proof_basis touched R20: {unknown_probe.touched_message_keys}")
-    if unknown_result.receipt_status != "accepted":
-        fail(f"unknown proof_basis result wrong: {unknown_result}")
-    if _key_row(conn, source_id, "mqtt", unknown_key) != unknown_row:
-        fail("unknown proof_basis mutated R20")
-    print("PASS O1 unknown proof_basis never reads or changes R20")
+    try:
+        set_proof_basis(
+            conn,
+            unknown_stored.payload_id,
+            unknown_stored.payload_partition_month,
+            "not_a_known_basis",
+        )
+    except psycopg.errors.CheckViolation as exc:
+        if exc.sqlstate != "23514":
+            fail(f"not_a_known_basis wrong sqlstate: {exc.sqlstate}")
+    else:
+        fail("not_a_known_basis proof_basis was accepted by CHECK")
+    print("PASS O1 non-whitelist proof_basis rejected by CHECK (23514)")
 
     # 14: S3 duplicate (namespace,msg_key) in one envelope → both invalid, no R20
     s3_key = "o1-s3-dup"
@@ -2627,47 +2560,6 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("NULL basis valid kind opened R20")
     print("PASS O1 NULL proof_basis valid kind stays accepted without R20")
 
-    # unknown proof_basis + unmapped kind: mapping must not open R20
-    unk_kind_key = "o1-unk-bad-kind"
-    unk_kind_stored = accept(
-        Envelope(
-            source_id,
-            "https",
-            datetime(2026, 11, 24, 11, 53, tzinfo=timezone.utc),
-            b"\x53-unk-bad-kind",
-            (
-                Item(
-                    index=0,
-                    original=b"\x53-unk-bad-kind",
-                    message_kind="not-a-kind",
-                    msg_key=unk_kind_key,
-                    msg_key_namespace="mqtt",
-                ),
-            ),
-            endpoint_id=endpoint_id,
-            device_id=device_id,
-        ),
-        conn,
-    )
-    set_proof_basis(
-        conn,
-        unk_kind_stored.payload_id,
-        unk_kind_stored.payload_partition_month,
-        "legacy_or_unknown",
-    )
-    unk_kind_probe = _MessageKeysProbe(conn)
-    unk_kind_result = evaluate_item(
-        unk_kind_probe,
-        unk_kind_stored.payload_id,
-        unk_kind_stored.payload_partition_month,
-        0,
-    )
-    if unk_kind_probe.touched_message_keys:
-        fail(f"unknown basis unmapped kind touched R20: {unk_kind_probe.touched_message_keys}")
-    if unk_kind_result.receipt_status != "invalid":
-        fail(f"unknown basis unmapped kind result wrong: {unk_kind_result}")
-    print("PASS O1 unknown proof_basis unmapped kind → validate invalid, no R20")
-
     # Original item proof_basis must remain esp_queue_v1 for R20 conflict path
     basis_key = "o1-orig-basis"
     basis_body = b"\x54-orig-basis"
@@ -2721,46 +2613,27 @@ def _o1_immutable_and_s3(conn, source_id, endpoint_id, device_id):
         fail("cleared original proof_basis left a receipt after rollback")
     if _key_row(conn, source_id, "mqtt", basis_key) != basis_row:
         fail("cleared original proof_basis mutated R20")
-    # also reject wrong non-NULL basis
-    set_proof_basis(
-        conn,
-        basis_seed.payload_id,
-        basis_seed.payload_partition_month,
-        "legacy_or_unknown",
-    )
-    basis_wrong = _new_evaluation_payload(
-        conn,
-        source_id,
-        endpoint_id,
-        device_id,
-        basis_key,
-        datetime(2026, 11, 24, 11, 56, tzinfo=timezone.utc),
-        basis_body,
-    )
     try:
-        evaluate_item(
-            conn, basis_wrong.payload_id, basis_wrong.payload_partition_month, 0
+        set_proof_basis(
+            conn,
+            basis_seed.payload_id,
+            basis_seed.payload_partition_month,
+            "legacy_or_unknown",
         )
-    except LookupError:
-        pass
+    except psycopg.errors.CheckViolation as exc:
+        if exc.sqlstate != "23514":
+            fail(f"wrong original proof_basis CHECK sqlstate: {exc.sqlstate}")
     else:
-        fail("wrong original proof_basis did not abort TX2")
-    if _receipt_count_for_item(
-        conn, basis_wrong.payload_id, basis_wrong.payload_partition_month, 0
-    ) != 0:
-        fail("wrong original proof_basis left a receipt after rollback")
-    if _key_row(conn, source_id, "mqtt", basis_key) != basis_row:
-        fail("wrong original proof_basis mutated R20")
+        fail("legacy_or_unknown original proof_basis was accepted by CHECK")
     if basis_first.receipt_status != "accepted":
         fail("original-basis fixture corrupted first receipt")
     mark_esp_queue_v1(conn, basis_seed.payload_id, basis_seed.payload_partition_month)
-    for leftover in (basis_next, basis_wrong):
-        done = evaluate_item(
-            conn, leftover.payload_id, leftover.payload_partition_month, 0
-        )
-        if done.receipt_status != "duplicate_delivery":
-            fail(f"original-basis cleanup evaluate wrong: {done}")
-    print("PASS O1 missing/wrong original proof_basis aborts TX2")
+    done = evaluate_item(
+        conn, basis_next.payload_id, basis_next.payload_partition_month, 0
+    )
+    if done.receipt_status != "duplicate_delivery":
+        fail(f"original-basis cleanup evaluate wrong: {done}")
+    print("PASS O1 missing original proof_basis aborts TX2; legacy rejected by CHECK")
 
     # Short-circuit integrity: disagreeing receipt vs item / broken R20 pointer
     sc_key = "o1-sc-integrity"

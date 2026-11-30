@@ -5,7 +5,25 @@ This does not evaluate the envelope, insert a receipt, or decide identity.
 does not write ``proof_basis`` or ``ingest_message_keys``.
 """
 
+from decimal import Decimal
+
 from sjv_ingest.contract import Envelope, Fragment, Frame, Item, SourceTime
+
+
+def _as_int(value):
+    """Return a Python int for DB int/bigint/numeric columns (or None)."""
+
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise TypeError("boolean is not a valid integer field")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, Decimal):
+        if value != value.to_integral_value():
+            raise ValueError(f"non-integral numeric value: {value}")
+        return int(value)
+    raise TypeError(f"unsupported numeric DB type: {type(value)!r}")
 
 _PAYLOAD = (
     "ingest_source_id",
@@ -77,6 +95,12 @@ def _source_time(row):
     )
     if fields is None:
         return None
+    fields["rx_boot"] = _as_int(fields["rx_boot"])
+    fields["rx_uptime_ms"] = _as_int(fields["rx_uptime_ms"])
+    fields["device_rx_unix_ms"] = _as_int(fields["device_rx_unix_ms"])
+    fields["age_ms"] = _as_int(fields["age_ms"])
+    fields["tx_boot"] = _as_int(fields["tx_boot"])
+    fields["tx_uptime_ms"] = _as_int(fields["tx_uptime_ms"])
     return SourceTime(**fields)
 
 

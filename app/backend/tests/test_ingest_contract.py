@@ -22,6 +22,7 @@ from sjv_ingest.validate import (
     INCOMPLETE_FRAGMENT,
     ITEM_ORDER,
     INVALID_MESSAGE_KIND,
+    INVALID_TIME,
     INVALID_TRANSPORT,
     MISSING_INGEST_SOURCE,
     MISSING_PAYLOAD,
@@ -187,6 +188,40 @@ class ContractValidationTest(unittest.TestCase):
         self.assertEqual(body.source_time.rx_uptime_ms, 10)
         self.assertIsNone(body.source_time.age_ms)
         self.assertEqual(body.source_time.tx_at, stamp)
+
+    def test_source_time_rejects_bool_float_negative_and_overflow(self):
+        """Available input gate before numeric(20,0); trusted_esp_accept must mirror this."""
+
+        cases = (
+            SourceTime(rx_boot=True, rx_uptime_ms=1),
+            SourceTime(rx_boot=17, rx_uptime_ms=False),
+            SourceTime(rx_boot=17, rx_uptime_ms=1.5),
+            SourceTime(rx_boot=17, rx_uptime_ms=-1),
+            SourceTime(rx_boot=-1, rx_uptime_ms=1),
+            SourceTime(rx_boot=2**32, rx_uptime_ms=1),
+            SourceTime(rx_boot=17, rx_uptime_ms=2**64),
+            SourceTime(rx_boot=17, rx_uptime_ms=1, device_rx_unix_ms=2**64),
+            SourceTime(rx_boot=17, rx_uptime_ms=1, device_rx_unix_ms=-1),
+            SourceTime(rx_boot=17, rx_uptime_ms=1, device_rx_unix_ms=True),
+        )
+        for timing in cases:
+            with self.subTest(timing=timing):
+                result = validate(envelope(items=(item(source_time=timing),)))
+                self.assertIn(INVALID_TIME, [issue.code for issue in result.issues])
+
+    def test_source_time_accepts_uint_edges(self):
+        for timing in (
+            SourceTime(rx_boot=0, rx_uptime_ms=0),
+            SourceTime(rx_boot=0xFFFFFFFF, rx_uptime_ms=0xFFFFFFFFFFFFFFFF),
+            SourceTime(
+                rx_boot=1,
+                rx_uptime_ms=1,
+                device_rx_unix_ms=0xFFFFFFFFFFFFFFFF,
+            ),
+        ):
+            with self.subTest(timing=timing):
+                result = validate(envelope(items=(item(source_time=timing),)))
+                self.assertTrue(result.ok)
 
     def test_naive_server_time_is_rejected_without_replacing_bytes(self):
         result = validate(envelope(server_received_at=datetime(2026, 11, 21, 8, 0)))

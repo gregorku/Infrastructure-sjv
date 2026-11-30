@@ -153,6 +153,18 @@ def _frame(item, issues):
         issues.append(ValidationIssue(INVALID_FRAME, index))
 
 
+# Integer ranges for source_time fields that feed DB numeric/bigint columns and
+# (for rx_*) esp_queue_immutable_v1. Rejects bool, float/Decimal, negatives and
+# overflow so PostgreSQL numeric(20,0) cannot silently round a bad input.
+# Trusted ESP MQTT (future trusted_esp_accept) MUST re-check the same rules
+# before INSERT with proof_basis=esp_queue_v1; general accept() relies on this
+# gate via BLOCKING INVALID_TIME.
+_UINT32_MAX = 0xFFFFFFFF
+_UINT64_MAX = 0xFFFFFFFFFFFFFFFF
+_UINT32_FIELDS = ("rx_boot", "tx_boot")
+_UINT64_FIELDS = ("rx_uptime_ms", "device_rx_unix_ms", "age_ms", "tx_uptime_ms")
+
+
 def _source_time(source_time, index, issues):
     if source_time is None:
         return
@@ -164,16 +176,24 @@ def _source_time(source_time, index, issues):
         if value is not None and (not isinstance(value, str) or _blank(value)):
             issues.append(ValidationIssue(INVALID_TIME, index))
             return
-    for name in (
-        "rx_boot",
-        "rx_uptime_ms",
-        "device_rx_unix_ms",
-        "age_ms",
-        "tx_boot",
-        "tx_uptime_ms",
-    ):
+    for name in _UINT32_FIELDS:
         value = getattr(source_time, name)
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            issues.append(ValidationIssue(INVALID_TIME, index))
+            return
+        if value < 0 or value > _UINT32_MAX:
+            issues.append(ValidationIssue(INVALID_TIME, index))
+            return
+    for name in _UINT64_FIELDS:
+        value = getattr(source_time, name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int):
+            issues.append(ValidationIssue(INVALID_TIME, index))
+            return
+        if value < 0 or value > _UINT64_MAX:
             issues.append(ValidationIssue(INVALID_TIME, index))
             return
     if source_time.tx_at is not None and not _aware_datetime(source_time.tx_at):

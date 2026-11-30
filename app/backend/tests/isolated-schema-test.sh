@@ -1277,7 +1277,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         run_in_test_image "${logfile}" python "tests/${name}"
@@ -1385,6 +1385,17 @@ migrate() {
     show_log "${TEST_ROOT}/ack-loader-${database}.log"
     if [[ "${ack_loader_status}" -ne 0 ]]; then
         exit "${ack_loader_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/o4b-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/o4b_tests.py
+    local o4b_status=$?
+    set -e
+    show_log "${TEST_ROOT}/o4b-${database}.log"
+    if [[ "${o4b_status}" -ne 0 ]]; then
+        exit "${o4b_status}"
     fi
     # Mode should already be 600 after each docker run; enforce before delete.
     if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then

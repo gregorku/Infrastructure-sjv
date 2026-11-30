@@ -106,7 +106,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0005_receipt_content_mismatch",):
+        if version != ("0006_esp_o4b",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 

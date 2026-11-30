@@ -129,7 +129,7 @@ device_external_ids = Table(
     Column("origin", Text, nullable=False),
     Column("created_at", TZ, nullable=False, server_default=text("now()")),
     _enum("kind", ("imsi", "imei", "iccid", "serial", "platform_id", "mqtt_client_id", "mac", "esp_instance", "other")),
-    _enum("origin", ("admin", "heartbeat", "api", "import")),
+    _enum("origin", ("admin", "heartbeat", "api", "import", "collector")),
     ExcludeConstraint(
         ("device_id", "="),
         ("kind", "="),
@@ -325,9 +325,9 @@ ingest_payload_items = Table(
     Column("proof_basis", Text),
     Column("identifier_proven", Boolean, nullable=False, server_default=text("false")),
     Column("rx_instance_id", Text),
-    Column("rx_boot", Integer),
-    Column("rx_uptime_ms", BigInteger),
-    Column("device_rx_unix_ms", BigInteger),
+    Column("rx_boot", BigInteger),
+    Column("rx_uptime_ms", Numeric(20, 0)),
+    Column("device_rx_unix_ms", Numeric(20, 0)),
     Column("age_ms", BigInteger),
     Column("tx_instance_id", Text),
     Column("tx_boot", Integer),
@@ -345,9 +345,24 @@ ingest_payload_items = Table(
     CheckConstraint("payload_partition_month = partition_month", name="payload_month"),
     CheckConstraint(
         "proof_basis IS NULL OR ("
+        "proof_basis = 'esp_queue_v1' AND "
         "msg_key IS NOT NULL AND btrim(msg_key) <> '' AND "
         "msg_key_namespace IS NOT NULL AND btrim(msg_key_namespace) <> '')",
         name="proof_basis",
+    ),
+    CheckConstraint(
+        "rx_boot IS NULL OR (rx_boot >= 0 AND rx_boot <= 4294967295)",
+        name="rx_boot",
+    ),
+    CheckConstraint(
+        "rx_uptime_ms IS NULL OR ("
+        "rx_uptime_ms >= 0 AND rx_uptime_ms <= 18446744073709551615)",
+        name="rx_uptime_ms",
+    ),
+    CheckConstraint(
+        "device_rx_unix_ms IS NULL OR ("
+        "device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)",
+        name="device_rx_unix_ms",
     ),
     ForeignKeyConstraint(
         ["payload_id", "payload_partition_month"],
@@ -375,10 +390,10 @@ ingest_receipts = Table(
     Column("msg_key_namespace", Text),
     Column("external_message_id", Text),
     Column("transport", Text),
-    Column("device_rx_unix_ms", BigInteger),
+    Column("device_rx_unix_ms", Numeric(20, 0)),
     Column("rx_instance_id", Text),
-    Column("rx_boot", Integer),
-    Column("rx_uptime_ms", BigInteger),
+    Column("rx_boot", BigInteger),
+    Column("rx_uptime_ms", Numeric(20, 0)),
     Column("age_ms", BigInteger),
     Column("tx_at", TZ),
     Column("tx_uptime_ms", BigInteger),
@@ -397,6 +412,20 @@ ingest_receipts = Table(
     Column("status", Text, nullable=False),
     CheckConstraint(_month.format(column="server_received_at"), name="partition_month"),
     CheckConstraint("payload_partition_month = partition_month", name="payload_month"),
+    CheckConstraint(
+        "rx_boot IS NULL OR (rx_boot >= 0 AND rx_boot <= 4294967295)",
+        name="rx_boot",
+    ),
+    CheckConstraint(
+        "rx_uptime_ms IS NULL OR ("
+        "rx_uptime_ms >= 0 AND rx_uptime_ms <= 18446744073709551615)",
+        name="rx_uptime_ms",
+    ),
+    CheckConstraint(
+        "device_rx_unix_ms IS NULL OR ("
+        "device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)",
+        name="device_rx_unix_ms",
+    ),
     _enum("device_attribution", ("authenticated", "mapped", "unattributed")),
     _enum("message_kind", ("raw_wmbus", "decoded", "event", "heartbeat", "import_row")),
     _enum("transport", ("mqtt", "https", "udp_dtls", "platform_api", "file_import")),

@@ -16,6 +16,7 @@ from sjv_ingest.validate import (
     INVALID_ENDPOINT,
     INVALID_INGEST_SOURCE,
     INVALID_SERVER_TIME,
+    INVALID_TIME,
     INVALID_TRANSPORT,
     MISSING_INGEST_SOURCE,
     MISSING_PAYLOAD,
@@ -31,6 +32,8 @@ BLOCKING = frozenset(
         INVALID_TRANSPORT,
         MISSING_PAYLOAD,
         INVALID_SERVER_TIME,
+        # Reject bool/float/out-of-range source_time before numeric(20,0) can round.
+        INVALID_TIME,
     }
 )
 
