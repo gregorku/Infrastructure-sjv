@@ -22,9 +22,11 @@ from sjv_ingest.tx import ingest_transaction
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 
-INSTANCE_A = "aaaaaaaaaaaaaaaa"
-INSTANCE_B = "bbbbbbbbbbbbbbbb"
-INSTANCE_C = "cccccccccccccccc"
+# Disjoint from o4b_tests (aaaaaaaaaaaaaaaa / bbbbbbbbbbbbbbbb /
+# cccccccccccccccc / eeeeeeeeeeeeeeee) — shared DB after O4-B leaves A active.
+INSTANCE_A = "f20000000000000a"
+INSTANCE_B = "f20000000000000b"
+INSTANCE_C = "f20000000000000c"
 
 
 def fail(message):
