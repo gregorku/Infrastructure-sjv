@@ -1274,17 +1274,20 @@ os.execvp(sys.argv[1], sys.argv[1:])'
     return "${status}"
 }
 
-run_recovery_unit_tests() {
+run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
-    local logfile="${TEST_ROOT}/recovery-unit.log"
-    set +e
-    run_in_test_image "${logfile}" python tests/test_recovery.py
-    local status=$?
-    set -e
-    show_log "${logfile}"
-    if [[ "${status}" -ne 0 ]]; then
-        exit "${status}"
-    fi
+    local name logfile status
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py; do
+        logfile="${TEST_ROOT}/unit-${name%.py}.log"
+        set +e
+        run_in_test_image "${logfile}" python "tests/${name}"
+        status=$?
+        set -e
+        show_log "${logfile}"
+        if [[ "${status}" -ne 0 ]]; then
+            exit "${status}"
+        fi
+    done
 }
 
 migrate() {
@@ -1372,6 +1375,17 @@ migrate() {
     if [[ "${recovery_status}" -ne 0 ]]; then
         exit "${recovery_status}"
     fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/ack-loader-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/ack_loader_tests.py
+    local ack_loader_status=$?
+    set -e
+    show_log "${TEST_ROOT}/ack-loader-${database}.log"
+    if [[ "${ack_loader_status}" -ne 0 ]]; then
+        exit "${ack_loader_status}"
+    fi
     # Mode should already be 600 after each docker run; enforce before delete.
     if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then
         chmod 600 "${urlfile}"
@@ -1379,7 +1393,7 @@ migrate() {
     rm -f "${urlfile}"
 }
 
-run_recovery_unit_tests
+run_unit_tests
 
 migrate sjv
 

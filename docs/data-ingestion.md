@@ -373,6 +373,14 @@ Pro ESP s unikátním `msg_key` na položku fronty je v `results` **jeden** záz
 4. terminální receipt bez R20 → ACK = `receipt.status`;
 5. neukončené TX2 → neodesílat ACK.
 
+**Sestavení z databáze** (čistě read-only; bez MQTT publish):
+
+- TX1 (`accept`) uloží obálku a položky pro jedno doručení `(payload_id, partition_month)`. TX2 (`evaluate_item`) teprve zapisuje terminální `ingest_receipts` a případné `ingest_message_keys`.
+- `sjv_ingest.ack_loader.load_delivery_terminal_state(conn, payload_id, partition_month)` načte položky **tohoto** payloadu a jejich receipty do `DeliverySnapshot`. R20 `outcome` se připojí jen při povolené `proof_basis` dle evaluatoru; R20 `item_index` je vždy 0.
+- `build_application_ack(...)` jen zavolá `decide_application_ack(snapshot)`. Samo nerozhoduje stavy a ACK neodesílá.
+- ACK smí vzniknout jen když **každá** položka doručení má právě jeden terminální receipt. Chybí-li receipt u jedné položky, výsledek je `None` (žádný částečný ACK).
+- Po recovery stejné TX1 identity (dokončení chybějících TX2) lze ACK znovu sestavit ze stejného `(payload_id, partition_month)` bez zápisu do DB.
+
 Normalizace může uložit interní příjem se stavem `crc_error`. Mapování `crc_error` na ACK literál zůstává otevřené; R37-O1 ho nerozhoduje.
 
 Zařízení smaže položku fronty až po uložení terminálního application ACK pro její `msg_key` ([R37-O1](decisions.md); [R37-O2](decisions.md) zakazuje automatic cleanup nepotvrzených položek a drop nepotvrzeného segmentu při plné LittleFS). Při `esp_queue_v1` je R20 `item_index` 0; ACK se váže na `msg_key`, ne na TX1 index. U zdroje s více položkami pod jedním `msg_key` (mimo ESP frontu) odpověď může vypisovat `item_index`; u ESP S3 platí jeden ACK na unikátní `msg_key`. `probable_duplicate`, `needs_review`, `uncertain` a `id_collision` se do `duplicate` neskládají. Bez kompletního ACK zařízení po timeoutu pošle znovu stejný `msg_key` a stejné údaje `rx`.
