@@ -348,7 +348,7 @@ Uzavírá otevřený bod O4 u R37. Znění R20, R29, R35, R37 a R37-O1 se neměn
 
 ### Kontrakt vs implementace
 
-Současný `sjv_ingest.accept` ukládá `proof_basis` prázdnou; `trusted_esp_accept`, `sjv_esp_instance_register_free`, `sjv_esp_p4_assert` a BEFORE INSERT trigger v repozitáři **nejsou**. O4 předepisuje cíl; SQL migrace (včetně CHECK/enum `origin` + `collector`) a úprava collectoru / evaluatoru jsou budoucí implementace.
+`sjv_ingest.accept` ukládá `proof_basis` prázdnou. O4-B SQL (`sjv_esp_instance_register_free`, `sjv_esp_p4_assert`, BEFORE INSERT trigger, `origin = collector`) a library `trusted_esp_accept` jsou v repozitáři (migrace `0006`, T2). T3-B doplňuje library `wire_esp` a `auth_resolve`. T3-C.1 přidává pure dvoufázový orchestrátor (`accept_telegrams_delivery` / `evaluate_accepted_telegrams_delivery`) bez MQTT. Budoucí zbývá: ACK republish sweep (T3-C.2), MQTT collector / Hop B `manual_ack` + Application ACK publish (T3-C.4+), firmware PoC.
 
 ### U3 – `device_external_ids.origin = collector` (schváleno 29. 11. 2026)
 
