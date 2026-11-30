@@ -1,14 +1,20 @@
 """Normalize ``pg_get_constraintdef()`` output for logical CHECK comparison.
 
-PostgreSQL may render ``>= 0`` as ``>= (0)::numeric`` (or similar casts).
-Comparisons strip casts, whitespace and parentheses so the test asserts
-structure (NULL allowed, lower 0, exact upper bound), not cosmetic SQL.
+PostgreSQL may render bounds as ``(0)::numeric``, ``'4294967295'::bigint``,
+or plain integers. Normalization strips only cosmetic casts/quotes/parentheses
+so tests assert NULL / >= 0 / <= upper structure, not SQL formatting.
 """
 
 from __future__ import annotations
 
 import re
 
+# Quoted non-negative integer followed by a numeric cast (PG large-literal style).
+_QUOTED_INT_CAST = re.compile(
+    r"'([0-9]+)'::(bigint|int8|integer|int4|int|smallint|int2|numeric|decimal)\b",
+    re.IGNORECASE,
+)
+# Remaining type casts after quote peel (e.g. (0)::numeric).
 _CAST = re.compile(r"::[a-z_][a-z0-9_]*", re.IGNORECASE)
 _SPACE = re.compile(r"\s+")
 
@@ -47,6 +53,8 @@ def normalize_check_def(definition: str) -> str:
     text = definition.strip().lower()
     if text.startswith("check"):
         text = text[5:].lstrip()
+    # '4294967295'::bigint → 4294967295 (only digit-only quoted ints + numeric cast)
+    text = _QUOTED_INT_CAST.sub(r"\1", text)
     text = _CAST.sub("", text)
     text = _SPACE.sub("", text)
     return text.replace("(", "").replace(")", "")
