@@ -4,7 +4,7 @@ import os
 
 import psycopg
 
-from check_constraint_util import O4B_UINT_CHECKS, uint_check_mismatch
+from check_constraint_util import ALL_UINT_CHECKS, uint_check_mismatch
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 
@@ -108,13 +108,13 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0006_esp_o4b",):
+        if version != ("0007_source_time_uint",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
-        # 0006 uint CHECKs: unique names per table; logical defs via normalization
+        # 0006/0007 uint CHECKs: unique names per table; logical defs via normalization
         # (PG may render ">= 0" as ">= (0)::numeric").
-        for table, conname, column, upper in O4B_UINT_CHECKS:
+        for table, conname, column, upper in ALL_UINT_CHECKS:
             rows = conn.execute(
                 """
                 SELECT c.conname, pg_get_constraintdef(c.oid)
@@ -139,7 +139,11 @@ def main():
             WHERE n.nspname = 'public'
               AND c.relname IN ('ingest_payload_items', 'ingest_receipts')
               AND con.contype = 'c'
-              AND con.conname LIKE 'ck\\_ingest\\_%rx\\_%' ESCAPE '\\'
+              AND (
+                con.conname LIKE 'ck\\_ingest\\_%rx\\_%' ESCAPE '\\'
+                OR con.conname LIKE 'ck\\_ingest\\_%age\\_ms' ESCAPE '\\'
+                OR con.conname LIKE 'ck\\_ingest\\_%tx\\_%' ESCAPE '\\'
+              )
             GROUP BY n.nspname, c.relname, con.conname
             HAVING count(*) > 1
             """
@@ -160,7 +164,35 @@ def main():
         ).fetchall()
         if shared:
             fail(f"items/receipts share CHECK names: {shared}")
-        print("PASS O4-B uint CHECK constraints (unique + definitions)")
+        print("PASS O4-B/0007 uint CHECK constraints (unique + definitions)")
+
+        # Column types on parents (partitions inherit; verified in source_time_uint tests).
+        for table, column, want_udt in (
+            ("ingest_payload_items", "age_ms", "numeric"),
+            ("ingest_payload_items", "tx_boot", "int8"),
+            ("ingest_payload_items", "tx_uptime_ms", "numeric"),
+            ("ingest_receipts", "age_ms", "numeric"),
+            ("ingest_receipts", "tx_uptime_ms", "numeric"),
+        ):
+            row = conn.execute(
+                """
+                SELECT a.atttypid::regtype::text, t.typname
+                FROM pg_attribute AS a
+                JOIN pg_type AS t ON t.oid = a.atttypid
+                WHERE a.attrelid = %s::regclass
+                  AND a.attname = %s
+                  AND NOT a.attisdropped
+                """,
+                (f"public.{table}", column),
+            ).fetchone()
+            if row is None:
+                fail(f"missing column {table}.{column}")
+            regtype, typname = row
+            if typname != want_udt and not (
+                want_udt == "numeric" and regtype.startswith("numeric")
+            ):
+                fail(f"{table}.{column} type is {regtype!r}/{typname!r}, want {want_udt}")
+        print("PASS 0007 source_time column types")
 
         missing_pk = conn.execute(
             """

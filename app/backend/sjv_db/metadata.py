@@ -328,10 +328,10 @@ ingest_payload_items = Table(
     Column("rx_boot", BigInteger),
     Column("rx_uptime_ms", Numeric(20, 0)),
     Column("device_rx_unix_ms", Numeric(20, 0)),
-    Column("age_ms", BigInteger),
+    Column("age_ms", Numeric(20, 0)),
     Column("tx_instance_id", Text),
-    Column("tx_boot", Integer),
-    Column("tx_uptime_ms", BigInteger),
+    Column("tx_boot", BigInteger),
+    Column("tx_uptime_ms", Numeric(20, 0)),
     Column("tx_at", TZ),
     Column("frame_original", LargeBinary),
     Column("frame_format", Text),
@@ -364,6 +364,20 @@ ingest_payload_items = Table(
         "device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)",
         name="device_rx_unix_ms",
     ),
+    CheckConstraint(
+        "age_ms IS NULL OR ("
+        "age_ms >= 0 AND age_ms <= 18446744073709551615)",
+        name="age_ms",
+    ),
+    CheckConstraint(
+        "tx_boot IS NULL OR (tx_boot >= 0 AND tx_boot <= 4294967295)",
+        name="tx_boot",
+    ),
+    CheckConstraint(
+        "tx_uptime_ms IS NULL OR ("
+        "tx_uptime_ms >= 0 AND tx_uptime_ms <= 18446744073709551615)",
+        name="tx_uptime_ms",
+    ),
     ForeignKeyConstraint(
         ["payload_id", "payload_partition_month"],
         ["ingest_payloads.id", "ingest_payloads.partition_month"],
@@ -394,9 +408,9 @@ ingest_receipts = Table(
     Column("rx_instance_id", Text),
     Column("rx_boot", BigInteger),
     Column("rx_uptime_ms", Numeric(20, 0)),
-    Column("age_ms", BigInteger),
+    Column("age_ms", Numeric(20, 0)),
     Column("tx_at", TZ),
-    Column("tx_uptime_ms", BigInteger),
+    Column("tx_uptime_ms", Numeric(20, 0)),
     Column("captured_at_est", TZ),
     Column("time_source", Text),
     Column("time_uncertainty_ms", Integer),
@@ -425,6 +439,16 @@ ingest_receipts = Table(
         "device_rx_unix_ms IS NULL OR ("
         "device_rx_unix_ms >= 0 AND device_rx_unix_ms <= 18446744073709551615)",
         name="device_rx_unix_ms",
+    ),
+    CheckConstraint(
+        "age_ms IS NULL OR ("
+        "age_ms >= 0 AND age_ms <= 18446744073709551615)",
+        name="age_ms",
+    ),
+    CheckConstraint(
+        "tx_uptime_ms IS NULL OR ("
+        "tx_uptime_ms >= 0 AND tx_uptime_ms <= 18446744073709551615)",
+        name="tx_uptime_ms",
     ),
     _enum("device_attribution", ("authenticated", "mapped", "unattributed")),
     _enum("message_kind", ("raw_wmbus", "decoded", "event", "heartbeat", "import_row")),

@@ -1277,7 +1277,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         run_in_test_image "${logfile}" python "tests/${name}"
@@ -1296,16 +1296,50 @@ migrate() {
     write_url "${database}" "${urlfile}"
     local upgrade_log="${TEST_ROOT}/upgrade-${database}.log"
     local check_log="${TEST_ROOT}/check-${database}.log"
+    # Staged 0006 → seed → 0007 so upgrade preservation is exercised with real ALTER.
     set +e
     run_in_test_image "${upgrade_log}" \
         --url-file "${urlfile}" \
         -- \
-        alembic -c alembic.ini upgrade head
+        alembic -c alembic.ini upgrade 0006_esp_o4b
     local upgrade_status=$?
     set -e
     if [[ "${upgrade_status}" -ne 0 ]]; then
         show_log "${upgrade_log}"
         exit "${upgrade_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/uint-upgrade-seed-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/source_time_uint_upgrade_seed.py
+    local seed_status=$?
+    set -e
+    show_log "${TEST_ROOT}/uint-upgrade-seed-${database}.log"
+    if [[ "${seed_status}" -ne 0 ]]; then
+        exit "${seed_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0007-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade head
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0007-${database}.log"
+        exit "${upgrade_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/uint-upgrade-verify-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/source_time_uint_upgrade_verify.py
+    local verify_status=$?
+    set -e
+    show_log "${TEST_ROOT}/uint-upgrade-verify-${database}.log"
+    if [[ "${verify_status}" -ne 0 ]]; then
+        exit "${verify_status}"
     fi
     set +e
     run_in_test_image "${check_log}" \
@@ -1408,6 +1442,28 @@ migrate() {
     show_log "${TEST_ROOT}/trusted-esp-${database}.log"
     if [[ "${trusted_esp_status}" -ne 0 ]]; then
         exit "${trusted_esp_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/auth-resolve-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/auth_resolve_tests.py
+    local auth_resolve_status=$?
+    set -e
+    show_log "${TEST_ROOT}/auth-resolve-${database}.log"
+    if [[ "${auth_resolve_status}" -ne 0 ]]; then
+        exit "${auth_resolve_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/source-time-uint-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/source_time_uint_tests.py
+    local source_time_uint_status=$?
+    set -e
+    show_log "${TEST_ROOT}/source-time-uint-${database}.log"
+    if [[ "${source_time_uint_status}" -ne 0 ]]; then
+        exit "${source_time_uint_status}"
     fi
     # Mode should already be 600 after each docker run; enforce before delete.
     if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then

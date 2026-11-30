@@ -440,6 +440,13 @@ EXCLUDE USING gist (
 
 `partition_month`, `payload_id`, `payload_partition_month`, `item_index`, `original bytea NOT NULL`, `message_kind`, `msg_key`, `msg_key_namespace`, `proof_basis`, `identifier_proven boolean NOT NULL`, časové údaje položky, bajty a označení rámce, `group_key`, `fragment_index`, `source_message_ref`, `external_message_id`
 
+Časové údaje položky (shoda s Python uint rozsahy / migrace `0007_source_time_uint`):
+
+- `rx_boot bigint` — CHECK `NULL OR 0 … 4294967295` (uint32)
+- `rx_uptime_ms`, `device_rx_unix_ms`, `age_ms`, `tx_uptime_ms` — `numeric(20,0)` — CHECK `NULL OR 0 … 18446744073709551615` (uint64)
+- `tx_boot bigint` — CHECK `NULL OR 0 … 4294967295` (uint32); jen na items, ne na receipts
+- `tx_instance_id`, `rx_instance_id` text; `tx_at` timestamptz
+
 - `PRIMARY KEY (partition_month, payload_id, item_index)`. Měsíc je v klíči, protože partitionovaný unikátní klíč ho vyžaduje. `CHECK` drží `payload_partition_month = partition_month`, takže identita `(payload_id, payload_partition_month, item_index)` je stejná trojice.
 - `FOREIGN KEY (payload_id, payload_partition_month) REFERENCES ingest_payloads (id, partition_month)`
 - `CHECK (payload_partition_month = partition_month)` a `CHECK (item_index >= 0)`
@@ -519,6 +526,8 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 ### `ingest_receipts` (měsíční partitions, 36 měsíců) — vrstva B
 
 `id` (sekvence), `partition_month`, `server_received_at`, `payload_id`, `payload_partition_month`, `content_hash bytea NOT NULL`, `item_index NOT NULL`, `ingest_source_id NOT NULL → ingest_sources`, `endpoint_id`, `device_id NULL`, `device_attribution` (`authenticated`, `mapped`, `unattributed`), `message_kind` (`raw_wmbus`, `decoded`, `telemetry`, `event`, `heartbeat`, `import_row`), `msg_key NULL`, `msg_key_namespace NULL`, `external_message_id NULL`, `transport` (`mqtt`, `https`, `udp_dtls`, `platform_api`, `file_import`), `device_rx_unix_ms NULL`, `rx_instance_id NULL`, `rx_boot NULL`, `rx_uptime_ms NULL`, `age_ms NULL`, `tx_at NULL`, `tx_uptime_ms NULL`, `captured_at_est`, `time_source` (`boot_epoch`, `device_clock`, `server_only`), `time_uncertainty_ms`, `time_flags text[]`, `rssi NULL`, `frame_format NULL`, `original_frame bytea NULL`, `fragment_set_id NULL`, `raw_telegram_id NULL`, `raw_partition_month NULL`, `decoded_observation_id NULL`, `decoded_partition_month NULL`, `status`
+
+Časové sloupce receipts (migrace `0006_esp_o4b` + `0007_source_time_uint`): `rx_boot bigint` uint32 CHECK; `rx_uptime_ms`, `device_rx_unix_ms`, `age_ms`, `tx_uptime_ms` — `numeric(20,0)` uint64 CHECK. Sloupec `tx_boot` na receipts **není**.
 
 - `PRIMARY KEY (id, partition_month)`
 - `partition_month` je první den měsíce `server_received_at` v UTC. `CHECK (payload_partition_month = partition_month)`. Tento `CHECK` není cizí klíč.

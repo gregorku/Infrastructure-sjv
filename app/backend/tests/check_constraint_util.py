@@ -46,6 +46,27 @@ O4B_UINT_CHECKS = (
     ),
 )
 
+# 0007: age_ms / tx_boot / tx_uptime_ms (tx_boot only on payload items)
+SOURCE_TIME_UINT_CHECKS = (
+    ("ingest_payload_items", "ck_ingest_payload_items_age_ms", "age_ms", UINT64_MAX),
+    ("ingest_payload_items", "ck_ingest_payload_items_tx_boot", "tx_boot", UINT32_MAX),
+    (
+        "ingest_payload_items",
+        "ck_ingest_payload_items_tx_uptime_ms",
+        "tx_uptime_ms",
+        UINT64_MAX,
+    ),
+    ("ingest_receipts", "ck_ingest_receipts_age_ms", "age_ms", UINT64_MAX),
+    (
+        "ingest_receipts",
+        "ck_ingest_receipts_tx_uptime_ms",
+        "tx_uptime_ms",
+        UINT64_MAX,
+    ),
+)
+
+ALL_UINT_CHECKS = O4B_UINT_CHECKS + SOURCE_TIME_UINT_CHECKS
+
 
 def normalize_check_def(definition: str) -> str:
     """Return a comparable form of a CHECK constraint definition string."""

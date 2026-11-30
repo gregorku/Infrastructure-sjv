@@ -5,7 +5,9 @@ from __future__ import annotations
 import unittest
 
 from check_constraint_util import (
+    ALL_UINT_CHECKS,
     O4B_UINT_CHECKS,
+    SOURCE_TIME_UINT_CHECKS,
     UINT32_MAX,
     UINT64_MAX,
     expected_nullable_uint_check,
@@ -144,6 +146,21 @@ class CheckConstraintNormalizeTest(unittest.TestCase):
                 normalize_check_def(raw),
                 expected_nullable_uint_check(column, upper),
             )
+
+    def test_source_time_uint_checks_catalog(self):
+        self.assertEqual(len(SOURCE_TIME_UINT_CHECKS), 5)
+        self.assertEqual(len(ALL_UINT_CHECKS), 11)
+        names = {row[1] for row in SOURCE_TIME_UINT_CHECKS}
+        self.assertIn("ck_ingest_payload_items_tx_boot", names)
+        self.assertNotIn("ck_ingest_receipts_tx_boot", names)
+        for _table, _name, column, upper in SOURCE_TIME_UINT_CHECKS:
+            cast = "bigint" if upper == UINT32_MAX else "numeric"
+            raw = (
+                f"CHECK ((({column} IS NULL) OR "
+                f"(({column} >= (0)::{cast}) AND "
+                f"({column} <= ('{upper}'::{cast})))))"
+            )
+            self.assertIsNone(uint_check_mismatch(raw, column, upper))
 
 
 if __name__ == "__main__":
