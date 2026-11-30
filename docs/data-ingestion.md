@@ -282,7 +282,18 @@ Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně 
 1. **`accept_telegrams_delivery(conn, *, topic, device_code, raw, received_at)`** — topic → `resolve_trusted_auth` → `parse_esp_telegrams_payload` → `trusted_esp_accept` (TX1). Vrátí `AcceptedTelegramsDelivery` **až po TX1 COMMIT**. Nevolá `evaluate_item` ani `build_application_ack`. Prázdné `items` a chyby před TX1 se odmítnou (`EmptyTelegramsBatchError` / propagované výjimky); žádný úspěšný výsledek fáze A. `original` jsou přesně vstupní MQTT payload bytes. Obecná `accept()` se nepoužívá.
 2. **`evaluate_accepted_telegrams_delivery(conn, accepted)`** — pro každý uložený `item_index` zvlášť `evaluate_item` (vlastní TX2 hranice), poté read-only `build_application_ack`. Vrací `EvaluatedTelegramsDelivery` s `application_ack: ApplicationAck | None`. `None` = neúplné TX2, ACK se nevytváří. Výjimky TX2/ACK loaderu se propagují. MQTT se nevolá.
 
-**Hop B:** budoucí MQTT adaptér (T3-C.4) provede `manual_ack(mid)` **mezi** fází A a B, až po TX1 COMMIT a před TX2. Application ACK se v T3-C.1 **pouze vrací** volajícímu; nepublikuje se. ACK republish sweep je T3-C.2.
+**Hop B:** budoucí MQTT adaptér (T3-C.4) provede `manual_ack(mid)` **mezi** fází A a B, až po TX1 COMMIT a před TX2. Application ACK se v T3-C.1 **pouze vrací** volajícímu; nepublikuje se.
+
+#### ACK sweep candidate discovery (T3-C.2a)
+
+Modul `sjv_ingest.ack_sweep.fetch_ack_candidates(conn, partition_month, *, after_payload_id=None, batch_size=100)` je **read-only** výběr kandidátů `(payload_id, partition_month)` pro pozdější sestavení Application ACK:
+
+- `transport=mqtt`, endpoint `code=esp-mqtt` (status aktivní i disabled), `device_id` + device `ingest_source` se shodným `device_id` (status zařízení se nefiltruje);
+- alespoň jedna položka; všechny `message_kind=raw_wmbus` a `msg_key_namespace=mqtt`;
+- každá položka má alespoň jeden receipt (`NOT EXISTS` unfinished); `proof_basis` se nefiltruje;
+- keyset `payload_id > after` + `LIMIT`; bez `content_kind` / `mqtt_topic` diskriminátorů.
+
+**Ještě ne (T3-C.2b+):** orchestrace sweepu, volání `build_application_ack`, MQTT publish. Duplicitní receipts SQL nemaskuje — fail-closed zůstává na ACK builderu.
 
 ### Telemetrie
 
