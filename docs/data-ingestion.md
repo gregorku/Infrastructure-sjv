@@ -242,7 +242,7 @@ Výchozí politika dynsec: deny publish/subscribe, dokud role nepovolí jinak. B
   - `$CONTROL/#` a `$SYS/#` zařízení nevidí,
   - client ID musí odpovídat username (= `devices.code`) kvůli konzistentní identitě klienta. Samotná shoda těchto hodnot nebrání převzetí spojení při kompromitaci přihlašovacích údajů. Dvě současná spojení se stejným client ID se mohou vzájemně odpojovat; pro první implementaci počítáme s jedním aktivním spojením zařízení.
 - **Collector:** odebírá `sjv/v1/dev/+/telegrams|readings|telemetry|events|heartbeat|status`, publikuje `sjv/v1/dev/+/ack` (Application ACK; `config` až když je potřeba). **Nepublikuje** telegramy. Připojuje se jen přes interní listener 1883.
-- **Healthcheck:** samostatný účet; jen minimální oprávnění pro `$SYS` na 1883. Heslo se nesdílí s collectorem ani adminem.
+- **Healthcheck:** samostatný účet; jen `$SYS/broker/version` (subscribe/receive/unsubscribe) na 1883. Heslo se nesdílí s collectorem ani adminem. Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh` (bootstrap JSON ještě není).
 - **Dynsec admin:** účet s právem jen na `$CONTROL/dynamic-security/#` (publish/receive/subscribe/unsubscribe tohoto stromu; **ne** `#`, `sjv/#`, `$SYS/#`). Později ho drží backend; heslo není v Gitu. Admin může změnou ACL nepřímo zpřístupnit data — provozní ochrana v [security.md](security.md#zařízení).
 
 ### Raw zpráva

@@ -1,0 +1,255 @@
+{
+  "defaultACLAccess": {
+    "publishClientSend": false,
+    "publishClientReceive": false,
+    "subscribe": false,
+    "unsubscribe": false
+  },
+  "roles": [
+    {
+      "rolename": "esp-device",
+      "acls": [
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/%u/telegrams",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/%u/readings",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/%u/telemetry",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/%u/events",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/%u/heartbeat",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/%u/status",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/%u/ack",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/%u/ack",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/%u/ack",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/%u/config",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/%u/config",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/%u/config",
+          "allow": true
+        }
+      ]
+    },
+    {
+      "rolename": "collector",
+      "acls": [
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/+/telegrams",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/+/telegrams",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/+/telegrams",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/+/readings",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/+/readings",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/+/readings",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/+/telemetry",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/+/telemetry",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/+/telemetry",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/+/events",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/+/events",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/+/events",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/+/heartbeat",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/+/heartbeat",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/+/heartbeat",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "sjv/v1/dev/+/status",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "sjv/v1/dev/+/status",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "sjv/v1/dev/+/status",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/+/ack",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientSend",
+          "topic": "sjv/v1/dev/+/config",
+          "allow": true
+        }
+      ]
+    },
+    {
+      "rolename": "healthcheck",
+      "acls": [
+        {
+          "acltype": "subscribeLiteral",
+          "topic": "$SYS/broker/version",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "$SYS/broker/version",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribeLiteral",
+          "topic": "$SYS/broker/version",
+          "allow": true
+        }
+      ]
+    },
+    {
+      "rolename": "dynsec-admin",
+      "acls": [
+        {
+          "acltype": "publishClientSend",
+          "topic": "$CONTROL/dynamic-security/#",
+          "allow": true
+        },
+        {
+          "acltype": "publishClientReceive",
+          "topic": "$CONTROL/dynamic-security/#",
+          "allow": true
+        },
+        {
+          "acltype": "subscribePattern",
+          "topic": "$CONTROL/dynamic-security/#",
+          "allow": true
+        },
+        {
+          "acltype": "unsubscribePattern",
+          "topic": "$CONTROL/dynamic-security/#",
+          "allow": true
+        }
+      ]
+    }
+  ],
+  "clients": [
+    {
+      "username": "sjv-admin",
+      "roles": [
+        {
+          "rolename": "dynsec-admin"
+        }
+      ],
+      "encoded_password": "$7$fake-sjv-admin"
+    },
+    {
+      "username": "sjv-collector",
+      "roles": [
+        {
+          "rolename": "collector"
+        }
+      ],
+      "encoded_password": "$7$fake-sjv-collector"
+    },
+    {
+      "username": "sjv-healthcheck",
+      "roles": [
+        {
+          "rolename": "healthcheck"
+        }
+      ],
+      "encoded_password": "$7$fake-sjv-healthcheck"
+    }
+  ],
+  "groups": []
+}
