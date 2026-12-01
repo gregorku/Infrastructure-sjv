@@ -808,6 +808,14 @@ def main():
         ).fetchone()
         if received_null != (True,) or occurred_null != (False,):
             fail(f"device event nullability is received {received_null}, occurred {occurred_null}")
+        # Fixed 2026-11 month is outside Alembic's current-UTC+3 window when the
+        # harness runs later; create the child before collector inserts.
+        with conn.transaction():
+            conn.execute("SET LOCAL ROLE sjv_maintenance")
+            conn.execute(
+                "SELECT sjv_create_month_partition("
+                "'device_events'::regclass, DATE '2026-11-01')"
+            )
         with conn.transaction():
             conn.execute("SET LOCAL ROLE sjv_collector")
             conn.execute(
