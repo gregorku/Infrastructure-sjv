@@ -107,7 +107,7 @@ K 28. 11. 2026 je schváleno kontraktní [R37](decisions.md) (`esp_queue_v1`): d
 
 K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m sjv_ingest.recovery`: výběr `ingest_payload_items` bez odpovídajícího receiptu (hot-path aktuální a předchozí UTC měsíc, keyset pagination) a volání existujícího `evaluate_item`. **Nehotové** zůstává periodické / automatické spouštění (collector smyčka, host systemd timer) a historický backfill mimo hot-path. Idempotentní `evaluate_item` samo o sobě periodickou orchestraci nenahrazuje. Telegramová normalizace, fragmenty, `decode_queue`, MQTT/HTTPS transporty a collector zůstávají dalšími kroky fáze.
 
-- Mosquitto (TLS listener s testovacím certifikátem, dynsec, interní listener, `queue_qos0_messages false`), collector s ručním PUBACK, HTTPS ingest vlastního kontraktu.
+- Mosquitto jako `compose/50-mosquitto.yml` + explicitní `include` v `compose.yml` (návrh dle [architecture.md](architecture.md)): image `2.1.2-alpine` (digest znovu ověřit při implementaci), TLS 8883 (R5), interní 1883, SQLite persistence plugin (ne souběžně `persistence true`), dynsec z předpřipraveného JSON (varianta B), role `esp-device` (`%u`), collector, healthcheck, úzký dynsec-admin. Collector (Paho `manual_ack=True`): (1) MQTT receive → (2) fáze A a COMMIT TX1 → (3) Hop B `client.ack(mid, qos)` → (4) fáze B a dokončení TX2 → (5) Application ACK publish až po terminálním COMMIT všech TX2 daného doručení. HTTPS ingest vlastního kontraktu.
 - Časový model: epocha bootu z heartbeatů, zadržení dávky do heartbeatu, validace časů, `captured_at_est`.
 - Normalizace rámce, neznámá měřidla, deduplikace, `suspect_replay`, ACK po COMMIT, příjem i pro `duplicate_delivery`.
 - Config zařízení přes API a retained topic.

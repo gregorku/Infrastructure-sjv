@@ -129,6 +129,7 @@ Další upřesnění bez samostatného čísla:
 - Každé doručení fragmentu je řádek `ingest_fragments` s vlastním payloadem. Agregovaný počet doručení evidenci jednotlivých řádků nenahrazuje.
 - Dva procesy, které současně nezaloží sadu, drží `pg_advisory_xact_lock` na rozsahu jedinečnosti. Konflikt unikátního indexu zopakuje vyhledání. Fragment se nezahodí a nepřipojí se k jiné sadě.
 - Ruční PUBACK v paho-mqtt 2.x (`manual_ack`), `SIGHUP` u Mosquitta, podpora PROXY protocolu v Mosquittu, volba `expire-auto` v pgBackRest, atomičnost zápisu WAL a názvy voleb `services.restic.server` v NixOS jsou označené jako „k ověření“.
+- **Mosquitto (technický návrh po auditu, ne nové číslované R):** Compose fragment `compose/50-mosquitto.yml` + include v `compose.yml`; image `eclipse-mosquitto:2.1.2-alpine` (manifest digest z Docker Hub API, produkční pin znovu ověřit); SQLite `global_plugin` místo `persistence true`; dynsec bootstrap variantou B (předpřipravený JSON); ACL a identity dle [architecture.md](architecture.md) / [data-ingestion.md](data-ingestion.md). R5 (TLS v Mosquittu) zůstává schválené.
 - Runbook úplné obnovy na novém VPS (kroky 0–13) je v [backup-strategy.md](backup-strategy.md#úplná-obnova-na-novém-vps).
 
 ## Doplnění 16. 11. 2026: výměny a metrologická historie
@@ -538,3 +539,7 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | Počet měřidel a intervaly vysílání | odhad objemu, fáze 4 |
 | Další doručení s prokázaným `message_ref`, když odpovídající sada je `complete` nebo `conflict` | Samostatné rozhodnutí. R32 se na tyto stavy nevztahuje. Fragment se k sadě nepřipojí. Jak se doručení dál eviduje, schválená pravidla neurčují |
 | Verze software a ověření bodů „k ověření“ | fáze 1–3 |
+| Definitivní pin `MOSQUITTO_IMAGE` (tag `2.1.2-alpine` + ověřený digest lokálním CLI / Hub) | implementace Mosquitto (`compose/50-mosquitto.yml`) |
+| MQTT protokol 3.1.1 vs 5 a případné `session_expiry_interval` | collector / firmware session; broker `persistent_client_expiration 14d` je oddělené |
+| `max_queued_messages` Mosquitto | kapacita brokeru |
+| Aplikační / DB validace `devices.code` (jedna MQTT úroveň, bez `/` `+` `#`) | do té doby ruční provisioning ESP |

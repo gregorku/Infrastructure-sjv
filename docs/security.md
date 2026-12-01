@@ -65,8 +65,9 @@
 
 ## Zařízení
 
-- **Založení:** administrátor zařízení založí v UI. Backend vygeneruje údaje a založí účet v Mosquitto Dynamic Security (jméno = client ID = kód zařízení) nebo API token pro HTTPS. Údaje se zobrazí jednou a v DB zůstane jen hash.
-- **ACL:** zařízení smí jen do vlastních topiců (viz [data-ingestion.md](data-ingestion.md)). Výchozí politika je zakázat.
+- **Založení:** administrátor zařízení založí v UI. Backend vygeneruje údaje a založí účet v Mosquitto Dynamic Security (jméno = client ID = kód zařízení) nebo API token pro HTTPS. Údaje se zobrazí jednou a v DB zůstane jen hash. Do doby backend CRUD a aplikační validace `devices.code` je první ESP ruční provisioning: jedna MQTT topic úroveň, bez `/`, `+`, `#`.
+- **ACL:** zařízení smí jen do vlastních topiců přes společnou roli s `%u` (viz [data-ingestion.md](data-ingestion.md#acl)). Výchozí politika je zakázat. Dynsec soubor je předpřipravený (návrh B); bez `democlient` a bez širokých výchozích ACL ([architecture.md](architecture.md#konfigurace-mosquitta-návrh-pro-implementaci)).
+- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet z veřejného 8883 jako běžnou praxi.
 - **Odvolání:** `POST /admin/devices/{id}/revoke`
   1. vypne klienta v dynsec, broker ho odpojí,
   2. nastaví `revoked_at` na údajích a stav `revoked`,
@@ -74,7 +75,7 @@
 
   Zprávy, které po odvolání ještě dorazí přes HTTPS, se odmítnou.
 - **Rotace:** nové údaje se založí dřív, než se staré zruší. Obě sady platí po krátkou přechodnou dobu.
-- **TLS:** MQTT jen na 8883 s TLS ≥ 1.2. Listener 1883 je jen v interní síti. U vlastního ESP je autentizace jméno a heslo. Další metody řeší část [Koncentrátory a příjem](#koncentrátory-a-příjem).
+- **TLS:** MQTT jen na 8883 s TLS ≥ 1.2 ukončeným v Mosquittu (R5). Listener 1883 je jen v interní síti (bez host publish). U vlastního ESP je autentizace jméno a heslo. Další metody řeší část [Koncentrátory a příjem](#koncentrátory-a-příjem).
 - **Kompromitace zařízení** (postup v provozní dokumentaci):
   1. odvolat,
   2. zkontrolovat odečty, které zařízení samo doručilo v podezřelém období,

@@ -59,7 +59,7 @@ Adaptér jen převede bajty na interní kontrakt z [data-ingestion.md](data-inge
 | `sjv-traefik` | `traefik` `v3.7.17` (tag i digest) | `sjv-proxy` (pevná IP), `sjv-internal` | `80`, `443`, `8443` (jen `10.10.10.20`) | `traefik healthcheck --ping` |
 | `sjv-crowdsec` | `crowdsecurity/crowdsec` `v1.8.2` (tag i digest) | `sjv-internal`, `sjv-egress` | žádný | `cscli lapi status` na portu 8080 |
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
-| `sjv-mosquitto` | `eclipse-mosquitto` 2.x, přesný tag | `sjv-internal`, `sjv-mqtt` | `8883` | odběr `$SYS` přes interní listener s účtem healthcheck |
+| `sjv-mosquitto` | plánovaný `eclipse-mosquitto:2.1.2-alpine` (viz [Image a verze](#image-a-verze)); Compose fragment ještě není | `sjv-internal`, `sjv-mqtt` | `8883` (1883 bez host publish) | odběr `$SYS` přes interní listener 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL |
 | `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
 | `sjv-collector` | plánovaný lokální build `app/collector` (adresář v repozitáři zatím není) | `sjv-internal` | žádný | soubor heartbeat procesu |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
@@ -84,7 +84,7 @@ Rozdíly proti referenci:
 
 ### Implementace B1b
 
-V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `backup/`, `postgresql/`, `configs/traefik/dynamic/` a `configs/crowdsec/`. Služby aplikace a Mosquitto v Compose ještě nejsou. `sjv-postgresql` je v Compose a tyto testy ho nespouštějí. `deploy.sh` ho také nespouští. `sjv-backup` v Compose zůstává. `deploy.sh` ho v první fázi nespouští. Současný vzdálený repozitář zakládá jednorázový `init-backup.sh` a trvalý plánovač nespouští. `init.sh` a `deploy.sh` kopírují `postgresql/` do `/docker-data/stacks/infrastructure-sjv/postgresql` a `backup/` do `/docker-data/stacks/infrastructure-sjv/backup`. To jsou build contexty z `context: ../postgresql` a `context: ../backup`. Datový adresář `/docker-data/infrastructure-sjv/postgresql` se tím nemění a `deploy.sh` službu nespouští. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump`, `backup.sh` a `restore.sh` v repozitáři nejsou.
+V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `backup/`, `postgresql/`, `configs/traefik/dynamic/` a `configs/crowdsec/`. Služby aplikace a Mosquitto v Compose ještě nejsou. Budoucí fragment je **`compose/50-mosquitto.yml`** (ne `40-mosquitto.yml`; `40` je PostgreSQL) a musí se **explicitně** přidat do `include:` v `compose.yml`. `sjv-postgresql` je v Compose a tyto testy ho nespouštějí. `deploy.sh` ho také nespouští. `sjv-backup` v Compose zůstává. `deploy.sh` ho v první fázi nespouští. Současný vzdálený repozitář zakládá jednorázový `init-backup.sh` a trvalý plánovač nespouští. `init.sh` a `deploy.sh` kopírují `postgresql/` do `/docker-data/stacks/infrastructure-sjv/postgresql` a `backup/` do `/docker-data/stacks/infrastructure-sjv/backup`. To jsou build contexty z `context: ../postgresql` a `context: ../backup`. Datový adresář `/docker-data/infrastructure-sjv/postgresql` se tím nemění a `deploy.sh` službu nespouští. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump`, `backup.sh` a `restore.sh` v repozitáři nejsou.
 
 - Sítě jsou `external`. Zakládá je `deploy.sh` a označí je `com.infrastructure-sjv.managed=true`. Cizí síť se stejným jménem skript nemění ani nemaže. `sjv-internal` vzniká s `--internal`.
 - Pevná adresa Traefiku na `sjv-proxy` je první adresa za branou této sítě. Počítá ji `deploy.sh` a předá ji Compose jako `TRAEFIK_PROXY_ADDRESS`. V `.env` tato hodnota není.
@@ -142,15 +142,23 @@ Firmware ověřuje hostname a důvěřuje kořenovým CA ISRG Root X1 a X2 v akt
 
 ### Konfigurace Mosquitta (návrh pro implementaci)
 
+TLS končí přímo v Mosquittu (R5). Mosquitto nemá přímou závislost na PostgreSQL. Image (návrh): `eclipse-mosquitto:2.1.2-alpine`; pluginy v oficiálním Alpine Dockerfile: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`.
+
 ```text
 per_listener_settings false
 allow_anonymous false
-plugin <cesta podle image>/mosquitto_dynamic_security.so
-plugin_opt_config_file /mosquitto/data/dynamic-security.json
-persistence true
+
 persistence_location /mosquitto/data/
+global_plugin /usr/lib/mosquitto_persist_sqlite.so
+plugin_opt_flush_period 5
+plugin_opt_sync normal
+# persistence true se s persistence pluginem nepoužívá (Mosquitto 2.1.2 zakazuje souběh)
+
+plugin /usr/lib/mosquitto_dynamic_security.so
+plugin_opt_config_file /mosquitto/data/dynamic-security.json
+
 persistent_client_expiration 14d
-max_queued_messages <hodnota podle kapacity>
+max_queued_messages <hodnota podle kapacity — otevřené>
 queue_qos0_messages false
 
 listener 8883
@@ -159,11 +167,13 @@ keyfile /mosquitto/certs/privkey.pem
 tls_version tlsv1.2
 
 listener 1883
-# dosažitelný jen z Docker sítí, host port se nepublikuje; autentizace platí i zde
+# jen Docker sítě (sjv-internal); host port se nepublikuje; dynsec autentizace platí i zde
 ```
 
-- `queue_qos0_messages false` je záměr: heartbeat (QoS 0) se pro odpojený collector nehromadí a vždy přichází v reálném čase. Spoléhá na to odhad času zachycení ([data-ingestion.md](data-ingestion.md)).
-- Účty a ACL popisuje [data-ingestion.md](data-ingestion.md).
+- **Persistence (návrh):** SQLite plugin zapisuje `mosquitto.sqlite3` (za běhu i WAL/SHM) do `${DATA_DIR}/mosquitto/data` spolu s `dynamic-security.json`. Záloha musí respektovat konzistenci SQLite — nekopírovat jen hlavní DB soubor za běhu brokeru.
+- **Dynsec bootstrap (preferovaná varianta B, návrh):** před prvním startem musí existovat finální `dynamic-security.json` bez `democlient`, bez přiřazené široké role `client` / `topic-observe` a bez `#` oprávnění pro administrátora. Běžný deploy existující dynsec JSON **nepřepisuje**. Auto-init Mosquitto 2.1 se širokými výchozími ACL se v provozu nepoužívá.
+- `queue_qos0_messages false` je záměr: heartbeat (QoS 0) se pro odpojený collector nehromadí ([data-ingestion.md](data-ingestion.md)).
+- Účty a ACL: [data-ingestion.md](data-ingestion.md#acl) a [security.md](security.md#zařízení).
 
 ## Rozhraní (API)
 
@@ -258,7 +268,7 @@ Cesty výše jsou kontrakt vlastního ESP a ručního importu přes administraci
 | Git checkout | `/incus-dir/git/Infrastructure-sjv` (konvence reference, potvrdit) |
 | Stack, runtime, `.env` | `/docker-data/stacks/infrastructure-sjv` |
 | PostgreSQL | `/docker-data/infrastructure-sjv/postgresql` |
-| Mosquitto data a certifikáty | `/docker-data/infrastructure-sjv/mosquitto/{data,certs}` |
+| Mosquitto data a certifikáty | `/docker-data/infrastructure-sjv/mosquitto/{data,certs}` — v `data/` SQLite persistence a `dynamic-security.json`; v `certs/` PEM z cert-sync (R5) |
 | Traefik | `/docker-data/infrastructure-sjv/traefik/{acme,logs,users,crowdsec,plugins}` |
 | CrowdSec | `/docker-data/infrastructure-sjv/crowdsec/data` |
 | Hlavní klíč aplikace (KEK) | `/docker-data/infrastructure-sjv/secrets/app-kek` |
@@ -269,7 +279,8 @@ Cesty výše jsou kontrakt vlastního ESP a ručního importu přes administraci
 
 - Žádný tag `latest`. Externí image mají v `.env.example` přesný tag a digest a `check-env.sh` odmítne neúplný tag.
 - Lokální image se staví při `deploy.sh`. Base image je zafixovaná přes tag a digest, závislosti přes `uv.lock` a `package-lock.json`. Tag lokálního image je `infrastructure-sjv/<služba>:<git-commit>`. Commit se zapíše do `state/deployed-commit`.
-- PostgreSQL je `19.0`. Base image `docker.io/library/postgres:19.0` má v `.env.example` tag i index digest (`POSTGRES_IMAGE`). pgBackRest je `2.60.1` (`PGBACKREST_VERSION`). Restic je zafixovaný na `0.19.1`. Mosquitto `2.1.2` a wmbusmeters `release-3.0.0` zůstávají výchozí verze podle existujících stacků a stejným způsobem připnuté nejsou. Traefik, CrowdSec a bouncer plugin jsou zafixované v `.env.example`: Traefik `v3.7.17`, CrowdSec `v1.8.2`, plugin `v1.8.1`. Řada 3.6 už nemá bezpečnostní podporu. Tag `v3.7.18` k 9. 11. 2026 nebyl vydaný.
+- PostgreSQL je `19.0`. Base image `docker.io/library/postgres:19.0` má v `.env.example` tag i index digest (`POSTGRES_IMAGE`). pgBackRest je `2.60.1` (`PGBACKREST_VERSION`). Restic je zafixovaný na `0.19.1`. Traefik, CrowdSec a bouncer plugin jsou zafixované v `.env.example`: Traefik `v3.7.17`, CrowdSec `v1.8.2`, plugin `v1.8.1`. Řada 3.6 už nemá bezpečnostní podporu. Tag `v3.7.18` k 9. 11. 2026 nebyl vydaný.
+- **Mosquitto (návrh, ne produkční pin):** tag `eclipse-mosquitto:2.1.2-alpine`. Manifest digest `sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98` byl zjištěn přes Docker Hub Registry API (ne ověřen lokálním Docker CLI). Definitivní pin (`MOSQUITTO_IMAGE=…@sha256:…`) se musí znovu ověřit při implementaci. Oficiální 2.1 řada je Alpine; plain tag `2.1.2` bez `-alpine` v Hub výsledku auditu nebyl. wmbusmeters `release-3.0.0` zůstává zmínkou bez pinu.
 - Verze Pythonu, Node a rest-server se ověří a zafixují ve fázi 1. pgBackRest 2.60.1 má shodný formát `pg_control` a WAL s PostgreSQL 19.0. Izolovaný test touto dvojicí dokončil plnou zálohu a obnovu aktuálního clusteru. PITR na zvolený čas, vzdálená Restic kopie a produkční `restore.sh` ověřené nejsou. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
 
 ## Skripty
@@ -314,8 +325,8 @@ Kontinuální práce (dekódovací fronta, timeout úplnosti fragmentů, offline
 Infrastructure-sjv/
 ├── README.md  .env.example  .gitignore  compose.yml
 ├── compose/   00-networks.yml 10-traefik.yml 15-traefik-admin-port.yml 20-crowdsec.yml
-│              30-postgresql.yml 40-mosquitto.yml (plán) 50-backend.yml (plán)
-│              55-collector.yml (plán) 60-worker.yml (plán) 70-web.yml (plán)
+│              30-backup.yml 40-postgresql.yml 50-mosquitto.yml (plán; musí do compose.yml include)
+│              55-backend.yml (plán) 60-collector.yml (plán) 65-worker.yml (plán) 70-web.yml (plán)
 ├── configs/   traefik/ crowdsec/ mosquitto/ postgres/ systemd/
 ├── app/       backend/ ; collector/ a frontend/ jsou plánované, zatím nejsou
 ├── scripts/   config.sh init.sh update-env.sh check-env.sh deploy.sh init-backup.sh post-deploy.sh

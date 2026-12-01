@@ -228,17 +228,22 @@ sjv/v1/dev/{device}/ack         server → zařízení   QoS 1      výsledek po
 sjv/v1/dev/{device}/config      server → zařízení   retained   konfigurace zařízení
 ```
 
-`{device}` je kód zařízení (`ESP-SJV-001`). Je zároveň uživatelským jménem a client ID v Mosquitto Dynamic Security. Topics ACRIOS nejsou tyto topics. Jejich podoba není známá a do konfigurace se doplní až po PoC. Do té doby účet ACRIOS v brokeru není.
+`{device}` je kód zařízení (`ESP-SJV-001`). Je zároveň uživatelským jménem a client ID v Mosquitto Dynamic Security. Pro MQTT topic musí být **jedna úroveň** (bez `/`, `+`, `#`). Do doby aplikační validace `devices.code` to zajišťuje ruční provisioning prvního ESP. Topics ACRIOS nejsou tyto topics. Jejich podoba není známá a do konfigurace se doplní až po PoC. Do té doby účet ACRIOS v brokeru není.
+
+Collector odvozuje důvěryhodný `device_code` z topic segmentu **jen** proto, že dynsec ACL s `%u` omezí publish na `sjv/v1/dev/%u/…` (Paho nepředává username publishera). P2 v library (`assert_topic_matches_device`) zůstává povinné ([R37-O4](decisions.md)). Infrastruktura brokeru: [architecture.md](architecture.md#konfigurace-mosquitta-návrh-pro-implementaci).
 
 ### ACL
 
-- **Zařízení** (vlastní role pro každé zařízení):
-  - publikovat smí jen do `telegrams`, `readings`, `telemetry`, `events`, `heartbeat` a `status` svého kódu,
+Výchozí politika dynsec: deny publish/subscribe, dokud role nepovolí jinak. Bootstrap (návrh B): předpřipravený `dynamic-security.json` bez `democlient` a bez širokých výchozích ACL ([architecture.md](architecture.md#konfigurace-mosquitta-návrh-pro-implementaci)).
+
+- **Zařízení (společná role `esp-device`, ACL s `%u`):**
+  - publikovat smí jen do `telegrams`, `readings`, `telemetry`, `events`, `heartbeat` a `status` svého kódu (`sjv/v1/dev/%u/…`),
   - odebírat smí jen `ack` a `config` svého kódu,
-  - výchozí politika je zakázat vše. `$CONTROL/#` a `$SYS/#` zařízení nevidí,
-  - client ID musí odpovídat jménu, takže si zařízení nemůže převzít cizí sezení.
-- **Collector:** odebírá `sjv/v1/dev/+/telegrams|readings|telemetry|events|heartbeat|status`, publikuje `sjv/v1/dev/+/ack|config`. Připojuje se jen přes interní listener 1883.
-- **Backend admin:** jediný účet s právem na `$CONTROL/dynamic-security/v1`. Zakládá, vypíná a ruší účty zařízení. Heslo má jen backend.
+  - `$CONTROL/#` a `$SYS/#` zařízení nevidí,
+  - client ID musí odpovídat username (= `devices.code`) kvůli konzistentní identitě klienta. Samotná shoda těchto hodnot nebrání převzetí spojení při kompromitaci přihlašovacích údajů. Dvě současná spojení se stejným client ID se mohou vzájemně odpojovat; pro první implementaci počítáme s jedním aktivním spojením zařízení.
+- **Collector:** odebírá `sjv/v1/dev/+/telegrams|readings|telemetry|events|heartbeat|status`, publikuje `sjv/v1/dev/+/ack` (Application ACK; `config` až když je potřeba). **Nepublikuje** telegramy. Připojuje se jen přes interní listener 1883.
+- **Healthcheck:** samostatný účet; jen minimální oprávnění pro `$SYS` na 1883. Heslo se nesdílí s collectorem ani adminem.
+- **Dynsec admin:** účet s právem jen na `$CONTROL/dynamic-security/#` (publish/receive/subscribe/unsubscribe tohoto stromu; **ne** `#`, `sjv/#`, `$SYS/#`). Později ho drží backend; heslo není v Gitu. Admin může změnou ACL nepřímo zpřístupnit data — provozní ochrana v [security.md](security.md#zařízení).
 
 ### Raw zpráva
 
