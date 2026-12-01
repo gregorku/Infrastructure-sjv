@@ -1019,7 +1019,11 @@ test_init_backup_host() {
         _ "${body}"
     t_check "another service or command is not accepted by the helper" \
         bash -c '! printf "%s\n" "$1" | grep -Eq "sjv-traefik|sjv-crowdsec|sjv-postgresql|supervise"' _ "${body}"
-    hits="$(grep -nE '^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)' "${docker_sh}" || true)"
+    hits="$(awk '
+        /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
+        in_fn && /^}/ { in_fn=0 }
+        /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
+    ' "${docker_sh}")"
     t_check "an unrestricted run command stays unavailable" test -z "${hits}"
     t_check "deploy.sh starts the backup scheduler without PostgreSQL" deploy_first_phase_compose_line
     hits="$(grep -nE '(^|[[:space:]])(--insecure-tls|forget|prune)([[:space:]]|$)' \

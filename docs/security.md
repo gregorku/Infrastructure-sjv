@@ -67,7 +67,7 @@
 
 - **Založení:** administrátor zařízení založí v UI. Backend vygeneruje údaje a založí účet v Mosquitto Dynamic Security (jméno = client ID = kód zařízení) nebo API token pro HTTPS. Údaje se zobrazí jednou a v DB zůstane jen hash. Do doby backend CRUD a aplikační validace `devices.code` je první ESP ruční provisioning: jedna MQTT topic úroveň, bez `/`, `+`, `#`.
 - **ACL:** zařízení smí jen do vlastních topiců přes společnou roli s `%u` (viz [data-ingestion.md](data-ingestion.md#acl)). Výchozí politika je zakázat. Dynsec soubor je předpřipravený (návrh B); bez `democlient` a bez širokých výchozích ACL ([architecture.md](architecture.md#konfigurace-mosquitta-návrh-pro-implementaci)).
-- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet z veřejného 8883 jako běžnou praxi. Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh` (bootstrap JSON ještě není).
+- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet z veřejného 8883 jako běžnou praxi. Bootstrap JSON: ruční `scripts/init-mosquitto-dynsec.sh` (mimo deploy). Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh`.
 - **Odvolání:** `POST /admin/devices/{id}/revoke`
   1. vypne klienta v dynsec, broker ho odpojí,
   2. nastaví `revoked_at` na údajích a stav `revoked`,

@@ -41,6 +41,8 @@ source "${SCRIPT_DIR}/lib/tests/test-backup.sh"
 source "${SCRIPT_DIR}/lib/tests/test-backup-local.sh"
 # shellcheck source=scripts/lib/tests/test-dynsec.sh
 source "${SCRIPT_DIR}/lib/tests/test-dynsec.sh"
+# shellcheck source=scripts/lib/tests/test-dynsec-bootstrap.sh
+source "${SCRIPT_DIR}/lib/tests/test-dynsec-bootstrap.sh"
 
 T_RUN_DIR=""
 
@@ -150,6 +152,7 @@ main() {
     run_script_tests
     run_infra_tests
     run_dynsec_tests
+    run_dynsec_bootstrap_tests
     run_backup_tests
     run_backup_local_tests
     run_ingest_contract_tests
@@ -166,7 +169,7 @@ case "${1:---static}" in
     --static) main ;;
     --help)
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
-            "Runs syntax, static, environment-library, script, dynsec-contract, ingest-contract, recovery, ACK sweep and meter-key tests offline." \
+            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep and meter-key tests offline." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
             "Those packages are not required to operate the stack."
         ;;

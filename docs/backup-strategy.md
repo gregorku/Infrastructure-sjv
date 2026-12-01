@@ -66,7 +66,7 @@ Kopie do `…/preparations/<preparation_id>/files/`:
 - KEK, `dashboard.htpasswd` Traefiku, bouncer klíč CrowdSec,
 - `state/`.
 
-`scripts/backup.sh` kopíruje runtime `.env` a, když už existují, `acme.json`, `dashboard.htpasswd` a bouncer klíč CrowdSec do pracovní přípravy. Po úspěšném dokončení atomicky zveřejní adresář a marker `preparations/current`. Manifest `backup-manifest.json` obsahuje pouze metadata a musí mít stav `ready`; neúplná nebo chybná příprava marker nezmění. `app-kek` kopíruje jen tehdy, když soubor už existuje, a jen když má 32 bajtů. Chybí-li a v `meters.aes_key_enc` už nějaký záznam je, příprava je neúplná. `restic-key-password` do `files/` nepatří a skript ho nekopíruje.
+`scripts/backup.sh` kopíruje runtime `.env` a, když už existují, `acme.json`, `dashboard.htpasswd` a bouncer klíč CrowdSec do pracovní přípravy. Po úspěšném dokončení atomicky zveřejní adresář a marker `preparations/current`. Manifest `backup-manifest.json` obsahuje pouze metadata a musí mít stav `ready`; neúplná nebo chybná příprava marker nezmění. `app-kek` kopíruje jen tehdy, když soubor už existuje, a jen když má 32 bajtů. Chybí-li a v `meters.aes_key_enc` už nějaký záznam je, příprava je neúplná. `restic-key-password` do `files/` nepatří a skript ho nekopíruje. `dynamic-security.json` zatím nekopíruje (Mosquitto ještě není v denním běhu); po zprovoznění brokeru musí být součástí přípravy / restic zálohy — soubor drží provozní MQTT hashe a nesmí chybět při obnově.
 
 Adresář má práva `700` a šifruje se až v resticu. Git repozitář se nezálohuje, je na GitHubu.
 

@@ -128,15 +128,17 @@ static_test_forbidden() {
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+restart([[:space:]]|$) ]] && continue
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+compose([[:space:]]|$) ]] && continue
         [[ "${line}" =~ ^[[:space:]]*timeout[[:space:]].*[[:space:]]docker[[:space:]]+exec[[:space:]] ]] && continue
+        # Dynsec bootstrap: digest-pinned, network-none mosquitto_passwd -U only.
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+run[[:space:]]+--rm[[:space:]]*(\\[[:space:]]*)?$ ]] && continue
         bad_docker+=("${line}")
     done < "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
     if (( ${#bad_docker[@]} == 0 )); then
-        t_pass "docker.sh only uses inspect, create, exec, restart and compose"
+        t_pass "docker.sh only uses inspect, create, exec, restart, compose and mosquitto_passwd run"
     else
         t_fail "docker.sh has an unexpected docker invocation"
         printf '    %s\n' "${bad_docker[@]}"
     fi
-    hits="$(static_grep_code 'network[[:space:]]+rm|network[[:space:]]+remove|compose[[:space:]]+down|compose[[:space:]]+rm|--privileged|docker[[:space:]]+system|docker[[:space:]]+volume|docker[[:space:]]+run' "${files[@]}" | grep -v '^app/backend/tests/isolated-schema-test.sh:' || true)"
+    hits="$(static_grep_code 'network[[:space:]]+rm|network[[:space:]]+remove|compose[[:space:]]+down|compose[[:space:]]+rm|--privileged|docker[[:space:]]+system|docker[[:space:]]+volume|docker[[:space:]]+run' "${files[@]}" | grep -v '^app/backend/tests/isolated-schema-test.sh:' | grep -v '^scripts/lib/deploy/docker.sh:' | grep -v '^scripts/lib/tests/fixtures/dynsec/fake-docker-passwd.sh:' || true)"
     if [[ -z "${hits}" ]]; then
         t_pass "no Docker socket, volume, prune or container removal"
     else
@@ -277,8 +279,17 @@ static_test_backup_init() {
         bash -c '! printf "%s\n" "$1" | grep -Eq "\\\$[@*]|\\\$\\{?[0-9]"' _ "${body}"
     t_check "compose up remains the only general compose operation" \
         bash -c 'awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "up) ;;" && ! awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "run)"' _ "${docker_sh}"
-    hits="$(grep -nE '^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)' "${docker_sh}" || true)"
+    # docker run is allowed only inside docker_mosquitto_passwd_u (dynsec hash).
+    hits="$(awk '
+        /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
+        in_fn && /^}/ { in_fn=0 }
+        /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
+    ' "${docker_sh}")"
     t_check "docker.sh does not gain a general docker run" test -z "${hits}"
+    t_check "mosquitto_passwd helper pins network-none read-only -U" \
+        bash -c 'awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q "mosquitto_passwd" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q -- "--network none" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q -- "-H sha512-pbkdf2"' _ "${docker_sh}"
+    t_check "mosquitto_passwd helper requires the exact approved digest pin" \
+        bash -c 'awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -Fq "docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q "approved_image" && ! awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -F "eclipse-mosquitto:2.1.2-alpine@sha256:*"' _ "${docker_sh}"
     t_check "init-backup.sh calls only the fixed helper" \
         bash -c 'grep -q "^docker_compose_init_backup$" "$1" && ! grep -Eq "^[[:space:]]*docker([[:space:]]|$)" "$1"' _ "${init_sh}"
     t_check "deploy.sh starts backup without PostgreSQL" \

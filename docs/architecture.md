@@ -171,7 +171,7 @@ listener 1883
 ```
 
 - **Persistence (návrh):** SQLite plugin zapisuje `mosquitto.sqlite3` (za běhu i WAL/SHM) do `${DATA_DIR}/mosquitto/data` spolu s `dynamic-security.json`. Záloha musí respektovat konzistenci SQLite — nekopírovat jen hlavní DB soubor za běhu brokeru.
-- **Dynsec bootstrap (preferovaná varianta B, návrh):** před prvním startem musí existovat finální `dynamic-security.json` bez `democlient`, bez přiřazené široké role `client` / `topic-observe` a bez `#` oprávnění pro administrátora. Běžný deploy existující dynsec JSON **nepřepisuje**. Auto-init Mosquitto 2.1 se širokými výchozími ACL se v provozu nepoužívá. Offline validátor kontraktu ACL: `scripts/lib/mosquitto/dynsec_validate.py` / `scripts/check-mosquitto-dynsec.sh` (M1.2a). Bootstrap a preflight certifikátů zatím nejsou.
+- **Dynsec bootstrap (varianta B, M1.2b):** jednorázový ruční `scripts/init-mosquitto-dynsec.sh` sestaví finální `dynamic-security.json` (bez `democlient`, bez stock rolí, deny-all default ACL, role `esp-device` / `collector` / `healthcheck` / `dynsec-admin`). Hashe `$7$` vznikají přes `mosquitto_passwd -H sha512-pbkdf2 -U` v připnutém `MOSQUITTO_IMAGE`; plaintext není v argv ani Docker `-e`. JSON není v Gitu (`.gitignore`). Existující validní soubor se nepřepisuje; nevalidní/prázdný/symlink je odmítnut. `deploy.sh` bootstrap ani Mosquitto nespouští. Offline validátor: `scripts/check-mosquitto-dynsec.sh`. PEM preflight a start brokeru jsou mimo M1.2b.
 - `queue_qos0_messages false` je záměr: heartbeat (QoS 0) se pro odpojený collector nehromadí ([data-ingestion.md](data-ingestion.md)).
 - Účty a ACL: [data-ingestion.md](data-ingestion.md#acl) a [security.md](security.md#zařízení).
 

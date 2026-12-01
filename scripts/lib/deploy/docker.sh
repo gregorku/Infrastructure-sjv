@@ -3,7 +3,9 @@
 # against this project's networks and the containers sjv-traefik,
 # sjv-crowdsec and sjv-backup. PostgreSQL is not on that allow-list.
 # backup.sh reaches it only through the fixed commands below.
-# Nothing here removes a network, a volume or another project.
+# Dynsec bootstrap may call docker_mosquitto_passwd_u (network-none,
+# read-only, digest-pinned mosquitto_passwd -U). Nothing here removes a
+# network, a volume or another project.
 
 docker_require_managed_name() {
     case "$1" in
@@ -204,6 +206,37 @@ docker_postgres_exec() {
             fail "Refusing postgres command."
             ;;
     esac
+}
+
+# One-shot mosquitto_passwd -U inside the pinned Mosquitto image.
+# Used by dynsec bootstrap only. No -e, no password argv, network none,
+# read-only root, bind-mount limited to an /dev/shm work directory.
+docker_mosquitto_passwd_u() {
+    local image="$1" work_dir="$2" passwd_file_name="$3"
+    local approved_image="docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98"
+    [[ "${image}" == "${approved_image}" ]] \
+        || fail "Refusing mosquitto_passwd image that is not the approved pin."
+    case "${work_dir}" in
+        /dev/shm/sjv-dynsec.*)
+            [[ -d "${work_dir}" && ! -L "${work_dir}" ]] \
+                || fail "mosquitto_passwd work directory is missing."
+            ;;
+        *)
+            fail "mosquitto_passwd work directory must be under /dev/shm/sjv-dynsec.*"
+            ;;
+    esac
+    [[ "${passwd_file_name}" != /* && "${passwd_file_name}" != *..* && "${passwd_file_name}" != */* ]] \
+        || fail "Unsafe mosquitto password file name."
+    docker run --rm \
+        --network none \
+        --read-only \
+        --user "${EUID}:$(id -g)" \
+        --tmpfs '/tmp:rw,noexec,nosuid,size=8m' \
+        -v "${work_dir}:/work:rw" \
+        --entrypoint /usr/bin/mosquitto_passwd \
+        "${image}" \
+        -H sha512-pbkdf2 \
+        -U "/work/${passwd_file_name}"
 }
 
 # Read-only resolution. It does not create containers or networks.
