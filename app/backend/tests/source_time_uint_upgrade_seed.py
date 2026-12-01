@@ -11,7 +11,7 @@ shape, the script verifies and exits without inserting duplicates.
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import psycopg
 
@@ -20,6 +20,7 @@ URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresq
 INT32_MAX = 2147483647
 INT64_MAX = 9223372036854775807
 RECEIVED = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+PARTITION_MONTH = date(RECEIVED.year, RECEIVED.month, 1)
 DEVICE_CODE = "t-uint-upgrade-seed"
 MARKER = b"sjv-0007-upgrade-seed-v1"
 
@@ -46,6 +47,22 @@ def bootstrap_sql(conn, sql, params=None):
     finally:
         if previous == "sjv_collector":
             conn.execute("SET ROLE sjv_collector")
+
+
+def ensure_partitions(conn, month: date):
+    """Create month partitions via SECURITY DEFINER helper (idempotent).
+
+    Login ``sjv_bootstrap`` can execute after ``RESET ROLE``; the function is
+    granted to ``sjv_maintenance`` and owned such that bootstrap may call it.
+    ``CREATE TABLE IF NOT EXISTS`` keeps re-runs safe.
+    """
+
+    for parent in ("ingest_payloads", "ingest_payload_items", "ingest_receipts"):
+        bootstrap_sql(
+            conn,
+            "SELECT sjv_create_month_partition(%s::regclass, %s)",
+            (parent, month),
+        )
 
 
 def force_pre_0007_types(conn):
@@ -242,6 +259,10 @@ def main():
 
         force_pre_0007_types(conn)
         assert_pre_types(conn)
+
+        # Alembic init creates only current UTC month + 3 forward; fixed RECEIVED
+        # (2026-11) can fall outside that window when the harness runs later.
+        ensure_partitions(conn, PARTITION_MONTH)
 
         conn.execute("SET ROLE sjv_collector")
 
