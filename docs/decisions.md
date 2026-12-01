@@ -348,7 +348,7 @@ Uzavírá otevřený bod O4 u R37. Znění R20, R29, R35, R37 a R37-O1 se neměn
 
 ### Kontrakt vs implementace
 
-`sjv_ingest.accept` ukládá `proof_basis` prázdnou. O4-B SQL (`sjv_esp_instance_register_free`, `sjv_esp_p4_assert`, BEFORE INSERT trigger, `origin = collector`) a library `trusted_esp_accept` jsou v repozitáři (migrace `0006`, T2). T3-B doplňuje library `wire_esp` a `auth_resolve`. T3-C.1 přidává pure dvoufázový orchestrátor. T3-C.2a přidává read-only `fetch_ack_candidates` (bez ACK build / publish). Budoucí zbývá: T3-C.2b sweep + `build_application_ack`, MQTT collector / Hop B `manual_ack` + Application ACK publish (T3-C.4+), firmware PoC.
+`sjv_ingest.accept` ukládá `proof_basis` prázdnou. O4-B SQL (`sjv_esp_instance_register_free`, `sjv_esp_p4_assert`, BEFORE INSERT trigger, `origin = collector`) a library `trusted_esp_accept` jsou v repozitáři (migrace `0006`, T2). T3-B doplňuje library `wire_esp` a `auth_resolve`. T3-C.1 přidává pure dvoufázový orchestrátor. T3-C.2a/2b: `fetch_ack_candidates` + read-only `sweep_ack_run` (katalog partition, `build_application_ack`; bez MQTT publish). Budoucí zbývá: MQTT collector / Hop B `manual_ack` + Application ACK publish (T3-C.4+), firmware PoC. (Retenční nesoulad docs 36 vs SQL 0003 24 měsíců u ingest payload/receipt zůstává samostatný otevřený problém.)
 
 ### U3 – `device_external_ids.origin = collector` (schváleno 29. 11. 2026)
 

@@ -284,16 +284,18 @@ Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně 
 
 **Hop B:** budoucí MQTT adaptér (T3-C.4) provede `manual_ack(mid)` **mezi** fází A a B, až po TX1 COMMIT a před TX2. Application ACK se v T3-C.1 **pouze vrací** volajícímu; nepublikuje se.
 
-#### ACK sweep candidate discovery (T3-C.2a)
+#### ACK sweep (T3-C.2a / T3-C.2b)
 
-Modul `sjv_ingest.ack_sweep.fetch_ack_candidates(conn, partition_month, *, after_payload_id=None, batch_size=100)` je **read-only** výběr kandidátů `(payload_id, partition_month)` pro pozdější sestavení Application ACK:
+**T3-C.2a — discovery:** `fetch_ack_candidates(conn, partition_month, *, after_payload_id=None, batch_size=100)` je **read-only** výběr kandidátů `(payload_id, partition_month)`:
 
 - `transport=mqtt`, endpoint `code=esp-mqtt` (status aktivní i disabled), `device_id` + device `ingest_source` se shodným `device_id` (status zařízení se nefiltruje);
 - alespoň jedna položka; všechny `message_kind=raw_wmbus` a `msg_key_namespace=mqtt`;
 - každá položka má alespoň jeden receipt (`NOT EXISTS` unfinished); `proof_basis` se nefiltruje;
 - keyset `payload_id > after` + `LIMIT`; bez `content_kind` / `mqtt_topic` diskriminátorů.
 
-**Ještě ne (T3-C.2b+):** orchestrace sweepu, volání `build_application_ack`, MQTT publish. Duplicitní receipts SQL nemaskuje — fail-closed zůstává na ACK builderu.
+**T3-C.2b — orchestrace:** `list_ack_sweep_months(conn)` zjistí existující měsíční partition `ingest_payloads_pYYYYMM` přes `pg_inherits`/`pg_class` (vzestupně; **bez** vlastního 24/36měsíčního cutoffu a **bez** TX1 hot-path okna). `sweep_ack_month` / `sweep_ack_run` pro každého kandidáta volají `build_application_ack`. Metriky: months, candidates, built, incomplete (`None`), candidate_errors (`DeliverySnapshotError` / `ApplicationAckError` — pokračovat). `psycopg.Error` přeruší běh. Žádný zápis do DB, žádný MQTT publish. Modul neotevírá transakci; konzistentní snapshot (např. REPEATABLE READ) je odpovědnost volajícího. Duplicitní receipts SQL nemaskuje — fail-closed na builderu.
+
+**Ještě ne (T3-C.4+):** MQTT Application ACK publish / Hop B adaptér.
 
 ### Telemetrie
 

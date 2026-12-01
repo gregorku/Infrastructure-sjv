@@ -1,17 +1,31 @@
-"""ACK recovery candidate discovery (T3-C.2a).
+"""ACK recovery candidate discovery and read-only sweep (T3-C.2a / T3-C.2b).
 
-Read-only selection of terminal ESP telegrams payloads for later
-``build_application_ack`` (T3-C.2b). No TX1/TX2, no ACK build, no MQTT.
+T3-C.2a: ``fetch_ack_candidates`` selects terminal ESP telegrams payloads.
+T3-C.2b: discover existing ``ingest_payloads`` month partitions and call
+``build_application_ack`` for each candidate. No TX1/TX2, no MQTT, no writes.
+
+Callers that need a frozen multi-statement view should open their own
+transaction (e.g. REPEATABLE READ). This module does not begin/commit/rollback.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+import re
+from dataclasses import dataclass, field
 from datetime import date, datetime
+
+import psycopg
+
+from sjv_ingest.ack import ApplicationAck, ApplicationAckError
+from sjv_ingest.ack_loader import DeliverySnapshotError, build_application_ack
+
+logger = logging.getLogger("sjv_ingest.ack_sweep")
 
 ESP_MQTT_ENDPOINT_CODE = "esp-mqtt"
 _MESSAGE_KIND_TELEGRAMS = "raw_wmbus"
 _NAMESPACE_MQTT = "mqtt"
+_PAYLOAD_PARTITION_NAME = re.compile(r"^ingest_payloads_p(\d{6})$")
 
 _CANDIDATES_SQL = """
 SELECT
@@ -78,6 +92,23 @@ ORDER BY p.id
 LIMIT %(batch_size)s
 """
 
+_LIST_PAYLOAD_PARTITIONS_SQL = """
+SELECT c.relname
+FROM pg_catalog.pg_inherits AS i
+INNER JOIN pg_catalog.pg_class AS c
+  ON c.oid = i.inhrelid
+INNER JOIN pg_catalog.pg_class AS parent
+  ON parent.oid = i.inhparent
+INNER JOIN pg_catalog.pg_namespace AS n
+  ON n.oid = parent.relnamespace
+WHERE n.nspname = 'public'
+  AND parent.relname = 'ingest_payloads'
+  AND parent.relkind = 'p'
+  AND c.relkind IN ('r', 'p')
+  AND c.relname ~ '^ingest_payloads_p[0-9]{6}$'
+ORDER BY c.relname
+"""
+
 
 @dataclass(frozen=True)
 class AckSweepCandidate:
@@ -92,6 +123,29 @@ class AckSweepCandidate:
     received_at: datetime
 
 
+@dataclass
+class AckSweepMetrics:
+    """Aggregated read-only sweep counters (T3-C.2b)."""
+
+    months: int = 0
+    candidates: int = 0
+    built: int = 0
+    incomplete: int = 0
+    candidate_errors: int = 0
+    month_results: list[AckSweepMonthResult] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AckSweepMonthResult:
+    """Per-month counters for one ``sweep_ack_month`` invocation."""
+
+    partition_month: date
+    candidates: int
+    built: int
+    incomplete: int
+    candidate_errors: int
+
+
 def fetch_ack_candidates(
     conn,
     partition_month,
@@ -104,7 +158,7 @@ def fetch_ack_candidates(
     Identity is always ``(payload_id, partition_month)``. Completeness is
     ``NOT EXISTS`` unfinished items (at least one matching receipt each).
     Duplicate receipts for one item are not collapsed here; ``build_application_ack``
-    remains the fail-closed authority (T3-C.2b).
+    remains the fail-closed authority.
     """
 
     month = _require_partition_month(partition_month)
@@ -123,6 +177,128 @@ def fetch_ack_candidates(
         },
     ).fetchall()
     return tuple(_candidate_from_row(row) for row in rows)
+
+
+def list_ack_sweep_months(conn) -> tuple[date, ...]:
+    """Return existing ``ingest_payloads`` partition months ascending.
+
+    Discovers direct children of ``public.ingest_payloads`` whose names match
+    ``ingest_payloads_pYYYYMM``. No retention cutoff is applied — retention is
+    a separate concern. Empty catalog → empty tuple.
+    """
+
+    rows = conn.execute(_LIST_PAYLOAD_PARTITIONS_SQL).fetchall()
+    months: list[date] = []
+    seen: set[date] = set()
+    for (relname,) in rows:
+        month = _partition_name_to_month(relname)
+        if month is None or month in seen:
+            continue
+        seen.add(month)
+        months.append(month)
+    months.sort()
+    return tuple(months)
+
+
+def sweep_ack_month(
+    conn,
+    partition_month,
+    *,
+    batch_size=100,
+) -> AckSweepMonthResult:
+    """Build Application ACK for all candidates in one partition month.
+
+    Read-only. Does not publish MQTT. Candidate-domain failures are counted and
+    skipped; ``psycopg.Error`` propagates and aborts the month/run.
+    """
+
+    month = _require_partition_month(partition_month)
+    size = _require_positive_int(batch_size, "batch_size")
+    candidates = 0
+    built = 0
+    incomplete = 0
+    candidate_errors = 0
+    after: int | None = None
+
+    while True:
+        try:
+            page = fetch_ack_candidates(
+                conn,
+                month,
+                after_payload_id=after,
+                batch_size=size,
+            )
+        except psycopg.Error:
+            raise
+
+        if not page:
+            break
+
+        for candidate in page:
+            candidates += 1
+            try:
+                ack = build_application_ack(
+                    conn,
+                    candidate.payload_id,
+                    candidate.partition_month,
+                )
+            except psycopg.Error:
+                raise
+            except (DeliverySnapshotError, ApplicationAckError) as exc:
+                candidate_errors += 1
+                logger.error(
+                    "event=candidate_error payload_id=%s partition_month=%s "
+                    "error_type=%s error=%s",
+                    candidate.payload_id,
+                    candidate.partition_month.isoformat(),
+                    type(exc).__name__,
+                    exc,
+                )
+                continue
+
+            if ack is None:
+                incomplete += 1
+            elif isinstance(ack, ApplicationAck):
+                built += 1
+            else:
+                candidate_errors += 1
+
+        after = page[-1].payload_id
+        if len(page) < size:
+            break
+
+    return AckSweepMonthResult(
+        partition_month=month,
+        candidates=candidates,
+        built=built,
+        incomplete=incomplete,
+        candidate_errors=candidate_errors,
+    )
+
+
+def sweep_ack_run(conn, *, batch_size=100) -> AckSweepMetrics:
+    """Sweep every existing ``ingest_payloads`` month partition ascending.
+
+    Uses ``list_ack_sweep_months`` (not TX1 recovery hot-path months). Does not
+    open or commit a transaction.
+    """
+
+    size = _require_positive_int(batch_size, "batch_size")
+    metrics = AckSweepMetrics()
+    try:
+        months = list_ack_sweep_months(conn)
+    except psycopg.Error:
+        raise
+
+    for month in months:
+        month_result = sweep_ack_month(conn, month, batch_size=size)
+        metrics.months += 1
+        metrics.candidates += month_result.candidates
+        metrics.built += month_result.built
+        metrics.incomplete += month_result.incomplete
+        metrics.candidate_errors += month_result.candidate_errors
+        metrics.month_results.append(month_result)
+    return metrics
 
 
 def _candidate_from_row(row) -> AckSweepCandidate:
@@ -144,6 +320,24 @@ def _candidate_from_row(row) -> AckSweepCandidate:
         endpoint_id=endpoint_id,
         received_at=received_at,
     )
+
+
+def _partition_name_to_month(relname: object) -> date | None:
+    if not isinstance(relname, str):
+        return None
+    match = _PAYLOAD_PARTITION_NAME.fullmatch(relname)
+    if match is None:
+        return None
+    stamp = match.group(1)
+    year = int(stamp[0:4])
+    month = int(stamp[4:6])
+    if month < 1 or month > 12:
+        return None
+    try:
+        return date(year, month, 1)
+    except ValueError:
+        # e.g. year 0000 / out-of-range datetime.date years
+        return None
 
 
 def _require_partition_month(value) -> date:

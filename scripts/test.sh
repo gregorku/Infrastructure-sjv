@@ -102,6 +102,25 @@ run_recovery_unit_tests() {
         "${python}" "${REPO_ROOT}/app/backend/tests/test_recovery.py"
 }
 
+run_ack_sweep_unit_tests() {
+    print_header "ACK sweep unit tests"
+    if ! command -v python3 >/dev/null 2>&1; then
+        t_fail "python3 is required for the ACK sweep unit tests. Install the python3 package: apt-get install python3 shellcheck"
+        return
+    fi
+    local python="${REPO_ROOT}/.venv/bin/python"
+    if [[ ! -x "${python}" ]]; then
+        python="python3"
+    fi
+    if ! "${python}" -c 'import psycopg' >/dev/null 2>&1; then
+        t_fail "ACK sweep unit tests need psycopg from app/backend/uv.lock. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
+        return
+    fi
+    t_expect_ok "ACK sweep unit tests" \
+        env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/app/backend" \
+        "${python}" "${REPO_ROOT}/app/backend/tests/test_ack_sweep.py"
+}
+
 run_shellcheck_step() {
     print_header "ShellCheck"
     local rc=0
@@ -132,6 +151,7 @@ main() {
     run_backup_local_tests
     run_ingest_contract_tests
     run_recovery_unit_tests
+    run_ack_sweep_unit_tests
     run_meter_key_tests
     run_shellcheck_step
 
@@ -143,7 +163,7 @@ case "${1:---static}" in
     --static) main ;;
     --help)
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
-            "Runs syntax, static, environment-library, script, ingest-contract and meter-key tests offline." \
+            "Runs syntax, static, environment-library, script, ingest-contract, recovery, ACK sweep and meter-key tests offline." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
             "Those packages are not required to operate the stack."
         ;;
