@@ -522,7 +522,9 @@ BEGIN  — transakce 2 (evaluate_item jedné položky i)
       load_envelope + validace jen položky i
       INSERT ingest_receipts (provisional status accepted|invalid)
       R20 klíč (UPSERT ingest_message_keys) jen když je důkaz schválený:
-        budoucí ESP MQTT: proof_basis = esp_queue_v1 (R37) a R20 item_index = 0;
+        proof_basis = esp_queue_v1 (R37) a R20 item_index = 0
+        (brána _allows_r20 v evaluate_item; obecná accept() vždy NULL basis;
+         trusted_esp_accept nastaví bázi až po P1–P7):
           first_delivery (včetně terminálního invalid, R37-O1 D6):
             status accepted|invalid, keys.outcome = tento výsledek, delivery_count = 1
           existující klíč + shodný esp_queue_immutable_v1:
@@ -530,12 +532,12 @@ BEGIN  — transakce 2 (evaluate_item jedné položky i)
             outcome a receipt_* beze změny (ACK = outcome, D2)
           existující klíč + jiný immutable:
             receipt.status = content_mismatch; keys beze změny (ACK = content_mismatch, D1)
-        současný evaluate_item: otevírá klíč z neprázdného msg_key+namespace
-          (bez brány proof_basis / immutable; T2/T3-B library hotová, brána R20 v evaluatoru ještě ne)
-      bez důkazu (včetně S3 duplicitního msg_key v dávce): first_delivery = true,
-        bez ingest_message_keys; S3 → receipt invalid, ACK invalid na unikátní msg_key (D4)
+      bez důkazu (NULL/neplatná basis, včetně S3 duplicitního msg_key v dávce):
+        first_delivery = true, bez ingest_message_keys;
+        S3 → receipt invalid, ACK invalid na unikátní msg_key (D4)
       Současný evaluate_item do raw_telegrams / device_events / device_telemetry
         nezapisuje; to je pozdější krok mimo tento evaluator.
+      MQTT collector / Hop B manual_ack / Application ACK publish: ještě ne (T3-C.4+).
       COMMIT
 Application ACK až po COMMIT všech TX2 položek doručení (R37-O1):
   sestavení dle pořadí content_mismatch → S3 invalid → keys.outcome → receipt.status;

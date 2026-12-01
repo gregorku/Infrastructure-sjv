@@ -251,7 +251,7 @@ R37 plní požadavek R35 bodu 6 na samostatné schválení významu `proof_basis
    - **P5** `msg_key_namespace = mqtt`;
    - **P6** `rx.instance` a `rx.boot` přítomné a shodné s `instance_id` / `boot_counter` v `msg_key`;
    - **P7** každá položka má vlastní `msg_key`; duplicita v dávce ⇒ §2 bod 5.
-6. Budoucí `evaluate_item` MUST zakládat / upsertovat `ingest_message_keys` pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (a platných klíčových polích), nikoli z pouhého neprázdného textu `msg_key`. Současný kód tuto bránu ještě nemá; R37 ji předepisuje jako kontrakt implementace.
+6. `evaluate_item` MUST zakládat / upsertovat `ingest_message_keys` pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (a platných klíčových polích), nikoli z pouhého neprázdného textu `msg_key`. Library implementace tuto bránu plní (`_allows_r20` v `sjv_ingest.evaluator`); MQTT collector / Application ACK publish zůstávají mimo library (T3-C.4+).
 
 ### 4. Immutable hash `esp_queue_immutable_v1`
 
@@ -326,7 +326,7 @@ Wire tvar ACK zůstává položkový:
 
 ### Kontrakt vs implementace
 
-Současný `evaluate_item` otevírá R20 z neprázdného `msg_key` bez `proof_basis`, neporovnává `esp_queue_immutable_v1` a při konfliktu vždy nastaví `duplicate_delivery`. Collector a MQTT ACK v repozitáři nejsou. R37-O1 předepisuje cílové chování; CHECK enum pro `content_mismatch` a úprava evaluatoru jsou budoucí implementace.
+Library `evaluate_item` otevírá R20 jen při `proof_basis = esp_queue_v1` (+ `mqtt` a platná identita), porovnává `esp_queue_immutable_v1` a při shodě nastaví `duplicate_delivery`, při neshodě `content_mismatch` bez změny `ingest_message_keys`. CHECK enum pro `content_mismatch` je v migraci `0005_receipt_content_mismatch`. Application ACK rozhodování (`sjv_ingest.ack`) a read-only loader (`ack_loader`) dodržují priority D1–D4. MQTT collector, Hop B `manual_ack` a Application ACK publish v repozitáři stále nejsou (T3-C.4+).
 
 ## Doplnění 28. 11. 2026: R37-O4 – trusted ESP MQTT příjem a DB pojistka P4
 
@@ -344,7 +344,7 @@ Uzavírá otevřený bod O4 u R37. Znění R20, R29, R35, R37 a R37-O1 se neměn
 6. PostgreSQL vyžaduje pro `SELECT … FOR UPDATE` také oprávnění `UPDATE` (alespoň na jednom sloupci zamčené tabulky). `sjv_collector` má na `device_external_ids` jen `SELECT` a **MUST NOT** dostat široké ani sloupcové `UPDATE` na tuto tabulku kvůli zamykání. Zámky P4 proto zajišťuje DEFINER assert (a registrace DEFINER funkce), nikoli INVOKER `FOR UPDATE` collectoru.
 7. Trusted cesta i přímý `INSERT` s `esp_queue_v1` MUST používat stejný prefix pořadí zámků. Přímý INSERT bez platné aktivní vazby D↔V MUST selhat na triggeru / assertu. Holý `SELECT` bez row-locků nestačí proti souběžné změně vazby mezi kontrolou a COMMIT.
 8. Trigger ani databáze samy **neprokazují** MQTT autentizaci identity `D` ani **P2** topic ACL. Tyto kontroly MUST zajistit collector před nastavením `esp_queue_v1`. DB pojistka kryje P4 (a kanonické MQTT/msg_key podmínky triggeru), nikoli P2.
-9. Budoucí `evaluate_item` MUST zakládat R20 pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (R37 §3 bod 6; R37-O1 D6). Položka s `proof_basis` NULL MUST NOT otevřít R20 jen z textu `msg_key`.
+9. `evaluate_item` MUST zakládat R20 pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (R37 §3 bod 6; R37-O1 D6). Položka s `proof_basis` NULL MUST NOT otevřít R20 jen z textu `msg_key`. Library toto pravidlo implementuje; produkční MQTT collector zůstává T3-C.4+.
 
 ### Kontrakt vs implementace
 
@@ -368,7 +368,7 @@ Uzavírá otevřený bod U3 u R37-O4. Hodnoty `device_external_ids.origin`:
 4. `sjv_collector` **MUST NOT** dostat obecné `INSERT` ani `UPDATE` na `device_external_ids`; zápis nové identity jen přes úzce vymezenou DEFINER funkci dle O4-B.
 5. `origin = collector` **MUST NOT** schvalovat ani nahrazovat rotaci A→B. Každá rotace A→B vyžaduje explicitní administrátorské schválení dle **R37-O3** §3a (vazba D/A/B/`rotation_id`).
 6. První registrace volné identity a autorizovaná rotace A→B zůstávají oddělené procesy.
-7. U3 **neimplementuje** SQL migraci ani změnu živého CHECK/enum v repozitáři; je to kontrakt pro budoucí migraci.
+7. U3 kontrakt je v repozitáři naplněn migrací `0006` (`ck_device_external_ids_origin` včetně `collector`); DEFINER registrace hardcoduje `origin = 'collector'`.
 
 ### Otevřené pod O4
 
@@ -517,7 +517,7 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | **R37-O2** (implementace) Karanténa, důkaz konce segmentu, volba `seq_next`, LittleFS/VFS port | firmware fronty; kontrakt O2 je schválený |
 | **R37-O3** (HW / implementace) Brown-out testy NVS, eFuse na desce, layout committed slotů | důvěra v §5 / O3 na HW; model admin autorizace A→B je schválený (§3a) |
 | **R37-O4** Persistence / API / ověření admin schválení rotace A→B; wire literály a technická idempotence | produkční serverová strana rotace (model „jen admin“ je v O3 §3a) |
-| **R37-O4** (implementace) Migrace CHECK/enum `origin` + `collector` (U3 kontrakt schválený); DEFINER `sjv_esp_instance_register_free` / `sjv_esp_p4_assert` / trigger | produkční první registrace ESP |
+| **R37-O4** (implementace) Idempotentní `sjv_esp_instance_register_free` při již aktivní stejné vazbě D–V (U3 CHECK/`collector`, DEFINER registrace, P4 assert a BEFORE INSERT trigger jsou v migraci `0006`) | edge case první registrace / opakovaný uplink |
 | Kapacita VPS (`<CPU>`, `<RAM>`, disk). Kontejner `sjv-monitoring` má adresu `10.10.10.20` | E1, měření zátěže |
 | Zda DNS účet dovolí druhé veřejné jméno (`MQTT_HOSTNAME` jiné než `SJV_DOMAIN`) a jak se to jméno udržuje | E2, MQTT hostname |
 | Upload domácí linky | odhad RTO před DR testem ve fázi 13 |
