@@ -92,12 +92,64 @@ layout_prepare_postgres_mount() {
     fi
 }
 
+# Mosquitto runs as uid/gid 1883. Compose sets user 1883:1883, so the entrypoint
+# cannot chown the mounts. Production init runs as root and transfers ownership
+# to 1883:1883. A later root init accepts that owner. Test mode without root
+# keeps the deploying user so offline tests can still prepare the tree.
+layout_prepare_mosquitto_mount() {
+    local path="$1" owner group mode
+    [[ "${path}" == /* && "${path}" != "/" && "${path}" != *..* ]] || fail "Unsafe Mosquitto path."
+    [[ ! -L "${path}" ]] || fail "${path} is a symlink. Refusing to use it."
+    if [[ ! -e "${path}" ]]; then
+        if [[ "${EUID}" -eq 0 ]]; then
+            install -d -m 700 -o 1883 -g 1883 "${path}"
+        else
+            [[ "${SJV_TEST_MODE}" -eq 1 ]] \
+                || fail "${path} must be created as root so it can be owned by uid 1883."
+            install -d -m 700 "${path}"
+        fi
+        info "Created ${path} (mode 700)."
+        return 0
+    fi
+    [[ -d "${path}" ]] || fail "${path} exists and is not a directory."
+    owner="$(file_owner "${path}")"
+    group="$(stat -c %g "${path}")"
+    if [[ "${EUID}" -eq 0 ]]; then
+        if [[ "${owner}" != "1883" || "${group}" != "1883" ]]; then
+            [[ "${owner}" == "${EUID}" || "${owner}" == "1883" ]] \
+                || fail "${path} is owned by uid ${owner}. Expected uid 1883 or ${EUID}."
+            chown 1883:1883 "${path}"
+            info "Owner of ${path} set to 1883:1883."
+        fi
+    else
+        if [[ "${owner}" == "1883" ]]; then
+            :
+        elif [[ "${SJV_TEST_MODE}" -eq 1 && "${owner}" == "${EUID}" ]]; then
+            :
+        else
+            fail "${path} is owned by uid ${owner}. Expected uid 1883."
+        fi
+    fi
+    mode="$(file_mode "${path}")"
+    if [[ "${mode}" != "700" ]]; then
+        if (( (8#${mode} & ~8#700) != 0 )); then
+            chmod 700 "${path}"
+            warn "${path} had mode ${mode}. Tightened to 700."
+        elif [[ "${EUID}" -eq 0 || "${owner}" == "${EUID}" ]]; then
+            chmod 700 "${path}"
+            info "Mode of ${path} set to 700."
+        else
+            fail "${path} has mode ${mode}. It must be 700."
+        fi
+    fi
+}
+
 # Directories created by init.sh. The PostgreSQL mount stays owned by root.
 # Mode 2770 and, when init runs as root, group 999 let the official image
 # user (uid/gid 999) create its data directory inside the mount. The parent
 # backup directory stays mode 700, so a host process cannot walk in from
-# outside. Mosquitto stays out until its stage. Traefik and CrowdSec
-# directories hold no bouncer key yet.
+# outside. Mosquitto data and certs are owned by uid/gid 1883 when init runs
+# as root. Traefik and CrowdSec directories hold no bouncer key yet.
 layout_prepare() {
     print_section "Directory layout"
     assert_layout_paths
@@ -115,6 +167,9 @@ layout_prepare() {
     ensure_dir "${BACKUP_LOCAL_DIR}/preparations" 700
     ensure_dir "${DATA_DIR}/backup-locks" 700
     layout_prepare_postgres_mount "${POSTGRES_DIR}"
+    ensure_dir "${MOSQUITTO_DIR}" 755
+    layout_prepare_mosquitto_mount "${MOSQUITTO_DIR}/data"
+    layout_prepare_mosquitto_mount "${MOSQUITTO_DIR}/certs"
     ensure_dir "${TRAEFIK_DIR}" 755
     ensure_dir "${TRAEFIK_DIR}/acme" 700
     ensure_dir "${TRAEFIK_DIR}/logs" 755

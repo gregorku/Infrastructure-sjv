@@ -46,6 +46,8 @@ test_infra_repository() {
         grep -qx 'POSTGRES_IMAGE=docker.io/library/postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60' "${REPO_ROOT}/.env.example"
     t_check "pgBackRest is pinned to 2.60.1" \
         grep -qx 'PGBACKREST_VERSION=2.60.1' "${REPO_ROOT}/.env.example"
+    t_check "Mosquitto 2.1.2 Alpine is pinned by tag and index digest" \
+        grep -qx 'MOSQUITTO_IMAGE=docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98' "${REPO_ROOT}/.env.example"
     t_check "CrowdSec healthcheck authenticates to LAPI" \
         grep -q 'cscli lapi status' "${REPO_ROOT}/compose/20-crowdsec.yml"
     t_check "Traefik drops capabilities and keeps only bind" \
@@ -377,8 +379,8 @@ test_infra_access_log_prepare() {
         deploy_first_phase_compose_line
     t_check "the first deploy does not pass --build" \
         bash -c '! grep -q -- "--build" "$1"' _ "${REPO_ROOT}/scripts/deploy.sh"
-    t_check "backup and postgresql compose files stay included" \
-        bash -c 'grep -qx "  - compose/30-backup.yml" "$1" && grep -qx "  - compose/40-postgresql.yml" "$1"' _ "${REPO_ROOT}/compose.yml"
+    t_check "backup, postgresql and mosquitto compose files stay included" \
+        bash -c 'grep -qx "  - compose/30-backup.yml" "$1" && grep -qx "  - compose/40-postgresql.yml" "$1" && grep -qx "  - compose/50-mosquitto.yml" "$1"' _ "${REPO_ROOT}/compose.yml"
     infra_reset_base
     run_script init.sh
     t_check "init leaves access.log absent" test "${T_RC}" -eq 0
@@ -777,6 +779,109 @@ test_postgresql_build_context() {
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
 }
 
+mosquitto_conf_in_git_only() {
+    local src="${REPO_ROOT}/configs/mosquitto"
+    local stack="${T_BASE}/stacks/infrastructure-sjv/configs/mosquitto"
+    local rel expected copied
+    [[ -d "${src}" && ! -L "${src}" ]] || return 1
+    [[ -d "${stack}" && ! -L "${stack}" ]] || return 1
+    expected="$(cd -- "${src}" && find . -type f -print | sed 's|^\./||' | sort)"
+    copied="$(cd -- "${stack}" && find . -type f -print | sed 's|^\./||' | sort)"
+    [[ "${expected}" == "mosquitto.conf" && "${copied}" == "mosquitto.conf" ]] || return 1
+    cmp -s "${src}/mosquitto.conf" "${stack}/mosquitto.conf" || return 1
+    [[ ! -e "${stack}/dynamic-security.json" ]] || return 1
+    [[ ! -e "${stack}/mosquitto.sqlite3" ]] || return 1
+    [[ ! -e "${stack}/fullchain.pem" && ! -e "${stack}/privkey.pem" ]] || return 1
+}
+
+mosquitto_repeat_leaves_conf() {
+    local stack="${T_BASE}/stacks/infrastructure-sjv/configs/mosquitto/mosquitto.conf"
+    local before after
+    before="$(stat -c '%i %Y %s' "${stack}")"
+    sleep 1
+    run_script init.sh
+    [[ "${T_RC}" -eq 0 ]] || return 1
+    after="$(stat -c '%i %Y %s' "${stack}")"
+    [[ "${before}" == "${after}" ]] || return 1
+    [[ "${T_OUT}" == *"Unchanged configs/mosquitto/mosquitto.conf"* ]]
+}
+
+test_mosquitto_layout_and_sync() {
+    print_section "Mosquitto layout and config sync"
+    local data="${T_BASE}/infrastructure-sjv/mosquitto"
+    local docker_data_before
+    docker_data_before="$(docker_data_snapshot)"
+    infra_reset_base
+    run_script init.sh
+    t_check "init.sh prepares Mosquitto directories" test "${T_RC}" -eq 0
+    t_check "Mosquitto data directory exists" test -d "${data}/data"
+    t_check "Mosquitto certs directory exists" test -d "${data}/certs"
+    t_check "Mosquitto data directory is mode 700" test "$(stat -c %a "${data}/data")" = 700
+    t_check "Mosquitto certs directory is mode 700" test "$(stat -c %a "${data}/certs")" = 700
+    if [[ "${EUID}" -eq 0 ]]; then
+        t_check "Mosquitto data is owned by uid 1883" test "$(stat -c %u "${data}/data")" = 1883
+        t_check "Mosquitto data is owned by gid 1883" test "$(stat -c %g "${data}/data")" = 1883
+        t_check "Mosquitto certs are owned by uid 1883" test "$(stat -c %u "${data}/certs")" = 1883
+        t_check "Mosquitto certs are owned by gid 1883" test "$(stat -c %g "${data}/certs")" = 1883
+    else
+        t_check "layout transfers Mosquitto mounts to 1883:1883 when root" \
+            grep -q 'chown 1883:1883' "${REPO_ROOT}/scripts/lib/deploy/layout.sh"
+        t_check "test-mode Mosquitto data stays owned by the deploying user" \
+            test "$(stat -c %u "${data}/data")" = "${EUID}"
+        t_check "test-mode Mosquitto certs stay owned by the deploying user" \
+            test "$(stat -c %u "${data}/certs")" = "${EUID}"
+    fi
+    t_check "init synchronizes mosquitto.conf into the stack" \
+        t_contains "${T_OUT}" "Synchronized configs/mosquitto/mosquitto.conf"
+    t_check "the stack Mosquitto tree has only the secret-free conf" \
+        mosquitto_conf_in_git_only
+    t_check "a repeated sync leaves mosquitto.conf unchanged" \
+        mosquitto_repeat_leaves_conf
+    t_check "Mosquitto layout does not touch /docker-data" \
+        bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+}
+
+test_mosquitto_service() {
+    print_section "Mosquitto service"
+    local compose="${REPO_ROOT}/compose/50-mosquitto.yml"
+    local conf="${REPO_ROOT}/configs/mosquitto/mosquitto.conf"
+    t_check "compose includes the mosquitto service" \
+        grep -qx '  - compose/50-mosquitto.yml' "${REPO_ROOT}/compose.yml"
+    t_check "the service is sjv-mosquitto" grep -q '^  sjv-mosquitto:' "${compose}"
+    t_check "the service uses the pinned Mosquitto image variable" \
+        grep -q 'image: ${MOSQUITTO_IMAGE:?MOSQUITTO_IMAGE}' "${compose}"
+    t_check "Mosquitto runs as uid 1883" grep -qx '    user: "1883:1883"' "${compose}"
+    t_check "Mosquitto publishes only host port 8883" \
+        bash -c 'grep -qx "      - \"8883:8883\"" "$1" && ! grep -E "^[[:space:]]*-[[:space:]].*1883" "$1"' _ "${compose}"
+    t_check "Mosquitto joins sjv-mqtt and sjv-internal only" \
+        bash -c 'grep -qx "      - sjv-mqtt" "$1" && grep -qx "      - sjv-internal" "$1" && ! grep -Eq "sjv-proxy|sjv-egress|postgresql" "$1"' _ "${compose}"
+    t_check "Mosquitto has no depends_on" \
+        bash -c '! grep -q "depends_on:" "$1"' _ "${compose}"
+    t_check "Mosquitto mounts the stack conf read-only" \
+        grep -q '../configs/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro' "${compose}"
+    t_check "Mosquitto mounts data and certs under DATA_DIR" \
+        bash -c 'grep -q '\''${DATA_DIR}/mosquitto/data:/mosquitto/data'\'' "$1" && grep -q '\''${DATA_DIR}/mosquitto/certs:/mosquitto/certs:ro'\'' "$1"' _ "${compose}"
+    t_check "healthcheck uses internal 1883 and \$SYS/broker/version" \
+        bash -c 'grep -q "mosquitto_sub" "$1" && grep -q "127.0.0.1 -p 1883" "$1" && grep -qF '\''$$SYS/broker/version'\'' "$1"' _ "${compose}"
+    t_check "healthcheck uses MQTT healthcheck credentials" \
+        bash -c 'grep -q "MQTT_HEALTHCHECK_USER" "$1" && grep -q "MQTT_HEALTHCHECK_PASSWORD" "$1"' _ "${compose}"
+    t_check "conf enables the SQLite persistence plugin" \
+        grep -qx 'global_plugin /usr/lib/mosquitto_persist_sqlite.so' "${conf}"
+    t_check "conf does not enable persistence true" \
+        bash -c '! grep -Eq "^[[:space:]]*persistence[[:space:]]+true" "$1"' _ "${conf}"
+    t_check "conf points dynsec at the data directory" \
+        grep -qx 'plugin_opt_config_file /mosquitto/data/dynamic-security.json' "${conf}"
+    t_check "conf terminates TLS on listener 8883" \
+        bash -c 'grep -qx "listener 8883" "$1" && grep -qx "certfile /mosquitto/certs/fullchain.pem" "$1" && grep -qx "keyfile /mosquitto/certs/privkey.pem" "$1"' _ "${conf}"
+    t_check "Git Mosquitto config has no dynsec JSON, SQLite or PEM files" \
+        bash -c '[[ ! -e "$1/dynamic-security.json" && ! -e "$1/mosquitto.sqlite3" && ! -e "$1/fullchain.pem" && ! -e "$1/privkey.pem" ]] && [[ "$(find "$1" -type f -printf "%f\n" | sort | tr "\n" " ")" == "mosquitto.conf " ]]' \
+        _ "${REPO_ROOT}/configs/mosquitto"
+    t_check "dynamic-security.json stays ignored by Git" \
+        grep -qxF 'dynamic-security.json' "${REPO_ROOT}/.gitignore"
+    t_check "the first deploy still starts only Traefik, CrowdSec and sjv-backup" \
+        deploy_first_phase_compose_line
+}
+
 test_postgresql_service() {
     print_section "PostgreSQL service"
     local compose="${REPO_ROOT}/compose/40-postgresql.yml"
@@ -992,6 +1097,8 @@ run_infra_tests() {
     test_backup_build_context
     test_postgresql_build_context
     test_postgresql_service
+    test_mosquitto_layout_and_sync
+    test_mosquitto_service
     test_ingest_migration
     test_init_backup_host
 }

@@ -233,6 +233,22 @@ test_scripts_init() {
         test "$(stat -c %a "${T_BASE}/backups/infrastructure-sjv/pgbackrest")" = 2770
     t_check "postgresql mount stays owned by the init user" \
         test "$(stat -c %u "${data}/postgresql")" = "${EUID}"
+    t_check "Mosquitto data directory is private (700)" \
+        test "$(stat -c %a "${data}/mosquitto/data")" = 700
+    t_check "Mosquitto certs directory is private (700)" \
+        test "$(stat -c %a "${data}/mosquitto/certs")" = 700
+    if [[ "${EUID}" -eq 0 ]]; then
+        t_check "Mosquitto data is owned by uid 1883 after root init" \
+            test "$(stat -c %u:%g "${data}/mosquitto/data")" = 1883:1883
+        t_check "Mosquitto certs are owned by uid 1883 after root init" \
+            test "$(stat -c %u:%g "${data}/mosquitto/certs")" = 1883:1883
+    else
+        t_check "test-mode Mosquitto data stays owned by the init user" \
+            test "$(stat -c %u "${data}/mosquitto/data")" = "${EUID}"
+    fi
+    t_check "mosquitto.conf is copied into the stack" \
+        cmp -s "${REPO_ROOT}/configs/mosquitto/mosquitto.conf" \
+            "${stack}/configs/mosquitto/mosquitto.conf"
     t_check ".env.example is copied unchanged" cmp -s "${ENV_EXAMPLE_FILE}" "${stack}/.env.example"
     t_check "init.sh does not create .env" test ! -e "${stack}/.env"
 

@@ -1,0 +1,50 @@
+###############################################################################
+#
+# Eclipse Mosquitto 2.1.2. TLS ends in the broker on host port 8883 (R5).
+# Listener 1883 stays on Docker networks only. The service joins sjv-mqtt and
+# sjv-internal and has no link to PostgreSQL. deploy.sh does not start it.
+#
+###############################################################################
+
+services:
+  sjv-mosquitto:
+    image: ${MOSQUITTO_IMAGE:?MOSQUITTO_IMAGE}
+    container_name: sjv-mosquitto
+    hostname: sjv-mosquitto
+    restart: unless-stopped
+    init: true
+    user: "1883:1883"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      TZ: ${TZ:?TZ}
+      MQTT_HEALTHCHECK_USER: ${MQTT_HEALTHCHECK_USER:?MQTT_HEALTHCHECK_USER}
+      MQTT_HEALTHCHECK_PASSWORD: ${MQTT_HEALTHCHECK_PASSWORD:?MQTT_HEALTHCHECK_PASSWORD}
+    volumes:
+      - ../configs/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ${DATA_DIR}/mosquitto/data:/mosquitto/data
+      - ${DATA_DIR}/mosquitto/certs:/mosquitto/certs:ro
+    ports:
+      - "8883:8883"
+    networks:
+      - sjv-mqtt
+      - sjv-internal
+    healthcheck:
+      # $$ becomes $ inside the container. The topic must stay single-quoted so
+      # the shell does not expand $SYS. Credentials come from the environment.
+      test:
+        [
+          "CMD-SHELL",
+          "mosquitto_sub -h 127.0.0.1 -p 1883 -u \"$$MQTT_HEALTHCHECK_USER\" -P \"$$MQTT_HEALTHCHECK_PASSWORD\" -t '$$SYS/broker/version' -C 1 -W 5 | grep -q .",
+        ]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: ${LOG_MAX_SIZE:?LOG_MAX_SIZE}
+        max-file: ${LOG_MAX_FILES:?LOG_MAX_FILES}

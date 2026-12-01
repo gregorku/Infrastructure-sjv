@@ -157,7 +157,7 @@ static_test_repository() {
     print_section "Repository hygiene"
     t_check "no runtime .env in the checkout" test ! -e "${REPO_ROOT}/.env"
     local pattern missing=()
-    for pattern in '.env' '.env.bak-*' '.env.tmp.*' '.env.lock' '.test-tmp/' '*.pem' '*.key' 'acme.json' 'app-kek' 'restic-key-password' 'restic-rest-server.crt'; do
+    for pattern in '.env' '.env.bak-*' '.env.tmp.*' '.env.lock' '.test-tmp/' '*.pem' '*.key' 'acme.json' 'app-kek' 'restic-key-password' 'restic-rest-server.crt' 'dynamic-security.json'; do
         grep -qxF -- "${pattern}" "${REPO_ROOT}/.gitignore" || missing+=("${pattern}")
     done
     t_check ".gitignore covers runtime secrets and test output" test "${#missing[@]}" -eq 0
@@ -165,7 +165,7 @@ static_test_repository() {
 
     local found
     found="$(find "${REPO_ROOT}" -path "${REPO_ROOT}/.git" -prune -o -path "${TEST_TMP_ROOT}" -prune -o \
-        -type f \( -name '.env' -o -name '.env.bak-*' -o -name '*.pem' -o -name '*.key' -o -name 'acme.json' -o -name 'app-kek' \) -print)"
+        -type f \( -name '.env' -o -name '.env.bak-*' -o -name '*.pem' -o -name '*.key' -o -name 'acme.json' -o -name 'app-kek' -o -name 'dynamic-security.json' -o -name 'mosquitto.sqlite3' \) -print)"
     t_check "no secret-like files in the checkout" test -z "${found}"
     [[ -z "${found}" ]] || printf '    %s\n' "${found}"
 

@@ -341,6 +341,11 @@ env_check_images() {
     fi
     version="${env_image_ref[PGBACKREST_VERSION]}"
     [[ "${version}" == "2.60.1" ]] || env_err "PGBACKREST_VERSION must be 2.60.1."
+    image="${env_image_ref[MOSQUITTO_IMAGE]}"
+    if ! env_image_ref_ok "${image}" \
+        || [[ "${image}" != docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:* ]]; then
+        env_err "MOSQUITTO_IMAGE must be docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:<64 hex digits>."
+    fi
 }
 
 # Usage: env_validate ARRAY_NAME

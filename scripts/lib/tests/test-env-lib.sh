@@ -301,6 +301,10 @@ test_env_validate() {
         POSTGRES_IMAGE=docker.io/library/postgres:19@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60
     expect_invalid "a pgBackRest version other than 2.60.1" "PGBACKREST_VERSION must be 2.60.1" \
         PGBACKREST_VERSION=2.60.0
+    expect_invalid "an unpinned Mosquitto image" "MOSQUITTO_IMAGE must be docker.io/library/eclipse-mosquitto:2.1.2-alpine" \
+        MOSQUITTO_IMAGE=docker.io/library/eclipse-mosquitto:2.1.2-alpine
+    expect_invalid "a Mosquitto tag other than 2.1.2-alpine" "MOSQUITTO_IMAGE must be docker.io/library/eclipse-mosquitto:2.1.2-alpine" \
+        MOSQUITTO_IMAGE=docker.io/library/eclipse-mosquitto:2.1.2@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98
     expect_invalid "a plugin hash that is not hex" "CROWDSEC_BOUNCER_PLUGIN_HASH must be 64 lowercase hex digits" \
         CROWDSEC_BOUNCER_PLUGIN_HASH=not-a-hash
     expect_invalid "a bouncer key stored in .env" "Bouncer keys are not stored" \
