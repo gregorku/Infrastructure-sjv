@@ -244,6 +244,9 @@ def main():
         )
         print("PASS reject superseded reading")
 
+        # Missing reading: BEFORE INSERT trigger §3.1b rejects with check_violation
+        # (23514) before FK would raise 23503. Plan requires existence check; SQLSTATE
+        # is not prescribed — assert rejection via the integrity trigger.
         expect_sqlstate(
             conn,
             None,
@@ -255,10 +258,10 @@ def main():
                 %s, '2026-12-07', 1, 'observed', 'valid', 999999999, now(), 'daily_close'
             )
             """,
-            "23503",
+            "23514",
             (ids["meter_a"],),
         )
-        print("PASS reject missing reading FK")
+        print("PASS reject missing reading (trigger 23514)")
 
         expect_sqlstate(
             conn,
