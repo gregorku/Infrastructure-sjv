@@ -179,12 +179,16 @@ finally:
 }
 
 release_run_lock() {
+    local lock_wfd
     if [[ "${LOCK_RELEASED}" -eq 1 ]]; then
         return 0
     fi
     LOCK_RELEASED=1
+    # Close the coproc stdin FD by number. Bash {name}>&- uses the value of
+    # name as the descriptor to close (not a newly allocated FD).
     if [[ -n "${LOCKHOLDER[1]-}" ]]; then
-        eval "exec ${LOCKHOLDER[1]}>&-" || true
+        lock_wfd="${LOCKHOLDER[1]}"
+        exec {lock_wfd}>&- || true
     fi
     if [[ -n "${LOCKHOLDER_PID-}" ]]; then
         set +e
@@ -458,7 +462,7 @@ assert_container_only_on_network() {
 # Restore mode 600 then delete secret/url/env files under the owned TEST_ROOT only.
 remove_secret_files_from_test_root() {
     local f
-    local old_nullglob
+    local nullglob_was_set=0
     local rc=0
     if [[ -z "${TEST_ROOT}" || -z "${OWNED_TEST_ROOT}" ]]; then
         return 0
@@ -486,7 +490,7 @@ remove_secret_files_from_test_root() {
         return 1
     fi
 
-    old_nullglob="$(shopt -p nullglob)"
+    shopt -q nullglob && nullglob_was_set=1
     shopt -s nullglob
     for f in "${OWNED_TEST_ROOT}"/secret-* "${OWNED_TEST_ROOT}"/url-*; do
         if [[ -L "${f}" ]]; then
@@ -520,7 +524,12 @@ remove_secret_files_from_test_root() {
             rc=1
         fi
     done
-    eval "${old_nullglob}"
+    # Restore nullglob even when chmod/rm reported errors above.
+    if [[ "${nullglob_was_set}" -eq 1 ]]; then
+        shopt -s nullglob
+    else
+        shopt -u nullglob
+    fi
     return "${rc}"
 }
 

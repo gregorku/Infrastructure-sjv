@@ -10,6 +10,9 @@ static_shell_files() {
     find "${REPO_ROOT}/scripts" "${REPO_ROOT}/postgresql" "${REPO_ROOT}/app" -type f -name '*.sh' -print | sort
 }
 
+# Exact relative path of the disposable schema IT harness (general Docker allowlist only).
+STATIC_ISOLATED_SCHEMA_REL='app/backend/tests/isolated-schema-test.sh'
+
 # Prints non-comment lines matching an extended regex as file:line: text.
 # The regex is passed through the environment because awk -v would
 # interpret its backslashes.
@@ -23,6 +26,69 @@ static_grep_code() {
             $0 ~ ENVIRON["STATIC_RE"] { printf "%s:%d: %s\n", f, NR, $0 }
         ' "${file}"
     done
+}
+
+# Same detector as static_grep_code, but the hit prefix is an explicit relative label.
+# Used by canaries so temp files exercise the real allowlist filters.
+static_grep_code_labeled() {
+    local label="$1" regex="$2" file="$3"
+    STATIC_RE="${regex}" awk -v f="${label}" '
+        /^[[:space:]]*#/ { next }
+        $0 ~ ENVIRON["STATIC_RE"] { printf "%s:%d: %s\n", f, NR, $0 }
+    ' "${file}"
+}
+
+# Shared filters used by static_test_forbidden and Docker canaries (must stay identical).
+
+# General "any docker command" allowlist: production helper + exact IT harness path.
+static_docker_filter_general() {
+    grep -v '^scripts/lib/deploy/docker.sh:' \
+        | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" \
+        || true
+}
+
+# Never-allowed Docker ops: scanned in every shell file, including the IT harness.
+# Plain `docker run` and `network rm` are intentionally absent — the labeled
+# disposable schema harness and the pinned mosquitto_passwd helper need them.
+static_docker_never_ops_re() {
+    printf '%s\n' '--privileged|docker[[:space:]]+system([[:space:]]|$)|docker[[:space:]]+volume([[:space:]]|$)|compose[[:space:]]+down([[:space:]]|$)|compose[[:space:]]+rm([[:space:]]|$)'
+}
+
+static_docker_filter_never_ops() {
+    cat
+}
+
+# Production-destructive ops: forbidden outside docker.sh / fake-docker / IT harness.
+static_docker_prod_destructive_re() {
+    printf '%s\n' 'network[[:space:]]+rm|network[[:space:]]+remove|docker[[:space:]]+run'
+}
+
+static_docker_filter_prod_destructive() {
+    grep -v '^scripts/lib/deploy/docker.sh:' \
+        | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" \
+        | grep -v '^scripts/lib/tests/fixtures/dynsec/fake-docker-passwd.sh:' \
+        || true
+}
+
+# Dedicated docker.sh allowlist: print unexpected docker invocation lines.
+# Shared by static_test_forbidden and canaries — keep patterns identical.
+static_docker_sh_unexpected_invocations() {
+    local file="$1" line
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*(timeout[[:space:]].*[[:space:]])?docker[[:space:]] ]] || continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+network[[:space:]]+inspect([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+network[[:space:]]+ls([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+network[[:space:]]+create([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+inspect([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+exec([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+restart([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+compose([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*timeout[[:space:]].*[[:space:]]docker[[:space:]]+exec[[:space:]] ]] && continue
+        # Dynsec bootstrap: digest-pinned, network-none mosquitto_passwd -U only.
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+run[[:space:]]+--rm[[:space:]]*(\\[[:space:]]*)?$ ]] && continue
+        printf '%s\n' "${line}"
+    done < "${file}"
 }
 
 static_test_syntax() {
@@ -101,12 +167,17 @@ static_test_forbidden() {
     done
     rm -f "${canary}"
 
+    local docker_cmd_re="${cmd_pos}docker([[:space:]]|\$)"
+    local docker_never_ops_re docker_prod_destructive_re
+    docker_never_ops_re="$(static_docker_never_ops_re)"
+    docker_prod_destructive_re="$(static_docker_prod_destructive_re)"
+
     for entry in "${checks[@]}"; do
         label="${entry%%|*}"
         regex="${entry#*|}"
         hits="$(static_grep_code "${regex}" "${files[@]}")"
         if [[ "${label}" == Docker\ commands* ]]; then
-            hits="$(printf '%s\n' "${hits}" | grep -v '^scripts/lib/deploy/docker.sh:' || true)"
+            hits="$(printf '%s\n' "${hits}" | static_docker_filter_general)"
         fi
         if [[ -z "${hits}" ]]; then
             t_pass "no ${label}"
@@ -116,43 +187,231 @@ static_test_forbidden() {
         fi
     done
 
-    local line bad_docker=()
-    while IFS= read -r line; do
-        [[ "${line}" =~ ^[[:space:]]*# ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*(timeout[[:space:]].*[[:space:]])?docker[[:space:]] ]] || continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+network[[:space:]]+inspect([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+network[[:space:]]+ls([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+network[[:space:]]+create([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+inspect([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+exec([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+restart([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+compose([[:space:]]|$) ]] && continue
-        [[ "${line}" =~ ^[[:space:]]*timeout[[:space:]].*[[:space:]]docker[[:space:]]+exec[[:space:]] ]] && continue
-        # Dynsec bootstrap: digest-pinned, network-none mosquitto_passwd -U only.
-        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+run[[:space:]]+--rm[[:space:]]*(\\[[:space:]]*)?$ ]] && continue
-        bad_docker+=("${line}")
-    done < "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
-    if (( ${#bad_docker[@]} == 0 )); then
+    hits="$(static_docker_sh_unexpected_invocations "${REPO_ROOT}/scripts/lib/deploy/docker.sh")"
+    if [[ -z "${hits}" ]]; then
         t_pass "docker.sh only uses inspect, create, exec, restart, compose and mosquitto_passwd run"
     else
         t_fail "docker.sh has an unexpected docker invocation"
-        printf '    %s\n' "${bad_docker[@]}"
-    fi
-    hits="$(static_grep_code 'network[[:space:]]+rm|network[[:space:]]+remove|compose[[:space:]]+down|compose[[:space:]]+rm|--privileged|docker[[:space:]]+system|docker[[:space:]]+volume|docker[[:space:]]+run' "${files[@]}" | grep -v '^app/backend/tests/isolated-schema-test.sh:' | grep -v '^scripts/lib/deploy/docker.sh:' | grep -v '^scripts/lib/tests/fixtures/dynsec/fake-docker-passwd.sh:' || true)"
-    if [[ -z "${hits}" ]]; then
-        t_pass "no Docker socket, volume, prune or container removal"
-    else
-        t_fail "found a forbidden Docker operation"
         printf '    %s\n' "${hits}"
     fi
 
-    hits="$(static_grep_code 'rm[[:space:]]+-[A-Za-z]*r[A-Za-z]*f|rm[[:space:]]+-[A-Za-z]*f[A-Za-z]*r' "${files[@]}" | grep -v '^scripts/test.sh:' | grep -v '^app/backend/tests/isolated-schema-test.sh:' || true)"
+    # Never-allowed ops: no path exemptions (IT harness included).
+    hits="$(static_grep_code "${docker_never_ops_re}" "${files[@]}" | static_docker_filter_never_ops)"
+    if [[ -z "${hits}" ]]; then
+        t_pass "no never-allowed Docker operations (privileged/system/volume/compose down)"
+    else
+        t_fail "found a never-allowed Docker operation"
+        printf '    %s\n' "${hits}"
+    fi
+
+    # Production-destructive ops: docker run / network rm outside helper, fixture, IT harness.
+    hits="$(static_grep_code "${docker_prod_destructive_re}" "${files[@]}" | static_docker_filter_prod_destructive)"
+    if [[ -z "${hits}" ]]; then
+        t_pass "no production-destructive Docker run/network-rm outside allowlisted helpers"
+    else
+        t_fail "found a production-destructive Docker operation"
+        printf '    %s\n' "${hits}"
+    fi
+
+    hits="$(static_grep_code 'rm[[:space:]]+-[A-Za-z]*r[A-Za-z]*f|rm[[:space:]]+-[A-Za-z]*f[A-Za-z]*r' "${files[@]}" | grep -v '^scripts/test.sh:' | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" || true)"
     if [[ -z "${hits}" ]]; then
         t_pass "recursive rm only in the guarded test cleanup"
     else
         t_fail "recursive rm outside scripts/test.sh"
         printf '    %s\n' "${hits}"
     fi
+
+    static_test_isolated_schema_guards
+    static_test_docker_allowlist_canaries "${docker_cmd_re}" "${docker_never_ops_re}" "${docker_prod_destructive_re}"
+}
+
+# Behavioral + static guards for isolated-schema-test.sh (no eval; lock FD close; nullglob).
+static_test_isolated_schema_guards() {
+    print_section "Isolated schema harness static guards"
+    local schema="${REPO_ROOT}/app/backend/tests/isolated-schema-test.sh"
+    local hits
+
+    hits="$(static_grep_code '(^|[^A-Za-z0-9_])eval([[:space:]]|$)' "${schema}")"
+    t_check "isolated-schema-test.sh has no eval" test -z "${hits}"
+    t_check "isolated-schema-test.sh closes lock FD without eval" \
+        grep -Fq 'exec {lock_wfd}>&-' "${schema}"
+    t_check "isolated-schema-test.sh restores nullglob via shopt -q" \
+        bash -c 'grep -q "shopt -q nullglob" "$1" && grep -q "shopt -u nullglob" "$1" && grep -q "nullglob_was_set" "$1" && ! grep -q "shopt -p nullglob" "$1"' _ "${schema}"
+
+    # Coproc FD close: {name}>&- must end the holder and release the flock.
+    t_run bash -c '
+        set -Eeuo pipefail
+        lock="$(mktemp "${TMPDIR:-/tmp}/sjv-lockfd.XXXXXX")"
+        chmod 600 "${lock}"
+        coproc HOLDER {
+            python3 -c "
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+sys.stdout.write(\"OK\n\")
+sys.stdout.flush()
+sys.stdin.read()
+fcntl.flock(fd, fcntl.LOCK_UN)
+os.close(fd)
+" "${lock}"
+        }
+        read -r reply <&"${HOLDER[0]}"
+        [[ "${reply}" == OK ]]
+        lock_wfd="${HOLDER[1]}"
+        exec {lock_wfd}>&-
+        wait "${HOLDER_PID}"
+        # Second exclusive lock must succeed after release.
+        python3 -c "
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_RDWR)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+fcntl.flock(fd, fcntl.LOCK_UN)
+os.close(fd)
+" "${lock}"
+        rm -f -- "${lock}"
+    '
+    t_check "bash {fd}>&- closes coproc stdin and releases flock" test "${T_RC}" -eq 0
+
+    # Nullglob restore idiom matching remove_secret_files_from_test_root.
+    t_run bash -c '
+        set -Eeuo pipefail
+        root="$(mktemp -d "${TMPDIR:-/tmp}/sjv-alembic-itest.XXXXXX")"
+        outside="$(mktemp -d "${TMPDIR:-/tmp}/sjv-secret-outside.XXXXXX")"
+        printf x > "${root}/secret-a"
+        printf x > "${outside}/secret-leak"
+        chmod 600 "${root}/secret-a" "${outside}/secret-leak"
+        # Case 1: nullglob was off.
+        shopt -u nullglob
+        nullglob_was_set=0
+        shopt -q nullglob && nullglob_was_set=1
+        shopt -s nullglob
+        for f in "${root}"/secret-*; do chmod 600 -- "${f}"; rm -f -- "${f}"; done
+        # Simulate cleanup error path still restoring nullglob.
+        false || true
+        if [[ "${nullglob_was_set}" -eq 1 ]]; then shopt -s nullglob; else shopt -u nullglob; fi
+        shopt -q nullglob && exit 11
+        # Case 2: nullglob was on.
+        shopt -s nullglob
+        nullglob_was_set=0
+        shopt -q nullglob && nullglob_was_set=1
+        shopt -s nullglob
+        # Force a failing rm path then restore.
+        rc=0
+        if ! rm -f -- "${root}/missing-optional"; then rc=1; fi
+        if [[ "${nullglob_was_set}" -eq 1 ]]; then shopt -s nullglob; else shopt -u nullglob; fi
+        shopt -q nullglob || exit 12
+        # Outside secrets untouched; owned secret removed.
+        [[ -f "${outside}/secret-leak" ]] || exit 13
+        [[ ! -e "${root}/secret-a" ]] || exit 14
+        rm -f -- "${outside}/secret-leak"
+        rmdir -- "${outside}" "${root}"
+    '
+    t_check "nullglob restore keeps prior off/on state and scoped deletes" test "${T_RC}" -eq 0
+}
+
+# Canaries for Docker allowlists — call the same filters as static_test_forbidden.
+# Temp trees live only under T_RUN_DIR.
+static_test_docker_allowlist_canaries() {
+    local docker_cmd_re="$1" docker_never_ops_re="$2" docker_prod_destructive_re="$3"
+    local canary_dir exact_it other_app scripts_evil never_in_it relocated
+    local docker_sh_ok docker_sh_bad hits
+
+    print_section "Docker allowlist canaries"
+    canary_dir="$(mktemp -d "${T_RUN_DIR}/docker-canary.XXXXXX")"
+    exact_it="${canary_dir}/${STATIC_ISOLATED_SCHEMA_REL}"
+    other_app="${canary_dir}/app/backend/foo.sh"
+    scripts_evil="${canary_dir}/scripts/lib/evil-docker.sh"
+    never_in_it="${canary_dir}/never-ops-in-it.sh"
+    relocated="${canary_dir}/relocated.sh"
+    docker_sh_ok="${canary_dir}/docker-sh-allowed.sh"
+    docker_sh_bad="${canary_dir}/docker-sh-forbidden.sh"
+    mkdir -p \
+        "$(dirname "${exact_it}")" \
+        "$(dirname "${other_app}")" \
+        "$(dirname "${scripts_evil}")"
+
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_it}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker compose up -d' > "${other_app}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm image' > "${scripts_evil}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --privileged image' > "${never_in_it}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${relocated}"
+    # Lines matching the dedicated docker.sh allowlist (same patterns as production).
+    printf '%s\n' \
+        '#!/usr/bin/env bash' \
+        'docker network inspect "$1" >/dev/null 2>&1' \
+        'docker compose version >/dev/null 2>&1' \
+        'timeout -k 1 "${seconds}" docker exec "$@"' \
+        'docker run --rm' \
+        > "${docker_sh_ok}"
+    # docker run without the approved --rm continuation form must fail the dedicated check.
+    printf '%s\n' \
+        '#!/usr/bin/env bash' \
+        'docker run -d --name x image' \
+        > "${docker_sh_bad}"
+
+    # 1. Exact IT path: general Docker allowlist must drop the hit.
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_SCHEMA_REL}" "${docker_cmd_re}" "${exact_it}" \
+        | static_docker_filter_general)"
+    t_check "canary: docker in exact isolated-schema path passes general check" test -z "${hits}"
+
+    # 2. Other app/backend path still fails general check.
+    hits="$(static_grep_code_labeled "app/backend/foo.sh" "${docker_cmd_re}" "${other_app}" \
+        | static_docker_filter_general)"
+    t_check "canary: docker in app/backend/foo.sh fails general check" test -n "${hits}"
+
+    # 3. Unallowed scripts/ path fails general check.
+    hits="$(static_grep_code_labeled "scripts/lib/evil-docker.sh" "${docker_cmd_re}" "${scripts_evil}" \
+        | static_docker_filter_general)"
+    t_check "canary: docker in unallowed scripts/ path fails general check" test -n "${hits}"
+
+    # 4. docker compose up -d outside allowlist fails (same general filter).
+    hits="$(static_grep_code_labeled "app/backend/foo.sh" "${docker_cmd_re}" "${other_app}" \
+        | static_docker_filter_general)"
+    t_check "canary: docker compose up -d outside allowlist fails" test -n "${hits}"
+
+    # 5. Never-allowed op inside the exact IT path is NOT exempted.
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_SCHEMA_REL}" "${docker_never_ops_re}" "${never_in_it}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: never-allowed Docker op in isolated-schema-test.sh still fails" test -n "${hits}"
+
+    # Legitimate IT docker run must not be treated as never-allowed.
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_SCHEMA_REL}" "${docker_never_ops_re}" "${exact_it}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: plain docker run in IT harness is not a never-allowed op" test -z "${hits}"
+
+    # Prod-destructive still allows docker run under the exact IT path.
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_SCHEMA_REL}" "${docker_prod_destructive_re}" "${exact_it}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run under exact IT path passes prod-destructive filter" test -z "${hits}"
+
+    # Prod-destructive still flags docker run under unallowed scripts/.
+    hits="$(static_grep_code_labeled "scripts/lib/evil-docker.sh" "${docker_prod_destructive_re}" "${scripts_evil}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run outside allowlist fails prod-destructive check" test -n "${hits}"
+
+    # 6. Basename / relocated path must not satisfy the exact-path allowlist.
+    hits="$(static_grep_code_labeled "app/backend/isolated-schema-test.sh" "${docker_cmd_re}" "${relocated}" \
+        | static_docker_filter_general)"
+    t_check "canary: wrong directory with same basename fails general check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "app/backend/tests/isolated-schema-test-extra.sh" "${docker_cmd_re}" "${relocated}" \
+        | static_docker_filter_general)"
+    t_check "canary: renamed sibling under tests/ fails general check" test -n "${hits}"
+
+    # 7. Never-allowed ops under docker.sh remain subject to never-ops (no blanket skip).
+    hits="$(static_grep_code_labeled "scripts/lib/deploy/docker.sh" "${docker_never_ops_re}" "${never_in_it}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: never-allowed op labeled as docker.sh still fails never-ops check" test -n "${hits}"
+
+    # Dedicated docker.sh invocation allowlist (same function as static_test_forbidden).
+    hits="$(static_docker_sh_unexpected_invocations "${docker_sh_ok}")"
+    t_check "canary: known allowed docker.sh invocations pass dedicated check" test -z "${hits}"
+
+    hits="$(static_docker_sh_unexpected_invocations "${docker_sh_bad}")"
+    t_check "canary: disallowed docker.sh invocation fails dedicated check" test -n "${hits}"
+
+    find "${canary_dir}" -depth -mindepth 1 -delete
+    rmdir -- "${canary_dir}"
 }
 
 static_test_repository() {
