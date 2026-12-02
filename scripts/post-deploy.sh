@@ -27,7 +27,8 @@ case "${1:-}" in
     "") ;;
     --help)
         printf '%s\n' "Usage: ./scripts/post-deploy.sh" \
-            "Registers the Traefik bouncer with CrowdSec and restarts Traefik when the key changed."
+            "Registers the Traefik bouncer with CrowdSec and restarts Traefik when the key changed." \
+            "Requires host Docker with the Compose plugin (not installed into application containers)."
         exit 0
         ;;
     *) fail "Unknown option: $1" ;;

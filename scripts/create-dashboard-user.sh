@@ -15,7 +15,8 @@ case "${1:-}" in
     "") ;;
     --help)
         printf '%s\n' "Usage: ./scripts/create-dashboard-user.sh" \
-            "Writes ${HTPASSWD_FILE} (mode 600). The password is not logged."
+            "Writes ${HTPASSWD_FILE} (mode 600). The password is not logged." \
+            "Requires host htpasswd (Debian: apt-get install apache2-utils), not a container package."
         exit 0
         ;;
     *) fail "Unknown option: $1" ;;

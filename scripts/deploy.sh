@@ -33,6 +33,7 @@ case "${1:-}" in
             "Validates .env, renders the stack and starts sjv-traefik, sjv-crowdsec and sjv-backup." \
             "A missing access.log is created empty before those containers start." \
             "sjv-postgresql stays defined and is not started." \
+            "Requires host Docker with the Compose plugin (not installed into application containers)." \
             "--render-only writes the runtime files and does not call Docker."
         exit 0
         ;;

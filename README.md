@@ -41,4 +41,5 @@ Příručka je [INSTALLATION.md](INSTALLATION.md). Adresáře, politika `.env` a
 
 - Runtime `.env`, klíče, certifikáty ani data nepatří do Gitu. Hlídá to `.gitignore` a `test.sh`.
 - Veřejné domény jsou jen v runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). V Gitu zůstávají dokumentační hodnoty `example.com` a `mqtt.example.com`.
+- Do produkčního kontejneru patří jen runtime programy služby. Testovací a vývojové nástroje zůstávají na hostiteli nebo v `Dockerfile.test`. Matice je v [INSTALLATION.md](INSTALLATION.md#důležité-programy).
 - Dokumentace je česky, kód a komentáře anglicky, názvy souborů v `docs/` malými písmeny.

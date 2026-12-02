@@ -171,7 +171,8 @@ case "${1:---static}" in
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
             "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep and meter-key tests offline." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
-            "Those packages are not required to operate the stack."
+            "Optional host .venv for cryptography/psycopg unit tests: uv sync --frozen --project app/backend." \
+            "Those host tools are for tests only; they are not installed into production containers."
         ;;
     *) fail "Unknown option: $1" ;;
 esac

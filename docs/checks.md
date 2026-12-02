@@ -15,11 +15,13 @@ Stav: etapa B1b. Sada běží offline. `docker compose config` se spustí jen kd
 
 `isolated-schema-test.sh` je jednorázová kontrola, ne produkční služba. Sestaví dočasný image z `app/backend/Dockerfile.test` (zamčené závislosti z `uv.lock`), spustí dočasné PostgreSQL 19.0 ve vlastní síti a Alembic i Python testy provede jen uvnitř toho image. Hostitelský Debian neinstaluje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky. Po běhu maže jen objekty s vlastním run ID.
 
-Provozní skripty `python3` ani `shellcheck` nevolají a `check_environment` je nevyžaduje. Kompletní offline běh `test.sh` na Debianu 13 tyto dva balíčky potřebuje:
+Provozní skripty `python3` ani `shellcheck` nevolají a `check_environment` je nevyžaduje. Kompletní offline běh `test.sh` na Debianu 13 tyto dva balíčky potřebuje na **hostiteli** (ne v produkčním kontejneru):
 
 ```bash
 apt-get install python3 shellcheck
 ```
+
+Volitelné hostitelské `.venv` pro unit testy s `cryptography` / `psycopg` vzniká přes `uv sync --frozen --project app/backend`. To není instalace do produkčního image. `Dockerfile.test` je jen pro `isolated-schema-test.sh`.
 
 Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje balíček `python3`. Chybějící `shellcheck` nechá `shellcheck.sh` skončit kódem 3 a doporučí `apt-get install shellcheck`. `test.sh` tento krok přeskočí a dál doporučí `apt-get install python3 shellcheck`. Ostatní testy a bezpečnostní kontroly pokračují.
 

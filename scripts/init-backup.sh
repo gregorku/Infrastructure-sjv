@@ -21,7 +21,9 @@ case "${1:-}" in
         printf '%s\n' "Usage: ./scripts/init-backup.sh" \
             "Initializes the remote Restic repository when RESTIC_REPOSITORY is set." \
             "An empty RESTIC_REPOSITORY does not start Restic or Docker." \
-            "The backup scheduler is not started."
+            "A filled repository needs host Docker with Compose." \
+            "Uses one-shot compose run --build --rm --no-deps sjv-backup init-repository." \
+            "That initializes the remote repo; it is not the permanent scheduler from deploy.sh."
         exit 0
         ;;
     *) fail "Unknown option: $1" ;;

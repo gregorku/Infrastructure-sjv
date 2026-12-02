@@ -18,6 +18,7 @@ usage() {
         "Usage: ./scripts/check-mosquitto-dynsec.sh [path] [--expect-from-env]" \
         "Validates a dynamic-security.json against the SJV Mosquitto 2.1.2 contract." \
         "Default path: ${MOSQUITTO_DIR}/data/dynamic-security.json" \
+        "Requires host python3 (Debian: apt-get install python3); not a container package." \
         "--expect-from-env compares admin/collector/healthcheck usernames from the" \
         "runtime .env without reading or printing passwords. It does not weaken" \
         "role, client or ACL security checks."

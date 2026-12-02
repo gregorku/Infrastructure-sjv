@@ -29,7 +29,10 @@ case "${1:-}" in
         printf '%s\n' \
             "Usage: ./scripts/init-mosquitto-dynsec.sh" \
             "Creates ${MOSQUITTO_DIR}/data/dynamic-security.json once." \
-            "Passwords are hashed with mosquitto_passwd inside MOSQUITTO_IMAGE." \
+            "Requires host python3 and Docker." \
+            "Passwords are hashed by docker_mosquitto_passwd_u: one-shot --rm," \
+            "--network none, --read-only, pinned MOSQUITTO_IMAGE, mosquitto_passwd -U." \
+            "Not the running sjv-mosquitto container; do not install Mosquitto on the host." \
             "An existing valid JSON is left unchanged (SKIP)." \
             "An existing invalid or empty file is refused." \
             "Does not start sjv-mosquitto and is not part of deploy.sh."

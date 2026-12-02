@@ -2,7 +2,7 @@
 
 Příručka říká, co se dnes na VPS skutečně spouští, v jakém pořadí a jak poznat, že krok doběhl. Podrobnosti adresářů, politiky `.env`, CrowdSec a ověřené obnovy pgBackRest jsou v [docs/operations.md](docs/operations.md). Tahle stránka je neopakuje.
 
-Stav repozitáře je etapa B1b. `deploy.sh` spouští Traefik a CrowdSec. `sjv-backup` a `sjv-postgresql` jsou v Compose a tento skript je nespouští. Aplikace, MQTT, `pg_dump`, `upgrade.sh`, `backup.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
+Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je; produkční aplikační služby (backend, web, collector, …) v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
 
 ## A. Přehled
 
@@ -38,9 +38,46 @@ Související dokumenty:
 
 ## B. Předpoklady
 
+### Pravidlo instalace programů
+
+Do produkčního kontejneru patří jen programy potřebné pro běh dané služby nebo její provozní funkce. Vývojářské, testovací a build-only nástroje do produkčního image nepatří. Samotné použití programu v testu nebo instalačním skriptu není důvod k instalaci do produkčního kontejneru.
+
+Klasifikace:
+
+| Klasifikace | Význam | Kam patří |
+| --- | --- | --- |
+| Runtime | nutný za běhu služby | příslušný produkční image |
+| Build-time | jen při sestavení image | build vrstva; do runtime jen když je potřeba i za běhu |
+| Test | jen pro testy | testovací prostředí / `Dockerfile.test` |
+| Development | vývojové nástroje | vývojový hostitel |
+| Host tooling | správa a nasazení na hostiteli | hostitel; ne do aplikačního kontejneru |
+
+`uv sync --frozen` na vývojovém hostiteli nebo v buildu `Dockerfile.test` není instalace do produkčního kontejneru. Produkční backendový image v repozitáři zatím není.
+
+### Důležité programy
+
+| Program | Účel | Kde musí být | Instalace / připnutí |
+| --- | --- | --- | --- |
+| Docker + Compose plugin | deploy, post-deploy, init-backup, dynsec hash, IT | hostitel `sjv-monitoring` / vývojový stroj | balíčky hostitele; skripty je neinstalují |
+| `htpasswd` | heslo Traefik dashboardu | hostitel | Debian: `apt-get install apache2-utils` |
+| `python3` | dynsec skripty; offline a IT helpery | hostitel (test / dynsec), ne produkční image | Debian: `apt-get install python3` |
+| `shellcheck` | lint Bash | vývojový hostitel | Debian: `apt-get install shellcheck` |
+| `uv` + `app/backend/uv.lock` | zamčení Python závislostí | build `Dockerfile.test` nebo volitelně host `.venv` | `uv sync --frozen --project app/backend`; do produkčního kontejneru ne |
+| `alembic` | migrace schématu | **dnes:** IT v `Dockerfile.test` a ruční `alembic` s `SJV_DATABASE_URL`; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
+| `cryptography` | AES-GCM (`sjv_keys`, `app-kek`) | **dnes:** unit testy / volitelné host `.venv` / IT; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
+| `psycopg` | PostgreSQL klient (`sjv_ingest`, recovery, IT) | **dnes:** unit/IT a volitelné host `.venv`; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
+| `sqlalchemy` | metadata (`sjv_db`) a Alembic env | **dnes:** migrace / IT / metadata v testech; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
+| restic 0.19.1 | vzdálená záloha | produkční image `sjv-backup` | `backup/Dockerfile` (SHA256 pin) |
+| bash, jq, tzdata, util-linux, ca-certificates | plánovač a `flock` v `sjv-backup` | produkční runtime image `sjv-backup` | `apk` v `backup/Dockerfile` |
+| `bzip2` | `bunzip2` archivu `restic_*.bz2` při sestavení | **build-time**; v image zůstává (`apk add --no-cache`), plánovač ho za běhu nevolá | `backup/Dockerfile`; odstranění by byla samostatná změna Dockerfile (např. `apk del` po instalaci restic) |
+| pgBackRest 2.60.1 | lokální WAL / záloha PostgreSQL | produkční image `sjv-postgresql` | sestavení v `postgresql/Dockerfile`; build toolchain se maže |
+| Traefik / CrowdSec | proxy, WAF | produkční Compose; spouští `deploy.sh` | digest pin v `.env.example` / runtime `.env` |
+| postgres / Mosquitto | DB / MQTT broker | produkční Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`); **`deploy.sh` je nespouští** | `POSTGRES_IMAGE` / `MOSQUITTO_IMAGE` v `.env.example` |
+| `mosquitto_passwd` | hash MQTT hesel při dynsec bootstrapu | jednorázový `docker run --rm --network none --read-only` připnutého `MOSQUITTO_IMAGE` (ne běžící broker) | helper `docker_mosquitto_passwd_u`; neinstalovat Mosquitto na hostitele |
+
 ### Provoz
 
-Skripty `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh` a `post-deploy.sh` volají `check_environment`. Ta vyžaduje root a příkazy `awk`, `base64`, `cmp`, `cp`, `date`, `find`, `findmnt`, `flock`, `head`, `install`, `mktemp`, `sort`, `stat` a `tr`. `deploy.sh` a `post-deploy.sh` navíc chtějí `docker` a fungující `docker compose`. `init-backup.sh` je chce jen tehdy, když je vzdálený repozitář vyplněný a běží mimo testovací režim. `create-dashboard-user.sh` chce `htpasswd`. `rotate-traefik-logs.sh` chce root, `gzip`, `truncate`, `sync`, `date`, `find`, `cp` a `mktemp`. `python3` a `shellcheck` mezi těmito příkazy nejsou. Provozní instalace je bez nich spustitelná.
+Skripty `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh` a `post-deploy.sh` volají `check_environment`. Ta vyžaduje root a příkazy `awk`, `base64`, `cmp`, `cp`, `date`, `find`, `findmnt`, `flock`, `head`, `install`, `mktemp`, `sort`, `stat` a `tr`. `deploy.sh` a `post-deploy.sh` navíc chtějí `docker` a fungující `docker compose`. `init-backup.sh` je chce jen tehdy, když je vzdálený repozitář vyplněný a běží mimo testovací režim. `create-dashboard-user.sh` chce `htpasswd`. `init-mosquitto-dynsec.sh` chce hostitelský `python3` a `docker`; `mosquitto_passwd -U` běží jednorázově přes `docker run --rm --network none --read-only` připnutého `MOSQUITTO_IMAGE`, ne v běžícím `sjv-mosquitto` a ne instalací Mosquitta na hostitele. `rotate-traefik-logs.sh` chce root, `gzip`, `truncate`, `sync`, `date`, `find`, `cp` a `mktemp`. `shellcheck` mezi provozními příkazy není. Provozní instalace bez vývojových testů `shellcheck` nepotřebuje.
 
 ### Vývoj a testování
 
@@ -48,7 +85,7 @@ Rozlišují se tři režimy:
 
 | Režim | Příkaz | Co potřebuje | Co nedělá |
 | --- | --- | --- | --- |
-| Lokální unit / offline | `./scripts/test.sh` | `python3`, volitelně `.venv` ze `uv sync --frozen --project app/backend`, `shellcheck` | nespouští Docker ani databázi |
+| Lokální unit / offline | `./scripts/test.sh` | `python3`, volitelně `.venv` ze `uv sync --frozen --project app/backend`, `shellcheck` | nespouští Docker ani databázi; neinstaluje nic do produkčního image |
 | Jednorázový izolovaný integrační test | `app/backend/tests/isolated-schema-test.sh` | Docker démon, host `python3` jen pro lock/secrets/cesty | neinstaluje Python závislosti do produkčního Debianu; Alembic a testy běží v dočasném image |
 | Produkční provoz | `init.sh` / `deploy.sh` / … | root, `/docker-data`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
 
@@ -58,15 +95,21 @@ Kompletní `./scripts/test.sh` na Debianu 13 potřebuje balíčky `python3` a `s
 apt-get install python3 shellcheck
 ```
 
+Volitelné hostitelské `.venv` pro unit testy s `cryptography` / `psycopg`:
+
+```bash
+uv sync --frozen --project app/backend
+```
+
 Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje balíček `python3`. Chybějící `shellcheck` nechá `./scripts/shellcheck.sh` skončit kódem 3 a doporučí `apt-get install shellcheck`. Python k tomu není potřeba. `test.sh` tento krok přeskočí, ostatní testy a bezpečnostní kontroly doběhnou a dál doporučí `apt-get install python3 shellcheck`.
 
 Cílová databáze v Compose je PostgreSQL 19.0 s pgBackRest 2.60.1. Image je `POSTGRES_IMAGE` v `.env.example`, tag `19.0` a index digest. Tag `19` ani `latest` validace nepřijme. Služba `sjv-postgresql` nepublikuje port a je jen v síti `sjv-internal`.
 
-Veřejné HTTP a HTTPS jdou na Traefik, porty 80 a 443. Dashboard je port 8443 a jen tehdy, když existuje soubor hesel mimo Git. V šabloně je publikace `10.10.10.20:8443:8443`. MQTT port 8883, backend a web jsou v [docs/architecture.md](docs/architecture.md) jako pozdější služby. V aktuálním `deploy.sh` se nespouštějí.
+Veřejné HTTP a HTTPS jdou na Traefik, porty 80 a 443. Dashboard je port 8443 a jen tehdy, když existuje soubor hesel mimo Git. V šabloně je publikace `10.10.10.20:8443:8443`. MQTT broker je v `compose/50-mosquitto.yml` (port 8883, konfig `configs/mosquitto/mosquitto.conf`, image `MOSQUITTO_IMAGE`); `deploy.sh` ho nespouští. Backend a web v Compose zatím nejsou.
 
 `/docker-data` musí být samostatný mountpoint. Když není, `init.sh`, `update-env.sh` a `check-env.sh` skončí chybou a adresář ani `.env` nezaloží. Git checkout má být mimo `/docker-data`. Konvence `/incus-dir/git/Infrastructure-sjv` v dokumentaci pořád není potvrzená.
 
-Adresáře, práva a svazky zakládá `init.sh`. Tabulka cest je v [docs/operations.md](docs/operations.md#adresáře). Data PostgreSQL jsou `/docker-data/infrastructure-sjv/postgresql`, v kontejneru `/var/lib/postgresql`, PGDATA podle image `/var/lib/postgresql/19/docker`. Repozitář pgBackRest je `/docker-data/backups/infrastructure-sjv/pgbackrest`. Build context image je jiná cesta: `/docker-data/stacks/infrastructure-sjv/postgresql`. `init.sh` a `deploy.sh` ji plní z adresáře `postgresql/` v Gitu. `compose/40-postgresql.yml` má `context: ../postgresql`, takže z runtime souboru `compose/40-postgresql.yml` tato cesta vyjde. Datový adresář se při tom nepřepisuje. Stejně se kopíruje `backup/`. Jeho build context je `/docker-data/stacks/infrastructure-sjv/backup` a používá ho až jednorázový `init-backup.sh`.
+Adresáře, práva a svazky zakládá `init.sh`. Tabulka cest je v [docs/operations.md](docs/operations.md#adresáře). Data PostgreSQL jsou `/docker-data/infrastructure-sjv/postgresql`, v kontejneru `/var/lib/postgresql`, PGDATA podle image `/var/lib/postgresql/19/docker`. Repozitář pgBackRest je `/docker-data/backups/infrastructure-sjv/pgbackrest`. Build context image je jiná cesta: `/docker-data/stacks/infrastructure-sjv/postgresql`. `init.sh` a `deploy.sh` ji plní z adresáře `postgresql/` v Gitu. `compose/40-postgresql.yml` má `context: ../postgresql`, takže z runtime souboru `compose/40-postgresql.yml` tato cesta vyjde. Datový adresář se při tom nepřepisuje. Stejně se kopíruje `backup/`. Jeho build context je `/docker-data/stacks/infrastructure-sjv/backup`. Používá ho `deploy.sh` při startu služby `sjv-backup` i jednorázový `init-backup.sh` (`init-repository`).
 
 Hesla databázových rolí, MQTT a rest-server vznikají až v runtime `.env` nebo v souborech pod `/docker-data`. Do dokumentace nepatří.
 
@@ -89,7 +132,7 @@ Skupiny v `.env.example`:
 | Traefik | `TRAEFIK_TLS_MODE`, `TRAEFIK_ACME_EMAIL`, `TRAEFIK_ADMIN_PUBLISH`, `ADMIN_IP_ALLOWLIST` | e-mail je `set_acme_email`, dokud není režim `local` |
 | Image | `TRAEFIK_IMAGE`, `CROWDSEC_IMAGE`, `CROWDSEC_BOUNCER_PLUGIN`, `CROWDSEC_BOUNCER_PLUGIN_HASH`, `POSTGRES_IMAGE`, `PGBACKREST_VERSION` | tag a digest, kategorie `framework`. `update-env.sh` ruční změnu vrátí |
 | Role PostgreSQL | `PG_DB`, `PG_BOOTSTRAP_USER`, `PG_*_USER`, `PG_*_PASSWORD` | hesla v šabloně jsou `set_*`. Skript je vygeneruje a nevypíše |
-| MQTT | `MQTT_*_USER`, `MQTT_*_PASSWORD` | služba MQTT zatím není nasazená. Hesla se přesto generují |
+| MQTT | `MQTT_*_USER`, `MQTT_*_PASSWORD`, `MOSQUITTO_IMAGE` | Compose služba `sjv-mosquitto` je v `include:`; `deploy.sh` broker nespouští. Hesla se generují pro dynsec bootstrap |
 | Příjem | `INGEST_MAX_MESSAGE_AGE_DAYS`, `INGEST_KEY_RETENTION_DAYS` | v šabloně 30 a 60. Věk zprávy musí být kratší než retence klíčů |
 | Vzdálená záloha | `RESTIC_REPOSITORY`, `RESTIC_REST_PASSWORD` | prázdné je varování, ne tvrdá chyba. Heslo v URL být nesmí. `RESTIC_REST_PASSWORD` je jen HTTP heslo. Šifrovací heslo je soubor, ne proměnná. `RESTIC_REST_USERNAME` a `RESTIC_PASSWORD` do `.env` nepatří |
 | Pošta | `SMTP_*`, `MAIL_FROM` | prázdný `SMTP_HOST` nechá notifikace ve frontě |
@@ -141,7 +184,7 @@ sudo ./scripts/check-env.sh
 
 ### `create-dashboard-user.sh`
 
-Až po `init.sh`, protože potřebuje adresář uživatelů Traefiku. Bez tohoto souboru se dashboard nepublikuje. Heslo se zadává do `htpasswd` a skript ho nečte ani netiskne. Uživatelské jméno je volitelné, výchozí `admin`, povolené znaky jsou písmena, číslice, tečka, podtržítko a pomlčka, nejvýš 64 znaků.
+Až po `init.sh`, protože potřebuje adresář uživatelů Traefiku. Bez tohoto souboru se dashboard nepublikuje. Heslo se zadává do hostitelského `htpasswd` (Debian: `apache2-utils`) a skript ho nečte ani netiskne. `htpasswd` se do Traefik kontejneru neinstaluje. Uživatelské jméno je volitelné, výchozí `admin`, povolené znaky jsou písmena, číslice, tečka, podtržítko a pomlčka, nejvýš 64 znaků.
 
 ```bash
 sudo ./scripts/create-dashboard-user.sh
@@ -151,7 +194,7 @@ Když soubor hesel už existuje, aktualizuje jen zadaný účet a ostatní nech�
 
 ### `deploy.sh`
 
-Až po úspěšném `check-env.sh` a po souboru hesel dashboardu, pokud se má dashboard publikovat. Načte runtime `.env`, připraví layout, vykreslí Traefik a založí čtyři sítě projektu, pokud nekolidují s cizí sítí. Těsně před startem kontejnerů založí prázdný `/docker-data/infrastructure-sjv/traefik/logs/access.log`, když soubor chybí. Nový soubor má práva 640 a vlastníka uživatele, který skript spouští. V provozu je to root. Existující běžný soubor se nenačte znovu a jeho obsah, inode ani práva se nemění. Symlink se odmítne a cíl se neotevře. Teprve potom skript spustí služby `traefik` a `crowdsec` příkazem `docker compose up -d` bez `--build`. Oba používají připravené obrazy. CrowdSec má akviziční soubor `/logs/access.log` k dispozici už při prvním startu, takže kvůli chybějícímu logu není potřeba kontejner `sjv-crowdsec` restartovat. `sjv-backup`, PostgreSQL, MQTT ani aplikaci nespouští. Jejich Compose definice zůstávají. Cizí kontejnery a sítě nemaže.
+Až po úspěšném `check-env.sh` a po souboru hesel dashboardu, pokud se má dashboard publikovat. Načte runtime `.env`, připraví layout, vykreslí Traefik a založí čtyři sítě projektu, pokud nekolidují s cizí sítí. Těsně před startem kontejnerů založí prázdný `/docker-data/infrastructure-sjv/traefik/logs/access.log`, když soubor chybí. Nový soubor má práva 640 a vlastníka uživatele, který skript spouští. V provozu je to root. Existující běžný soubor se nenačte znovu a jeho obsah, inode ani práva se nemění. Symlink se odmítne a cíl se neotevře. Teprve potom skript spustí služby `traefik`, `crowdsec` a `sjv-backup` příkazem `docker compose up -d traefik crowdsec sjv-backup` bez `--build`. Traefik a CrowdSec používají připravené obrazy. Služba `sjv-backup` má v Compose `build` i `image`; chybějící image Compose sestaví z build contextu. Tento krok spouští plánovač (`supervise`), ne `init-repository`. CrowdSec má akviziční soubor `/logs/access.log` k dispozici už při prvním startu, takže kvůli chybějícímu logu není potřeba kontejner `sjv-crowdsec` restartovat. PostgreSQL, MQTT ani aplikaci nespouští. Jejich Compose definice zůstávají. Cizí kontejnery a sítě nemaže.
 
 ```bash
 sudo ./scripts/deploy.sh
@@ -159,11 +202,11 @@ sudo ./scripts/deploy.sh
 
 `--render-only` jen zapíše runtime soubory. Docker nezavolá a `access.log` nezaloží. V testovacím režimu bez této volby skript skončí chybou dřív, než sáhne na log.
 
-Úspěch je patička `Deploy completed. Next: ./scripts/init-backup.sh`. Opakovaný běh je bezpečný. Když se nic nezměnilo, soubory se nepřepisují. Trvalý klient `sjv-backup` v této fázi nevznikne.
+Úspěch je patička `Deploy completed. Next: ./scripts/init-backup.sh`. Opakovaný běh je bezpečný. Když se nic nezměnilo, soubory se nepřepisují. `sjv-backup` po tomto kroku běží jako plánovač; vzdálený repozitář ale zakládá až `init-backup.sh`.
 
 ### `init-backup.sh`
 
-Až po `deploy.sh`. Z `deploy.sh` ani z `post-deploy.sh` se nevolá. Zakládá současný vzdálený repozitář a nespouští trvalou službu `sjv-backup`.
+Až po `deploy.sh`. Z `deploy.sh` ani z `post-deploy.sh` se nevolá. Zakládá současný vzdálený repozitář jednorázovým kontejnerem. Trvalý plánovač `sjv-backup` z `deploy.sh` při tom nerestartuje.
 
 ```bash
 sudo ./scripts/init-backup.sh
@@ -179,7 +222,7 @@ Vyplněný repozitář vyžaduje:
 
 Chybějící část, prázdný klíč, symlink nebo jiná práva klíče jsou chyba `Remote backup configuration is incomplete. The repository was not initialized.` Docker se nespustí. Obsah hesel se netiskne.
 
-Úplná konfigurace spustí jednorázový kontejner s příkazem `init-repository`. Obraz se sestaví ze synchronizovaného `/docker-data/stacks/infrastructure-sjv/backup`, kontejner se po skončení smaže a služby `traefik` a `crowdsec` se nerestartují. Plánovač `supervise` se nespustí, takže `sjv-backup` po tomto kroku neběží.
+Úplná konfigurace spustí `docker compose run --build --rm --no-deps sjv-backup init-repository`. Obraz se sestaví ze synchronizovaného `/docker-data/stacks/infrastructure-sjv/backup`, jednorázový kontejner se po skončení smaže (`--rm`) a služby `traefik`, `crowdsec` ani trvalý `sjv-backup` z `deploy.sh` se tím nerestartují. Tento běh zakládá vzdálený repozitář; není to spuštění plánovače `supervise`.
 
 Nejdřív se přečte konfigurace repozitáře. Když už existuje, `init` se nezavolá. `init` se spustí jen když `cat config` skončí kódem 10 a neprázdné řádky jsou přesně tři: diagnostika chybějícího `<config/>`, otázka `Is there a repository at the following location?` a adresa repozitáře po oddělení uživatele z URL. Potom se repozitář založí a konfigurace se přečte znovu. Oba úspěchy končí patičkou `Remote backup repository is ready. Next: ./scripts/post-deploy.sh`.
 
@@ -256,7 +299,7 @@ Všechny čtyři revize mají `downgrade`, který vyvolá chybu a označí migra
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné jen `sjv-traefik` a `sjv-crowdsec`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a kontejner po sobě nenechá. Trvalý `sjv-backup` a `sjv-postgresql` jsou v `compose.yml` a tento postup je nespouští.
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose a tento postup je nespouští.
 
 Kontroly, které projekt sám popisuje:
 
@@ -275,11 +318,11 @@ Kontrola databáze, oprávnění rolí a schématu na VPS hotový skript nemá. 
 
 Dostupnost HTTPS pro `SJV_DOMAIN` závisí na HAProxy a DNS mimo tento repozitář. Příkaz, který by je z checkoutu ověřil, tu není. Dashboard se publikuje jen s existujícím souborem hesel a s `ADMIN_IP_ALLOWLIST`.
 
-Záloha a obnova produkčním skriptem ověřit nejdou. `backup.sh` a `restore.sh` nejsou. Ověřený je jen izolovaný postup v [docs/operations.md](docs/operations.md#záloha-a-obnova-postgresql).
+Obnova produkčním `restore.sh` ověřit nejde, skript chybí. Lokální přípravu dělá `scripts/backup.sh`; denní Restic snapshot a WAL plánuje běžící `sjv-backup`. Ověřená izolovaná obnova pgBackRest je v [docs/operations.md](docs/operations.md#záloha-a-obnova-postgresql).
 
 ## G. Běžný provoz a aktualizace
 
-Aktualizace konfigurace a znovuspuštění Traefiku a CrowdSec:
+Aktualizace konfigurace a znovuspuštění Traefiku, CrowdSec a `sjv-backup`:
 
 1. V checkoutu převzít nový Git. Příkaz `git pull` a vzdálený repozitář tu nejsou určené.
 2. `sudo ./scripts/init.sh`, aby se do stacku dostala nová `.env.example`, soubory Compose a build context `postgresql/` a `backup/`.
@@ -297,9 +340,9 @@ Když `deploy.sh` selže uprostřed, sítě a cizí kontejnery nemaže. Opakovan
 
 ## H. Zálohování a obnova
 
-Produkční `backup.sh` a `restore.sh` nejsou. Služba `sjv-backup` zůstává v `compose/30-backup.yml`. `deploy.sh` ji nespouští a její obraz nesestavuje. Současný vzdálený repozitář zakládá `sudo ./scripts/init-backup.sh` jednorázovým kontejnerem. Trvalá služba `sjv-backup` po tomto kroku neběží. Chyba připojení nebo autentizace repozitář nezaloží. Obnova po kompromitaci zakládá nový repozitář a nové šifrovací heslo. `restic init` z něj založí jeden klíč ze souboru `restic-key-password`. Pojmenované klíče nejsou implementované.
+Produkční `restore.sh` není. `scripts/backup.sh` vytváří jen lokální přípravu; denní Restic snapshot vlastní plánovač ve službě `sjv-backup` (`compose/30-backup.yml`). `deploy.sh` tuto službu spouští; chybějící image Compose sestaví. Současný vzdálený repozitář zakládá `sudo ./scripts/init-backup.sh` jednorázovým kontejnerem. Chyba připojení nebo autentizace repozitář nezaloží. Obnova po kompromitaci zakládá nový repozitář a nové šifrovací heslo. `restic init` z něj založí jeden klíč ze souboru `restic-key-password`. Pojmenované klíče nejsou implementované.
 
-Příprava vzdálené zálohy je v [docs/operations.md](docs/operations.md#vzdálená-záloha). Úplný význam jednotlivých údajů je v [docs/backup-strategy.md](docs/backup-strategy.md#hesla-a-přístupové-údaje). První `deploy.sh` klienta nespustí. `init-backup.sh` po sobě kontejner nenechá, takže `docker logs sjv-backup` platí až po samostatném spuštění trvalé služby.
+Příprava vzdálené zálohy je v [docs/operations.md](docs/operations.md#vzdálená-záloha). Úplný význam jednotlivých údajů je v [docs/backup-strategy.md](docs/backup-strategy.md#hesla-a-přístupové-údaje). Po `deploy.sh` běží trvalý `sjv-backup`. `init-backup.sh` po sobě jednorázový kontejner nenechá; logy plánovače jsou `docker logs sjv-backup`.
 
 Na `sjv-monitoring` leží údaje takto:
 
@@ -372,10 +415,10 @@ Pořadí mazání, odklady a cizí klíče jsou v [docs/database-design.md](docs
 | `init-backup.sh` v testu | vyplněný repozitář skončí před Dockerem. Prázdný repozitář skončí úspěchem |
 | `init-backup.sh` hlásí neúplnou konfiguraci | chybí REST heslo, soubor klíče, jeho práva 600 nebo 400, nebo certifikát. Symlink, prázdný klíč a prázdný certifikát se odmítnou. Docker se nespustí |
 | `init-backup.sh` skončí při ověření repozitáře | HTTP 401, TLS, síť, heslo klíče nebo jiná diagnostika. `init` se nespustí a patička o připraveném repozitáři se nevypíše |
-| po `init-backup.sh` neběží `sjv-backup` | jednorázový kontejner se maže. Trvalý plánovač tento krok nespouští |
+| po `init-backup.sh` zmizí jednorázový kontejner | očekávané; trvalý plánovač je služba z `deploy.sh`, ne z `init-backup.sh` |
 | `post-deploy.sh` v testu | bouncer se v testovacím režimu neregistruje |
 | CrowdSec bouncer | do prvního `post-deploy.sh` middleware klíč nemá. Logy kontejneru `sjv-crowdsec` a soukromý soubor klíče |
-| `sjv-backup` po prvním `deploy.sh` neběží | tato fáze ho nespouští. Definice zůstává v `compose/30-backup.yml` |
+| `sjv-backup` po `deploy.sh` neběží | ověřit `docker compose ps` a sestavení image z `/docker-data/stacks/infrastructure-sjv/backup` |
 | PostgreSQL na VPS neběží | `deploy.sh` ho nespouští. Chybějící kontejner není chyba aktuálního instalačního pořadí |
 | Migrace | downgrade je odmítnutý. Produkční příkaz nasazení migrace není. Jednorázový izolovaný test je `app/backend/tests/isolated-schema-test.sh` (dočasný Python image + dočasné PostgreSQL) |
 | Retence drží zámek | `COMMIT` po zámku procedura nezachytí a řádek protokolu neponechá. Na téže session `sjv_retention_release_lock` |
@@ -392,7 +435,7 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | `scripts/update-env.sh` | vytvoří nebo doplní runtime `.env` | po `init.sh` a po změně `.env.example` | ano, tajemství a uživatelské hodnoty nechá |
 | `scripts/check-env.sh` | kontrola `.env` a práv, nic nezapisuje | před `deploy.sh` a kdykoli potom | ano |
 | `scripts/create-dashboard-user.sh` | heslo dashboardu mimo Git | před publikací dashboardu | ano, ostatní účty nechá |
-| `scripts/deploy.sh` | sítě, Traefik a CrowdSec | první instalace těchto dvou služeb a jejich aktualizace | ano, cizí sítě a kontejnery nemaže |
+| `scripts/deploy.sh` | sítě, Traefik, CrowdSec a `sjv-backup` | první instalace těchto služeb a jejich aktualizace | ano, cizí sítě a kontejnery nemaže |
 | `scripts/deploy.sh --render-only` | jen vykreslení, bez Dockeru | kontrola vykreslení, testovací režim | ano |
 | `scripts/init-backup.sh` | prvotní založení současného vzdáleného repozitáře | po `deploy.sh`, před `post-deploy.sh` | ano, existující repozitář znovu nezakládá a plánovač nespouští |
 | `scripts/post-deploy.sh` | registrace bouncer klíče | po `init-backup.sh`, když běží CrowdSec | ano, klíč netiskne |
@@ -401,4 +444,4 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | `scripts/test.sh` | offline testy | vývoj, před změnou, bez VPS | ano, hostitele nemění. Debian 13: `python3` a `shellcheck` |
 | `scripts/shellcheck.sh` | ShellCheck skriptů | spolu s `test.sh`, nebo samostatně | ano, kód 3 doporučí `apt-get install shellcheck` |
 
-`upgrade.sh`, `backup.sh`, `restore.sh` a `maintenance.sh` v této tabulce nejsou, protože v `scripts/` nejsou.
+`upgrade.sh`, `restore.sh` a `maintenance.sh` v této tabulce nejsou, protože v `scripts/` nejsou. `scripts/backup.sh` vytváří jen lokální přípravu a denní Restic snapshot nespouští.
