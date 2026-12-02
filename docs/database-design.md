@@ -1,10 +1,29 @@
 # Databázový návrh
 
-PostgreSQL 19.0, databáze `sjv`, schéma `public`, je centrální a jediný dlouhodobý zdroj pravdy pro data SJV (rozhodnutí 15–30, R31 a R33 v [decisions.md](decisions.md)). Konkrétní model ACRIOS, jeho firmware ani protokol tvar tabulek nemění. ACRIOS je kód partnera a adaptéru, ne předpona tabulek.
+PostgreSQL 19.0, databáze `sjv`, schéma `public`, je centrální a jediný dlouhodobý zdroj pravdy pro data SJV (rozhodnutí 15–30, R31, R33 a **R39** v [decisions.md](decisions.md)). Konkrétní model ACRIOS, jeho firmware ani protokol tvar tabulek nemění. ACRIOS je kód partnera a adaptéru, ne předpona tabulek.
+
+**Datový kontrakt (pole, wire, retence R39):** [data-contract.md](data-contract.md).
 
 - ORM SQLAlchemy 2 s psycopg 3, migrace Alembic.
 - Rozšíření `btree_gist` (exclusion constrainty) a `citext` (e-maily).
 - Časy jsou `timestamptz` v UTC. Kalendářní dny (agregace, členství) se počítají v `Europe/Prague`.
+
+## Vrstvy dat a dlouhodobá použitelnost
+
+Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu historicky uložených dat. Vztah vrstev:
+
+| Vrstva | Kde | Účel |
+| --- | --- | --- |
+| Původní přijatý payload | `ingest_payloads` / `ingest_payload_items` | nezměněné bajty obálky a položek |
+| Původní binární telegram | `raw_telegrams.canonical_frame` | wM-Bus rámec pro opětovné zpracování |
+| Metadata příjmu | `ingest_receipts`, časy, transport, RSSI/… | kdy/jak dorazilo |
+| Identita koncentrátoru | `devices`, `device_external_ids`, `ingest_sources` | kdo přijal / kdo doručil |
+| Identita měřidla | `meters`, `meter_external_ids`, `meter_key` | ke kterému měřidlu patří |
+| Normalizované odečty | `meter_readings` + `reading_provenance` | trvalá projekce spotřeby |
+| Denní historie (R39) | `meter_daily_values` (návrh) | poslední platná / převzatá za den; **neimplementováno** |
+| Audit | `audit_logs`, opravy | kdo změnil projekci |
+
+**Nesoulady se cílem R39 / kontraktu:** denní uzávěrka a provenience převzaté hodnoty chybí v migracích; `raw_telegrams` v SQL drží unikáty 24 měsíců místo „poslední za den / 36 měsíců“; evaluator zatím `raw_telegrams` nezapisuje. Detaily: [data-contract.md](data-contract.md).
 
 ## Partitioning a globální unikátnost
 
@@ -19,7 +38,7 @@ PostgreSQL 19.0, databáze `sjv`, schéma `public`, je centrální a jediný dlo
 
 ### Řešení
 
-1. **Partitionují se jen tabulky s časovou retencí po měsících:** `ingest_payloads`, `ingest_payload_items` a `ingest_receipts` (36 měsíců), `device_telemetry` (36 měsíců), `ingest_dedup_candidates`, `ingest_rejections`, `decoded_observations` a `raw_telegrams` (24 měsíců podle vlastního časového pravidla) a `device_events` (12 měsíců). Důvodem je levné mazání celé partition. `ingest_fragment_sets` a `ingest_fragments` partition nemají, protože jedinečnost otevřené sady a prvního řádku `(fragment_set_id, fragment_index)` musí platit přes hranici měsíce. Fragmenty se mažou `DELETE` 24 měsíců od `received_at`, sady až potom, když na ně fragment neukazuje. Dřívější `telegram_receipts` je sloučená do `ingest_receipts`.
+1. **Partitionují se jen tabulky s časovou retencí po měsících:** `ingest_payloads`, `ingest_payload_items` a `ingest_receipts` (36 měsíců), `device_telemetry` (36 měsíců), `ingest_dedup_candidates`, `ingest_rejections`, `decoded_observations` a `raw_telegrams` (**SQL dnes 24 měsíců**; R39 cíl poslední za den / **36 měsíců** — nesoulad) a `device_events` (12 měsíců). Důvodem je levné mazání celé partition. `ingest_fragment_sets` a `ingest_fragments` partition nemají, protože jedinečnost otevřené sady a prvního řádku `(fragment_set_id, fragment_index)` musí platit přes hranici měsíce. Fragmenty se mažou `DELETE` 24 měsíců od `received_at`, sady až potom, když na ně fragment neukazuje. Dřívější `telegram_receipts` je sloučená do `ingest_receipts`.
 2. **Globální idempotence a deduplikace jsou v malých tabulkách bez partitioningu:**
    - `ingest_message_keys` s `PRIMARY KEY (ingest_source_id, msg_key_namespace, msg_key, item_index)`. Všechny složky jsou `NOT NULL`. Řádek je prokázaná položka, ne celá zpráva bez rozlišení položek. Hash těla klíčem není. `device_id` v klíči není, protože import a platforma zařízení nemají.
    - `telegram_dedup_keys` s exclusion constraintem přes časové okno. Potvrzená shoda rámce platí jen uvnitř okna s důvěryhodnou kotvou.
@@ -513,9 +532,12 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 - Druhý index slouží k vyhledání stejného obsahu v retenci klíče. Nález mimo `dedup_window` není potvrzená duplicita. U kotvy `server_only` se podle něj telegramy neslučují ([data-ingestion.md](data-ingestion.md#kotva-server_only)).
 - `raw_telegram_id` a `raw_partition_month` ukazují na telegram, který okno založil. Pseudokód ingestu používá tato jména, ne `raw_id` a `partition_month` bez rozlišení.
 
-### `raw_telegrams` (měsíční partitions, 24 měsíců)
+### `raw_telegrams` (měsíční partitions; návrh retence 24 měsíců — viz R39)
 
 `id` (sekvence `raw_telegrams_id_seq`, hodnota se alokuje před vložením), `partition_month`, `meter_key`, `meter_id NULL`, `access_number`, `ci_field`, `encryption_mode`, `canonical_frame bytea`, `frame_hash`, `normalizer_version`, `anchor_at`, `time_source`, `first_server_received_at`, `receipt_count`, `capture_device_ids bigint[]`, `decode_status` (`pending`, `decoded`, `failed`, `no_key`, `suspect_replay`, `needs_review`, `ambiguous`), `decode_error NULL`, `decoder_version NULL`
+
+**Historie:** původní návrh = všechny telegramy / 24 měsíců. **Platné R39:** poslední telegram měřidla za kalendářní den / retence **36 měsíců**; původní binární payload + metadata.
+**Současný návrh/SQL:** unikátní telegramy (dedup v okně) v měsíčních partitions s retencí **24 měsíců** kotvy; denní výběr / 36 měsíců **není**. To je **nesoulad** — kód se nemění ([decisions.md](decisions.md) R39, [data-contract.md](data-contract.md)).
 
 - `PRIMARY KEY (id, partition_month)`
 - Telegramy neznámých měřidel se do této tabulky neukládají ([data-ingestion.md](data-ingestion.md)).
@@ -687,6 +709,22 @@ Postup v jedné transakci:
 - Počítá se z efektivní řady, tedy jen z kumulativních hodnot přiřazených streamů. V den přechodu zdroje obsahuje hraniční hodnoty obou streamů téhož počítadla a příznak `source_handover`.
 - Přepočet spouští opravy, přechody zdroje a změny instalací (`maintenance.sh` a worker). Po výměně se denní hodnoty počítají znovu uvnitř každého měřidla. Hranice mezi starým `final_value` a novým `initial_value` do rozdílu nevstupuje.
 
+#### Závazná pravidla denní historie pro web (R39)
+
+Cíl uživatelského zobrazení (ne hodinový průběh):
+
+1. Jedna denní hodnota na měřidlo a kalendářní den = **poslední platná** hodnota toho dne.
+2. Uchování **bez časového omezení**.
+3. Žádné hodinové řady pro web.
+4. Den bez nového platného odečtu → **převzatá** poslední známá platná hodnota (carry-forward); **nesmí** být nula jako náhrada chybějícího odečtu.
+5. Převzatá hodnota MUST být odlišitelná od **nově přijatého** odečtu (původ + kvalita).
+6. Neplatný telegram / neplatný odečet MUST NOT přepsat poslední platnou hodnotu.
+7. Spotřeba z denních hodnot MUST NOT vytvářet falešné skoky (včetně výměn dle R31).
+
+**Pojmy:** poslední platná hodnota · nově přijatý odečet · hodnota převzatá z předchozího dne — nesměšovat.
+
+**Nesoulad:** současný sloupcový návrh výše ještě nemá explicitní provenienci převzaté hodnoty; tabulka není v migracích 0001–0007; denní uzávěrka není implementovaná. Do sladění schema platí R39 jako cíl ([decisions.md](decisions.md) R39).
+
 ## Provoz a audit
 
 ### `device_telemetry` (měsíční partitions, 36 měsíců)
@@ -752,7 +790,7 @@ Společný ingest nejprve vytvoří `ingest_payload_items` a po vyhodnocení `in
 | `ingest_payloads`, `ingest_payload_items`, `ingest_receipts` | 36 měsíců stáří měsíce přijetí (`received_at` nebo `server_received_at`) | odpojení a smazání partition. Položky dřív než jejich payload |
 | `device_telemetry` | 36 měsíců stáří měsíce `received_at` | odpojení a smazání partition |
 | `ingest_dedup_candidates`, `ingest_rejections`, `decoded_observations` | 24 měsíců stáří měsíce přijetí | odpojení a smazání partition. Položky dřív než jejich payload |
-| `raw_telegrams` | 24 měsíců stáří měsíce kotvy | odpojení a smazání partition. Pozdější příjem tuto dobu neprodlužuje |
+| `raw_telegrams` | SQL/historie: 24 měsíců unikátů; **R39 platné:** poslední za den / **36 měsíců** | dnes partition dle 24 měsíců; denní 36m sada neimplementována |
 | `ingest_fragment_sets` | 24 měsíců od `first_received_at`, ale ne dřív než poslední fragment | `DELETE` až když na sadu žádný fragment neukazuje |
 | `ingest_fragments` | 24 měsíců od `received_at` | `DELETE` dřív než sada |
 | `device_events` | 12 měsíců stáří měsíce `received_at` | odpojení a smazání partition. `partition_month` je měsíc UTC hodnoty `received_at` |
@@ -822,7 +860,7 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
-- Stav k 20. 11. 2026, migrace `0001_ingest_schema`: implementováno a izolovaně otestováno na prázdné PostgreSQL 19.0. `alembic upgrade head` a `alembic check` prošly na dvou samostatných prázdných databázích. `test.sh` databázi nespouští. Živý běh je `app/backend/tests/isolated-schema-test.sh`. K 21. 11. 2026 přidává `0003_retention` protokol `retention_log` a proceduru `sjv_retain_ingest_month`. K 27. 11. 2026 je head `0004_receipt_status_update`: pouze `GRANT UPDATE (status) ON ingest_receipts TO sjv_collector` pro R20 větev `evaluate_item`; tabulky a constrainty nemění. Bez 0004 nesmí jít do provozu evaluator, který `status` při `duplicate_delivery` aktualizuje.
+- **Aktuální head (kód 2026-12-02):** `0007_source_time_uint` (řetěz `0001`…`0007`; detail v [INSTALLATION.md](../INSTALLATION.md)). Historie: k 20. 11. 2026 byla jen `0001_ingest_schema` (izolovaně otestováno na prázdné PostgreSQL 19.0). K 21. 11. 2026 přibyla `0003_retention` (`retention_log`, `sjv_retain_ingest_month`). K 27. 11. 2026 byla `0004_receipt_status_update` (`GRANT UPDATE (status)` na `ingest_receipts` pro R20); bez ní nesmí jít do provozu evaluator, který `status` při `duplicate_delivery` aktualizuje. Následují `0005_receipt_content_mismatch`, `0006_esp_o4b`, `0007_source_time_uint`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh` (v dokumentačním auditu 2. 12. 2026 nespouštěn).
 - Migrace obsahuje ingest a referenční tabulky, bez kterých tento rozsah nedrží: `source_streams`, `meters`, `meter_external_ids`, `devices`, `device_external_ids`, `device_firmware_history`, `device_capabilities`, `device_credentials`, `device_boots`, `ingest_endpoints`, `endpoint_credentials`, `ingest_sources`, `ingest_payloads`, `ingest_receipts`, `ingest_message_keys`, `raw_telegrams`, `telegram_dedup_keys`, `ingest_dedup_candidates`, `ingest_fragment_sets`, `ingest_fragments`, `ingest_rejections`, `unknown_meter_sightings`, `decoded_observations`, `decode_queue`, `meter_readings`, `reading_provenance` a `device_events`. `device_telemetry` v této existující migraci není; její tabulka, partitions, constrainty a granty jsou cílovou částí návrhu R36 a nejsou tímto dokumentem vydávány za implementované.
 - Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `meter_daily_values`, `device_placements`, notifikace, audit ani sessions. Návrh těchto tabulek se nemění.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.

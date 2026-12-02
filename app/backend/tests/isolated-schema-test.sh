@@ -1485,6 +1485,17 @@ migrate() {
     if [[ "${source_time_uint_status}" -ne 0 ]]; then
         exit "${source_time_uint_status}"
     fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/meter-daily-values-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/meter_daily_values_tests.py
+    local meter_daily_values_status=$?
+    set -e
+    show_log "${TEST_ROOT}/meter-daily-values-${database}.log"
+    if [[ "${meter_daily_values_status}" -ne 0 ]]; then
+        exit "${meter_daily_values_status}"
+    fi
     # Mode should already be 600 after each docker run; enforce before delete.
     if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then
         chmod 600 "${urlfile}"

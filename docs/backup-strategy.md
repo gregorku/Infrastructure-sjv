@@ -1,6 +1,26 @@
 # Strategie zálohování
 
 Zálohování je kritická část projektu. Projekt nelze označit za dokončený bez úspěšného testu obnovy a bez měřeného DR testu, který splní RTO.
+Závazný rámec dvou umístění a rozlišení stavů ověření: **R39** v [decisions.md](decisions.md) a [data-contract.md](data-contract.md). Aktuální provozní stav: [project-state.md](project-state.md).
+
+## Dvě záložní umístění
+
+### A. Provozovaný VPS — lokální strom
+
+- **Cesta:** `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR` v `scripts/config.sh` a `.env.example`).
+- **Účel:** pgBackRest repo, lokální přípravy (`preparations/`), layout pro dumpy a soubory stacku.
+- **Ověřeno v kódu/docs:** cesta, layout, skripty `backup.sh` / `sjv-backup`, Compose mounty.
+- **Neověřeno provozně:** úspěšný denní Restic z tohoto stromu na VPS; produkční obnova.
+
+### B. Samostatný PC server — vzdálená Restic kopie
+
+- **Účel:** šifrovaná kopie mimo disk VPS (3-2-1 „mimo lokalitu“).
+- **Doložený návrh:** `domaPcServer` + MikroTik DNAT (E5) + `rest-server --append-only` (E6); klient VPS `sjv-backup`.
+- **Příklad URL v dokumentaci** (`rest:https://infrastructure-sjv@10.100.101.12:8000/…`) je **vzor**, ne potvrzená produkční adresa.
+- **Neověřeno / k doplnění:** LAN IP PC, porty, že rest-server běží, úspěšný přenos, ověřená obnova ze vzdálené kopie.
+- **Mimo správu projektu (rozhodnutí 4):** případná další domácí kopie nad rámec rest-server cíle.
+
+Stavy: infrastruktura připravena ≠ záloha nakonfigurována ≠ záloha úspěšně provedena ≠ obnova ověřena. Snapshot ≠ úspěch.
 
 ## Cíle
 
@@ -227,7 +247,7 @@ restic prune
 
 - Snapshot `daily` obsahuje celý repozitář pgBackRest včetně WAL do svého pořízení. Z denního, týdenního nebo měsíčního snapshotu lze obnovit stav kdykoli v okně PITR, které repozitář tehdy měl.
 - Snapshoty `wal` slouží jen k RPO posledních 48 hodin. Starší body pokrývají snapshoty `daily`.
-- Roční snapshoty drží 3 roky i data, která DB podle retence už smazala (telegramy po 24 měsících). Musí to být v záznamech o zpracování.
+- Roční snapshoty drží 3 roky i data, která DB podle retence už smazala (dnes SQL maže `raw_telegrams` po 24 měsících; R39 cíl je poslední denní telegram / 36 měsíců — viz [data-contract.md](data-contract.md)). Musí to být v záznamech o zpracování.
 
 ## Obnovovací sada (nezávislá na VPS)
 

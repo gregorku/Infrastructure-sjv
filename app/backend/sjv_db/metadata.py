@@ -806,6 +806,38 @@ meter_readings = Table(
     Index("ix_meter_readings_measured_at_brin", "measured_at", postgresql_using="brin"),
 )
 
+# Created by revision 0008_meter_daily_values (skipped in 0001 like payload_items).
+meter_daily_values = Table(
+    "meter_daily_values",
+    metadata,
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("value", Numeric(18, 6), nullable=False),
+    Column("value_origin", Text, nullable=False),
+    Column("quality", Text, nullable=False),
+    Column("source_reading_id", BigInteger, ForeignKey("meter_readings.id"), nullable=False),
+    Column("carried_from_day", Date),
+    Column("measured_at", TZ),
+    Column("unit", Text),
+    Column("quantity", Text),
+    Column("computed_at", TZ, nullable=False),
+    Column("computation_reason", Text, nullable=False),
+    Column("row_version", Integer, nullable=False, server_default=text("1")),
+    CheckConstraint("quality = 'valid'", name="quality"),
+    _enum("value_origin", ("observed", "carried_forward")),
+    CheckConstraint(
+        "("
+        "value_origin = 'observed' AND carried_from_day IS NULL"
+        ") OR ("
+        "value_origin = 'carried_forward' AND carried_from_day IS NOT NULL "
+        "AND carried_from_day < day"
+        ")",
+        name="provenance",
+    ),
+    CheckConstraint("row_version > 0", name="row_version"),
+    Index("ix_meter_daily_values_source_reading_id", "source_reading_id"),
+)
+
 reading_provenance = Table(
     "reading_provenance",
     metadata,

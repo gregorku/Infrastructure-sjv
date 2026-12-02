@@ -2,6 +2,8 @@
 
 Příručka říká, co se dnes na VPS skutečně spouští, v jakém pořadí a jak poznat, že krok doběhl. Podrobnosti adresářů, politiky `.env`, CrowdSec a ověřené obnovy pgBackRest jsou v [docs/operations.md](docs/operations.md). Tahle stránka je neopakuje.
 
+Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datový kontrakt (R39): [docs/data-contract.md](docs/data-contract.md).
+
 Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je; produkční aplikační služby (backend, web, collector, …) v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
 
 ## A. Přehled
@@ -280,9 +282,9 @@ SJV_DATABASE_URL="…" alembic -c alembic.ini upgrade head
 SJV_DATABASE_URL="…" alembic -c alembic.ini check
 ```
 
-Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek `0004_receipt_status_update`. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
+Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek `0007_source_time_uint`. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
 
-Řetěz revizí:
+Řetěz revizí (aktuální head = poslední řádek):
 
 | Revize | Předchůdce | Co přidává |
 | --- | --- | --- |
@@ -290,10 +292,13 @@ Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři n
 | `0002_payload_items` | `0001_ingest_schema` | položky obálky `ingest_payload_items` |
 | `0003_retention` | `0002_payload_items` | `retention_log` a retenční procedury |
 | `0004_receipt_status_update` | `0003_retention` | `GRANT UPDATE (status)` na `ingest_receipts` pro `sjv_collector` (R20 větev `evaluate_item`) |
+| `0005_receipt_content_mismatch` | `0004_receipt_status_update` | povolený stav `content_mismatch` na `ingest_receipts.status` (R37-O1) |
+| `0006_esp_o4b` | `0005_receipt_content_mismatch` | O4-B: ESP `proof_basis` whitelist, uint rozsahy, P4 DEFINER helpery |
+| `0007_source_time_uint` | `0006_esp_o4b` | typy/CHECK `age_ms` / `tx_boot` / `tx_uptime_ms` dle Python uint32/uint64 |
 
-Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez této migrace selže R20 větev evaluatoru, která při opakovaném doručení zapisuje `receipt_status = duplicate_delivery`. Proto musí být `alembic upgrade head` (včetně 0004) dokončená **před** nasazením kódu `evaluate_item`, který R20 UPDATE používá. Pořadí zůstává: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
+Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. Head zůstává `0007_source_time_uint`: `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE a O4-B/uint kontroly používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
 
-Všechny čtyři revize mají `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
+Všech sedm revizí má `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
 
 `alembic check` v izolovaném běhu porovná metadata s databází po `upgrade head`. Na VPS ho nemá co spustit, dokud nebude běžící PostgreSQL a ručně předané `SJV_DATABASE_URL`.
 

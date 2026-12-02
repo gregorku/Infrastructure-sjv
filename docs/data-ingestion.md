@@ -1,6 +1,6 @@
 # Příjem dat
 
-PostgreSQL je jediný dlouhodobý zdroj pravdy pro data SJV (rozhodnutí 15–30 a R31 v [decisions.md](decisions.md)). Každý vstup skončí v modelu z [database-design.md](database-design.md). Adaptér výrobce data jen převede na interní kontrakt. Tabulka odečtů pro ACRIOS ani pro jiný transport nevzniká.
+PostgreSQL je jediný dlouhodobý zdroj pravdy pro data SJV (rozhodnutí 15–30, R31 a **R39** v [decisions.md](decisions.md)). Data MUST zůstat dlouhodobě použitelná nezávisle na konkrétním zařízení, transportu, backendu nebo UI. Změna příjmu či zobrazení MUST NOT zničit již uložená data. **Trvalá reference polí, wire a transportu:** [data-contract.md](data-contract.md). Každý vstup skončí v modelu z [database-design.md](database-design.md). Adaptér výrobce data jen převede na interní kontrakt. Tabulka odečtů pro ACRIOS ani pro jiný transport nevzniká.
 
 ACRIOS je podporovaný integrační partner. Konkrétní model, revize hardwaru a transport nejsou vybrané. Návrh nepředpokládá, že všechny modely ACRIOS umí stejné formáty nebo protokoly. Dokud to neověří PoC ([implementation-plan.md](implementation-plan.md)), platí pro ACRIOS jen pravidla společná všem zdrojům.
 
@@ -8,7 +8,28 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-K 20. 11. 2026 je v PostgreSQL jen schéma migrace `0001_ingest_schema`. MQTT klient, HTTPS API, worker a dekodér nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (2026-12-02):** `0007_source_time_uint` (řetěz 0001–0007; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+
+## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
+
+Tato pravidla doplňují existující ingest kontrakt; nemění wire formát ESP ani tabulky 0001–0007.
+
+1. Do spotřeby a denní historie vstupuje jen **platný** kumulativní odečet. Neplatný / invalid telegram MUST NOT přepsat **poslední platnou hodnotu**.
+2. Pro web: jedna hodnota na měřidlo a kalendářní den (`Europe/Prague`) = poslední platná hodnota toho dne; **bez** hodinové historie.
+3. Den bez nového platného odečtu: zapsat **hodnotu převzatou** z poslední známé platné hodnoty. Nulu jako náhradu chybějícího odečtu **nezapisovat**.
+4. V dokumentaci i datech rozlišovat:
+   - **poslední platná hodnota** (stav měřidla platný pro spotřebu),
+   - **nově přijatý odečet** (vznikl z doručených dat daného dne),
+   - **hodnota převzatá z předchozího dne** (carry-forward; jiný původ/kvalita než nový odečet).
+5. Spotřeba z denních hodnot MUST respektovat skutečné stavy měřidla (žádné falešné skoky; výměny dle R31).
+
+**Stav:** denní uzávěrka a tabulka `meter_daily_values` **nejsou** v současné implementaci; R39 je závazný cíl ([database-design.md](database-design.md), sekce `meter_daily_values`).
+
+### Původní wM-Bus telegramy (R39 vs současný kontrakt)
+
+- Ingest kontrakt ukládá původní binární rámec do `raw_telegrams.canonical_frame` (kde rámec existuje) a deduplikuje v okně — **ne** „jen poslední za den“.
+- **Historie:** původně všechny telegramy / 24 měsíců. **Platné R39:** poslední telegram měřidla za kalendářní den / **36 měsíců**; binární payload + metadata ([data-contract.md](data-contract.md)).
+- Současná retence SQL/návrh: unikáty / **24 měsíců** kotvy. To je **nesoulad** s R39; SQL se zde nemění.
 
 ## Vstupní zdroje
 
@@ -197,7 +218,7 @@ Postup podle priority:
 | `captured_at_est` starší než `INGEST_MAX_MESSAGE_AGE` (30 dní) | `too_old` |
 | `rx.unix_ms` (NTP) a odhad z epochy se liší víc než tolerance | platí epocha, příznak `clock_disagreement`, událost |
 
-`partition_month` příjmu, payloadu tohoto příjmu a `decoded_observations` je měsíc `server_received_at` nebo `received_at`. `partition_month` telegramu je měsíc kotvy. `partition_month` události zařízení je měsíc `received_at` v UTC a `occurred_at` ho neurčuje. Příjem z prosince 2028, který odkazuje na telegram z ledna 2027, leží v prosinci 2028. Lednová identita telegramu je ve sloupcích `raw_telegram_id` a `raw_partition_month` a není to cizí klíč. Retence payloadu, položek a příjmu je 36 měsíců od prosince 2028; retence telegramu a dekódovaného pozorování je 24 měsíců od jejich měsíce. Limity stáří a budoucnosti dál rozhodují, jestli z příjmu smí vzniknout odečet. Neříkají, do které partition se příjem uloží.
+`partition_month` příjmu, payloadu tohoto příjmu a `decoded_observations` je měsíc `server_received_at` nebo `received_at`. `partition_month` telegramu je měsíc kotvy. `partition_month` události zařízení je měsíc `received_at` v UTC a `occurred_at` ho neurčuje. Příjem z prosince 2028, který odkazuje na telegram z ledna 2027, leží v prosinci 2028. Lednová identita telegramu je ve sloupcích `raw_telegram_id` a `raw_partition_month` a není to cizí klíč. Retence payloadu, položek a příjmu je v dokumentaci 36 měsíců od měsíce přijetí; **SQL retence `raw_telegrams` / pozorování je dnes 24 měsíců** (historické pravidlo / kód). **Platné R39** pro telegramy: poslední za den / **36 měsíců** — v SQL zatím **neimplementováno** ([data-contract.md](data-contract.md)). Limity stáří a budoucnosti dál rozhodují, jestli z příjmu smí vzniknout odečet. Neříkají, do které partition se příjem uloží.
 
 ### Replay
 

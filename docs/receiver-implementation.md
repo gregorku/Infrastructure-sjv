@@ -7,7 +7,8 @@ projektu stále označuje firmware, MQTT klient, HTTPS API a collector jako
 neimplementované.
 
 Závazné hodnoty protokolu jsou v
-[data-ingestion.md](data-ingestion.md). Bezpečnostní omezení jsou v
+[data-ingestion.md](data-ingestion.md). **Datový kontrakt a požadavky na HW/firmware:**
+[data-contract.md](data-contract.md). Bezpečnostní omezení jsou v
 [security.md](security.md), schválená rozhodnutí v
 [decisions.md](decisions.md) a pořadí širší implementace v
 [implementation-plan.md](implementation-plan.md).

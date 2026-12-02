@@ -2,7 +2,7 @@
 
 Pouze návrh. Firmware se zatím neimplementuje. Umístění (`app/firmware/` nebo samostatný repozitář) se rozhodne při schválení implementace.
 
-Protokol (topics, formát zpráv, ACK, config) je závazně popsaný v [data-ingestion.md](data-ingestion.md). Tento dokument popisuje jen chování vlastního ESP.
+Protokol (topics, formát zpráv, ACK, config) je závazně popsaný v [data-ingestion.md](data-ingestion.md). **Trvalá reference datového kontraktu a požadavků na přijímač:** [data-contract.md](data-contract.md). Tento dokument popisuje jen chování vlastního ESP.
 
 ## Místo v datové architektuře
 

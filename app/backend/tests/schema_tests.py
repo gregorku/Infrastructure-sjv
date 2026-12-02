@@ -35,6 +35,7 @@ TABLES = (
     "decoded_observations",
     "decode_queue",
     "meter_readings",
+    "meter_daily_values",
     "reading_provenance",
     "device_events",
     "retention_log",
@@ -108,7 +109,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0007_source_time_uint",):
+        if version != ("0008_meter_daily_values",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 

@@ -2,10 +2,11 @@
 
 Infrastructure-sjv je samostatný Docker Compose stack pro informační systém SJV. Veřejné jméno je `SJV_DOMAIN` v runtime `.env`. Běží v Incus kontejneru `sjv-monitoring` na VPS `netcupVPSServer`. Nezávisí na Nextcloudu, Home Assistantu, Authentiku ani Vaultwardenu. Aplikace je jen informační, bez rozúčtování nákladů.
 
-PostgreSQL je centrální a jediný dlouhodobý zdroj pravdy (rozhodnutí 15 v [decisions.md](decisions.md)). ESP, ACRIOS i každý další vstup končí ve stejném modelu. ACRIOS je integrační partner. Konkrétní model a protokol nejsou vybrané a schéma na nich nezávisí.
+PostgreSQL je centrální a jediný dlouhodobý zdroj pravdy (rozhodnutí 15 a **R39** v [decisions.md](decisions.md)). Data jsou nejcennější aktivum: MUST zůstat dlouhodobě použitelná **nezávisle** na konkrétním zařízení, koncentrátoru, transportu, backendu, DB klientu nebo webovém UI. Změna příjmu, zpracování nebo zobrazení MUST NOT znemožnit využití již uložených dat ani vést ke ztrátě původních údajů. ESP, ACRIOS i každý další vstup končí ve stejném modelu. ACRIOS je integrační partner. Konkrétní model a protokol nejsou vybrané a schéma na nich nezávisí.
 
 Související dokumenty:
 
+- **datový kontrakt (začni zde při změně dat/HW/firmware/transportu/DB/UI):** [data-contract.md](data-contract.md)
 - rozhodnutí: [decisions.md](decisions.md)
 - datový model: [database-design.md](database-design.md)
 - příjem dat a deduplikace: [data-ingestion.md](data-ingestion.md)
@@ -275,7 +276,10 @@ Cesty výše jsou kontrakt vlastního ESP a ručního importu přes administraci
 | CrowdSec | `/docker-data/infrastructure-sjv/crowdsec/data` |
 | Hlavní klíč aplikace (KEK) | `/docker-data/infrastructure-sjv/secrets/app-kek` |
 | Stav skriptů | `/docker-data/infrastructure-sjv/state/` |
-| Lokální zálohy | `/docker-data/backups/infrastructure-sjv/{pgbackrest,dumps,files}` |
+| Lokální zálohy (umístění A) | `/docker-data/backups/infrastructure-sjv/` (`pgbackrest`, `preparations`, layout `dumps`/`files`) — `BACKUP_LOCAL_DIR` |
+| Vzdálená Restic kopie (umístění B) | append-only `rest-server` na `domaPcServer` přes WireGuard + DNAT (E5/E6); konkrétní LAN IP/porty **k doplnění** |
+
+Dvě záložní umístění a stavy ověření: [backup-strategy.md](backup-strategy.md#dvě-záložní-umístění), [operations.md](operations.md#dvě-záložní-umístění), R39.
 
 ## Image a verze
 
@@ -306,11 +310,13 @@ Databáze, migrace a další služby se do tohoto pořadí doplní ve svých eta
 
 ## Plánované úlohy (systemd timers)
 
-Unit soubory budou v `configs/systemd/` a instaluje je `init.sh`. Každý skript drží `flock` a zapisuje stav do `state/<úloha>.json`.
+**Poznámka (2026-12-02):** Denní a WAL Restic dnes řídí **in-container** `sjv-backup supervise`, ne host systemd timery níže. Následující tabulka je historický / budoucí návrh; skripty `backup-remote.sh`, `backup-verify.sh`, `restore.sh`, `maintenance.sh` v `scripts/` **nejsou**. Rotace Traefik `access.log`: návrh v `ops/systemd/`, ne v `configs/systemd/`.
+
+Unit soubory (návrh) měly být v `configs/systemd/` a instalovat je `init.sh`. Každý skript drží `flock` a zapisuje stav do `state/<úloha>.json`.
 
 | Timer | Interval | Skript | Zámek |
 | --- | --- | --- | --- |
-| `sjv-backup.timer` | denně (full v neděli, jinak diff) | `backup.sh` včetně snapshotu `daily` | `backup.lock`, při expire `repo.lock` exkluzivně |
+| `sjv-backup.timer` | denně (full v neděli, jinak diff) | historický návrh: host `backup.sh` + snapshot `daily` — **dnes** příprava = `scripts/backup.sh`, snapshot = `sjv-backup` | `backup.lock`, při expire `repo.lock` exkluzivně |
 | `sjv-backup-remote.timer` | každých 5 min | `backup-remote.sh --wal` | `remote.lock`, `repo.lock` sdíleně |
 | `sjv-backup-verify.timer` | týdně | `backup-verify.sh` | `verify.lock` |
 | `sjv-restore-test.timer` | měsíčně | `restore-test.sh --source remote` | `restore-test.lock` |

@@ -1,6 +1,44 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL se při deployi nespouští. Mosquitto dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (deploy ho nespouští; broker a PEM preflight jsou další krok). Aplikace a `restore.sh` zatím nejsou.
+Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (PEM preflight a start brokeru jsou další krok). Zdroj `app/backend` existuje; produkční aplikační služby v Compose a `restore.sh` zatím nejsou.
+
+Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
+
+## Git checkout vs runtime
+
+| Role | Typická cesta | Obsah |
+| --- | --- | --- |
+| Git checkout | `/incus-dir/git/Infrastructure-sjv` (konvence) | Zdroje, skripty, šablony Compose; **ne** runtime `.env` |
+| Runtime stack | `/docker-data/stacks/infrastructure-sjv` | Kopie Compose/configs/build contextů, runtime `.env` |
+| Persistentní data | `/docker-data/infrastructure-sjv` | Traefik, CrowdSec, PGDATA, Mosquitto data/certs, state, secrets |
+| Lokální zálohy (umístění A) | `/docker-data/backups/infrastructure-sjv` | `pgbackrest/`, `preparations/`, layout `dumps/`, `files/` (`BACKUP_LOCAL_DIR`) |
+
+`init.sh` synchronizuje stack **ze** checkoutu **do** `/docker-data/stacks/...`. Skripty se spouští z checkoutu a pracují s cestami z `config.sh` / runtime `.env` (`DATA_DIR`, `BACKUP_LOCAL_DIR`).
+
+## Dvě záložní umístění
+
+Rozlišovat: připravená infrastruktura · nakonfigurovaná záloha · úspěšně provedená záloha · ověřená obnova. Adresář ani Restic snapshot samy o sobě úspěch neznamenají (R39).
+
+### A. Provozovaný VPS
+
+| Položka | Hodnota | Ověření |
+| --- | --- | --- |
+| Cesta | `/docker-data/backups/infrastructure-sjv` | Doloženo: `scripts/config.sh` (`BACKUP_LOCAL_DIR`), `.env.example`, validace `check-env.sh`, Compose `30-backup.yml` mounty `${BACKUP_LOCAL_DIR}/…` |
+| Obsah | `pgbackrest/`, `preparations/` (+ layout `dumps/`, `files/`) | Layout zakládá `init.sh`; denní Restic čte `pgbackrest` + `preparations/<id>` |
+| Provozní denní úspěch | — | **Neověřeno** / report selhání 0 souborů (2. 12. 2026) |
+| Obnova z lokálního stromu na VPS | izolovaný pgBackRest test 20. 11. 2026 mimo `/docker-data` | Produkční obnova na VPS **neověřena**; `restore.sh` chybí |
+
+### B. Samostatný PC server (`domaPcServer`)
+
+| Položka | Co je doloženo | Co není doloženo / k doplnění |
+| --- | --- | --- |
+| Role | Vzdálený append-only `rest-server` jako cíl Restic (rozhodnutí 3; E5/E6) | Konkrétní LAN IP, porty `<P>`/`<P2>` |
+| Přenos | Návrh: VPS `sjv-backup` → WireGuard → MikroTik DNAT → rest-server TLS + htpasswd | Že tunel a DNAT na živém PC běží; úspěšný přenos s >0 soubory |
+| Konfigurace klienta | Proměnné `RESTIC_REPOSITORY`, `RESTIC_REST_PASSWORD`; soubory `restic-rest-server.crt`, `restic-key-password` | Naplněné produkční hodnoty v runtime `.env` tohoto auditu |
+| forget/prune | Dle návrhu jen na domácím serveru, ne z VPS | Provozní běh na PC **neověřen** |
+| Obnova ze vzdálené kopie | Návrh v backup-strategy | **Neověřeno**; produkční `restore.sh` chybí |
+
+Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure-sjv **nespravuje**.
 
 ## Předpoklady
 
@@ -26,7 +64,7 @@ Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné př�
 | `/docker-data/infrastructure-sjv/postgresql` | 2770, vlastník root, skupina 999 při instalaci rootem | mount `/var/lib/postgresql`. Data jsou v `19/docker` podle oficiálního image |
 | `/docker-data/infrastructure-sjv/mosquitto/data` | 700, vlastník 1883:1883 při instalaci rootem | `dynamic-security.json` (0640 root:1883) a SQLite persistence; JSON zakládá `init-mosquitto-dynsec.sh`, není v Gitu |
 | `/docker-data/infrastructure-sjv/mosquitto/certs` | 700, vlastník 1883:1883 při instalaci rootem | TLS PEM (cert-sync / preflight mimo M1.2b) |
-| `/docker-data/backups/infrastructure-sjv` | 700 | lokální zálohy: `pgbackrest/` a `preparations/` |
+| `/docker-data/backups/infrastructure-sjv` | 700 | lokální zálohy: `pgbackrest/`, `preparations/`; `init.sh` zakládá i `dumps/` a `files/` (nejsou mountem `sjv-backup`) |
 | `/docker-data/backups/infrastructure-sjv/preparations` | 700 | immutable přípravy, marker `current` a manifesty |
 | `/docker-data/backups/infrastructure-sjv/pgbackrest` | 2770, vlastník root, skupina 999 při instalaci rootem | repozitář pgBackRest. Rodičovský adresář záloh zůstává 700 |
 | `/docker-data/infrastructure-sjv/backup-locks` | 700 | zámky `sjv-backup` a budoucí lokální zálohy |
@@ -43,9 +81,9 @@ Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné př�
 4. `sudo ./scripts/check-env.sh` musí skončit bez chyb. Varování (například chybějící vzdálená záloha) je třeba vědomě přijmout.
 5. `sudo ./scripts/create-dashboard-user.sh` uloží heslo dashboardu. Bez tohoto kroku se dashboard nepublikuje.
 6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí čtyři sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
-7. `sudo ./scripts/init-backup.sh` založí současný vzdálený repozitář, když je v `.env` vyplněný a ještě neexistuje. Prázdný `RESTIC_REPOSITORY` skončí úspěchem a Docker nespustí. Neúplné heslo, klíč nebo certifikát jsou chyba a Docker se nespustí. Chyba připojení, TLS, HTTP 401 nebo hesla klíče repozitář nezaloží a skript skončí chybou. Jednorázový kontejner se smaže. Plánovač se nespustí.
+7. `sudo ./scripts/init-backup.sh` založí současný vzdálený repozitář, když je v `.env` vyplněný a ještě neexistuje (`compose run --build --rm --no-deps sjv-backup init-repository`). Prázdný `RESTIC_REPOSITORY` skončí úspěchem a Docker nespustí. Neúplné heslo, klíč nebo certifikát jsou chyba a Docker se nespustí. Chyba připojení, TLS, HTTP 401 nebo hesla klíče repozitář nezaloží a skript skončí chybou. Jednorázový kontejner se smaže. **Není to start plánovače** — trvalý `sjv-backup` už běží z kroku 6 a tímto se nerestartuje. Inicializace repozitáře nepatří do `init.sh` ani `post-deploy.sh`.
 8. `sudo ./scripts/post-deploy.sh` zaregistruje bouncer klíč u CrowdSec, znovu vykreslí middleware a v případě potřeby restartuje Traefik. Klíč se nevypisuje.
-9. Až bude Mosquitto připraven ke startu: `sudo ./scripts/init-mosquitto-dynsec.sh` jednou vytvoří `dynamic-security.json` z runtime MQTT účtů (hashe přes připnutý `MOSQUITTO_IMAGE`). Existující validní soubor nepřepisuje. PEM preflight a `sjv-mosquitto` up jsou samostatné kroky mimo tento bootstrap; `deploy.sh` je nespouští.
+9. Až bude Mosquitto připraven ke startu: `sudo ./scripts/init-mosquitto-dynsec.sh` jednou vytvoří `dynamic-security.json` z runtime MQTT účtů (hashe přes připnutý `MOSQUITTO_IMAGE`). Existující validní soubor nepřepisuje. PEM preflight a `docker compose up -d sjv-mosquitto` jsou samostatné kroky; `deploy.sh` broker nespouští.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 
@@ -165,9 +203,24 @@ Postup ověřený izolovaným testem. Obnova zapisovala do vlastního prázdnéh
 
 PITR na zvolený čas, `pgbackrest verify`, obnova ze vzdáleného Restic snapshotu a skript `restore.sh` součástí tohoto testu nebyly.
 
-## Mimo rozsah B1b
+## Spouštění a diagnostika služeb
 
-- Produkční data a vzdálené spojení nebyly v této etapě spuštěny. `restore.sh`, Mosquitto, FastAPI, React, wmbusmeters a firmware zatím nejsou. Offline testy používají pouze stuby.
-- Trvalý plánovač `sjv-backup` a jeho nasazení na VPS. Prvotní `init-backup.sh` současného repozitáře je součást instalace. Obnova po kompromitaci zakládá nový repozitář a nové šifrovací heslo. `restic init` z něj založí jeden klíč ze souboru `restic-key-password`. Pojmenované klíče nejsou implementované.
-- Instalace systemd jednotek. Návrh timeru pro access log v repozitáři není nasazení.
-- Jakékoli změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).
+| Akce | Příkaz / poznámka |
+| --- | --- |
+| Nasazení edge + plánovač | `sudo ./scripts/deploy.sh` → `traefik`, `crowdsec`, `sjv-backup` |
+| Jen vykreslení | `sudo ./scripts/deploy.sh --render-only` |
+| Init vzdáleného Restic | `sudo ./scripts/init-backup.sh` (jednorázový `run … init-repository`) |
+| Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
+| Logy plánovače | `docker logs sjv-backup` |
+| Stav zálohy | soubory `state/sjv-backup-*.json` pod `DATA_DIR` |
+| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh` — ruční `up` jen po vědomém rozhodnutí |
+
+Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`.
+
+## Mimo aktuální provozní rozsah (B2)
+
+- Produkční `restore.sh`, FastAPI/React, collector, wmbusmeters a ESP firmware v kódu nejsou.
+- Mosquitto a PostgreSQL jsou připravené v Compose, ale nejsou součástí `deploy.sh` start seznamu.
+- Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
+- Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).
+- Obnova po kompromitaci Restic: nový repozitář a nové šifrovací heslo; pojmenované klíče nejsou.

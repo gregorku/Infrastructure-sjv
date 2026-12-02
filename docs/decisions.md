@@ -6,7 +6,7 @@ Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11
 
 | # | Rozhodnutí | Dopad |
 | --- | --- | --- |
-| 1 | PostgreSQL 18.x + pgBackRest pro WAL a PITR | Vlastní image `postgres:18.x` + pgBackRest, sestavovaný lokálně |
+| 1 | PostgreSQL 18.x + pgBackRest pro WAL a PITR (**historický záznam**; aktuální cíl = **PostgreSQL 19.0** dle R33, data na 18 nevznikla) | Původně vlastní image `postgres:18.x` + pgBackRest; dnes `postgres:19.0` + pgBackRest 2.60.1 |
 | 2 | Restic pro šifrované vzdálené zálohy | Snapshoty `daily` (celý repozitář pgBackRest, dumpy, soubory stacku) a `wal` (jen archiv WAL), viz [backup-strategy.md](backup-strategy.md) |
 | 3 | Push na append-only `rest-server` přes WireGuard | VPS zálohy zapisuje a čte, ale nemůže je mazat ani přepsat |
 | 4 | Další záložní kopie na domácím serveru je mimo rozsah projektu | Infrastructure-sjv ji nespravuje a její mechanismus není součástí projektové dokumentace |
@@ -47,7 +47,7 @@ Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11
 | Původní obálky (`ingest_payloads`), položky obálky (`ingest_payload_items`) a příjmy (`ingest_receipts`) | 36 měsíců stáří měsíce přijetí | měsíční partitions. Položky se odpojí dřív než jejich payload |
 | Kandidáti deduplikace (`ingest_dedup_candidates`), odmítnuté obálky (`ingest_rejections`) a dekódovaná pozorování (`decoded_observations`) | 24 měsíců stáří měsíce přijetí | měsíční partitions. Příjem z prosince se nemaže s telegramem z ledna |
 | Normalizovaná telemetrie (`device_telemetry`) | 36 měsíců stáří měsíce `received_at` | měsíční partitions podle UTC `received_at` |
-| Surové telegramy (`raw_telegrams`) | 24 měsíců stáří měsíce kotvy | měsíční partitions. Pozdější příjem tuto dobu neprodlužuje a cizím klíčem ji nedrží |
+| Surové telegramy (`raw_telegrams`) | **Historicky:** všechny telegramy 24 měsíců. **Platné R39:** poslední telegram dne, **36 měsíců**. **SQL dnes:** unikáty / 24 měsíců (nesoulad) | Viz R39 a [data-contract.md](data-contract.md) |
 | Fragmentové sady (`ingest_fragment_sets`) a fragmenty (`ingest_fragments`) | 24 měsíců od `first_received_at` a od `received_at` | bez partitioningu. Nejdřív `DELETE` fragmentů, potom sady, na kterou už žádný fragment neukazuje. Pozdní fragment sadu podrží. Každé doručení fragmentu je vlastní řádek |
 | Události zařízení (`device_events`) | 12 měsíců stáří měsíce `received_at` | měsíční partitions. `partition_month` je měsíc UTC hodnoty `received_at`. `occurred_at` měsíc neurčuje |
 | Audit (`audit_logs`) | dlouhodobě | bez partitioningu, hash řetězec, jen INSERT |
@@ -509,6 +509,95 @@ Pořadí C1–C5: sestavit blob do neaktivního slotu (id, from, to, gen+1, CRC)
 - Layout dual-slot committed blobu a wrap `generation`.
 - O3 **není** implementované, otestované na HW ani „uzavřené“ ve smyslu produkční důvěry bez těchto bodů. Serverová persistence/API/literály administrátorského schválení rotace jsou pod **O4**, ne pod tímto seznamem.
 
+## Doplnění 2. 12. 2026: provozní dokumentace a plánovač záloh
+
+**R38 – `docs/project-state.md` je výchozí bod pro aktuální stav projektu**
+
+Každé pokračování práce (nový chat, nový vývojář) začíná v [project-state.md](project-state.md). Ten odděluje stavy HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO a odkazuje na [implementation-status.md](implementation-status.md), [next-steps.md](next-steps.md) a [troubleshooting.md](troubleshooting.md). Znění R1–R37 se nemění.
+
+**Upřesnění k rozhodnutí 11 (systemd timers):** V etapě B2 denní a WAL Restic řídí in-container `sjv-backup supervise` (`backup/sjv-backup.sh`, spouští `deploy.sh`). Host systemd timery a skripty `backup-remote.sh` / `backup-verify.sh` z původního návrhu **nejsou** v `scripts/`. Rozhodnutí 11 zůstává platné jako dlouhodobý směr pro hostitelské úlohy (cert-sync, maintenance, …), ale **nenahrazuje** současný kontejnerový plánovač Restic. Stav: platné s provozním upřesněním B2.
+
+**Připomenutí R33 / rozhodnutí 1:** Cílová major verze databáze je PostgreSQL **19** (R33). Řádek rozhodnutí 1 (18.x) je historický záznam; data na 18 nevznikla.
+
+## Doplnění 2. 12. 2026: dlouhodobá ochrana dat, denní historie, telegramy, dvě záložní umístění
+
+**R39 – ochrana a dlouhodobá použitelnost dat; denní historie pro web; původní wM-Bus telegramy; dvě záložní umístění**
+
+Znění R1–R38, rozhodnutí 1–32 a R37/O* se **nemění** jako text historie. R39 je závazné doplnění. Kde R39 koliduje s dříve zapsanou retencí `raw_telegrams` (historicky všechny telegramy / 24 měsíců) nebo se schématem `meter_daily_values` bez provenience převzaté hodnoty, platí R39 jako cíl (poslední za den / **36 měsíců**); existující návrh/SQL zůstává, dokud samostatný implementační úkol nesladí schema a procedury. Rozdíly jsou výslovně **nesoulad**, ne tiché přepsání kódu. Trvalá reference kontraktu: [data-contract.md](data-contract.md).
+
+### 1. Ochrana a dlouhodobá použitelnost dat (nejvyšší priorita)
+
+1. Data jsou nejcennějším aktivem systému SJV.
+2. Architektura MUST umožnit dlouhodobé uchování a opětovné využití dat **nezávisle** na konkrétním zařízení, koncentrátoru, transportním protokolu, backendu, databázovém rozhraní nebo webovém rozhraní.
+3. Změna způsobu příjmu, zpracování nebo zobrazování MUST NOT znemožnit využití již uložených dat ani vést ke ztrátě původních údajů.
+4. PostgreSQL zůstává dlouhodobým zdrojem pravdy (rozhodnutí 15). Adaptéry, collector, API a UI jsou vyměnitelné; trvalý model je v DB.
+
+### 2. Denní historie pro web
+
+Závazná pravidla pro uživatelské zobrazení spotřeby / historie měřidel:
+
+1. Pro každé měřidlo uchovávat **jednu denní hodnotu**: poslední **platnou** hodnotu za příslušný kalendářní den (`Europe/Prague`, stejně jako u členství).
+2. Denní historii uchovávat **bez časového omezení** (trvale; odpovídá řádku retence `meter_daily_values`).
+3. **Neukládat** hodinové hodnoty ani hodinový průběh spotřeby pro uživatelské zobrazení.
+4. Pokud v některém dni nepřijde nový platný odečet, **zopakovat** poslední známou platnou hodnotu měřidla (převzatá / carry-forward hodnota).
+5. Převzatá hodnota MUST být odlišitelná od skutečně přijatého odečtu; zachovat informaci o **původu** a **kvalitě** údaje.
+6. **Nikdy** nevkládat nulu jako náhradu chybějícího odečtu.
+7. Neplatný telegram / neplatný odečet MUST NOT přepsat poslední platnou hodnotu.
+8. Výpočet spotřeby MUST respektovat skutečné stavy měřidla a MUST NOT vytvářet falešné spotřeby (včetně hranic výměny měřidla dle R31).
+
+Dokumentace a budoucí implementace MUST rozlišovat tři pojmy:
+
+| Pojem | Význam |
+| --- | --- |
+| Poslední platná hodnota | Poslední kumulativní hodnota měřidla s kvalitou platnou pro spotřebu |
+| Nově přijatý odečet | Odečet vzniklý z skutečně doručených a přijatých dat daného dne |
+| Hodnota převzatá z předchozího dne | Denní řádek bez nového platného odečtu; hodnota zopakovaná, s označeným původem |
+
+**Nesoulad s aktuálním návrhem `meter_daily_values`:** tabulka v [database-design.md](database-design.md) dnes popisuje `first_value` / `last_value` / `reading_count` / `flags`, **bez** výslovného sloupce provenience převzaté hodnoty a bez implementované denní uzávěrky. Tabulka **není** v Alembic migracích 0001–0007. R39 schvaluje pravidla; schema a worker jsou samostatný implementační krok.
+
+### 3. Původní wM-Bus telegramy — historie a platné rozhodnutí
+
+| Fáze | Pravidlo | Platnost |
+| --- | --- | --- |
+| Původní návrh | uchovávat **všechny** přijaté telegramy **24 měsíců** | **historické** (R27/R36 text, SQL) |
+| Pozdější rozhodnutí | uchovávat jen **poslední** telegram měřidla za kalendářní den; retence prodloužena na **36 měsíců** | **aktuálně platné (R39)** |
+
+Závazné (R39):
+
+1. **Poslední** telegram měřidla za kalendářní den (`Europe/Prague` dle ingest modelu).
+2. Retence této denní sady: **36 měsíců**.
+3. Uchovat **původní binární payload** beze změny (`canonical_frame` / rámec), ne jen dekódovanou hodnotu.
+4. Zachovat metadata a provenience pro identifikaci zdroje, času příjmu a opětovné zpracování.
+
+**Nesoulad s SQL / migracemi / retenčními procedurami (beze změny kódu):**
+
+| Tvrzení | Stav |
+| --- | --- |
+| SQL + `retention_tests.py` + starší docs: unikátní telegramy, **24 měsíců** kotvy | stále v kódu |
+| R39: poslední za den, **36 měsíců** | závazný cíl; denní výběr ani 36m retence v SQL **nejsou** |
+| Binární rámec v návrhu `raw_telegrams.canonical_frame` | ano; produkční zápis z collectoru/evaluatoru zatím ne |
+
+Hlavní reference polí a wire: [data-contract.md](data-contract.md).
+
+### 4. Dvě záložní umístění
+
+Projekt rozlišuje dvě oddělená umístění. Samotná existence adresáře nebo Restic snapshotu **není** důkaz úspěšné zálohy ani ověřené obnovy.
+
+#### A. Provozovaný VPS (lokální záložní strom)
+
+- Cesta (framework): `BACKUP_LOCAL_DIR` = `/docker-data/backups/infrastructure-sjv` (`scripts/config.sh`, `.env.example`, validace `check-env.sh`).
+- Obsah dle layoutu: `pgbackrest/`, `preparations/`, `dumps/`, `files/` (příprava publikuje pod `preparations/<id>`; denní Restic čte `pgbackrest` + přípravu, ne kořenové `dumps`/`files` mounty kontejneru).
+- Stav: adresářová struktura a skripty **implementovány**; provozní denní úspěch a obnova na VPS **neověřeny** (viz [project-state.md](project-state.md)).
+
+#### B. Samostatný PC server (vzdálená Restic kopie)
+
+- Účel: vzdálená šifrovaná kopie mimo disk VPS (rozhodnutí 3: push na append-only `rest-server` přes WireGuard).
+- Doloženo v dokumentaci / návrhu: cíl `domaPcServer`, DNAT na MikroTiku (E5), služba `rest-server` s `--append-only` / `--private-repos` (E6), klient `sjv-backup` na VPS (`RESTIC_REPOSITORY`, `RESTIC_REST_PASSWORD`, `restic-rest-server.crt`, `restic-key-password`).
+- **K doplnění / neověřeno v tomto checkoutu:** konkrétní LAN IP `domaPcServer`, porty `<P>` / `<P2>`, že rest-server na PC skutečně běží, že `RESTIC_REPOSITORY` na VPS míří na živý cíl, úspěšný přenos s nenulovými soubory, ověřená obnova ze vzdálené kopie.
+- Rozhodnutí 4 (další záložní kopie na domácím serveru **mimo** správu Infrastructure-sjv) se nemění: jde o případnou další kopii nad rámec rest-server cíle, ne o popření umístění B.
+
+Rozlišovat vždy: připravená infrastruktura · nakonfigurovaná záloha · úspěšně provedená záloha · ověřená obnova.
+
 ## Otevřené body
 
 Hodnoty, které nejsou známé, se nedoplňují odhadem.
@@ -536,10 +625,12 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | Kam se uloží odchozí token platformy | R34 přiřazuje `secret_enc` jen `dtls_psk`. Nový sloupec pro token platformy se nezakládá |
 | Přesná relační vazba `device_telemetry` na `ingest_receipts` | R36 určuje pořadí společného ingestu a používá existující `ingest_message_keys`, ale neschvaluje nový složený cizí klíč ani kopii celé ingest identity v telemetrii. Je třeba rozhodnout mezi dohledatelnou vazbou na `(receipt_id, receipt_partition_month)` a uložením celé identity `(ingest_source_id, msg_key_namespace, msg_key, item_index)` |
 | Závazné hodnoty případného klasifikačního pole telemetrie | JSON R36 žádné pole `kind` nemá a jeden řádek obsahuje celý vzorek; další klasifikace skupin v `payload` vyžaduje samostatný kontrakt |
+| Sladění R39 s SQL: retence / denní výběr `raw_telegrams` (36 měsíců poslední za den vs současných 24 měsíců unikátů) | schema, `sjv_retain_ingest_month`, testy |
+| Schema a worker denní uzávěrky R39 (`meter_daily_values`, provenience převzaté hodnoty) | web historie, falešné spotřeby |
 | Počet měřidel a intervaly vysílání | odhad objemu, fáze 4 |
 | Další doručení s prokázaným `message_ref`, když odpovídající sada je `complete` nebo `conflict` | Samostatné rozhodnutí. R32 se na tyto stavy nevztahuje. Fragment se k sadě nepřipojí. Jak se doručení dál eviduje, schválená pravidla neurčují |
 | Verze software a ověření bodů „k ověření“ | fáze 1–3 |
-| Definitivní pin `MOSQUITTO_IMAGE` (tag `2.1.2-alpine` + ověřený digest lokálním CLI / Hub) | implementace Mosquitto (`compose/50-mosquitto.yml`) |
+| ~~Definitivní pin `MOSQUITTO_IMAGE`~~ — v `.env.example` je `eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`; Compose `50-mosquitto.yml` je v `include:` (deploy broker nespouští) | provozně: PEM + start |
 | MQTT protokol 3.1.1 vs 5 a případné `session_expiry_interval` | collector / firmware session; broker `persistent_client_expiration 14d` je oddělené |
 | `max_queued_messages` Mosquitto | kapacita brokeru |
 | Aplikační / DB validace `devices.code` (jedna MQTT úroveň, bez `/` `+` `#`) | do té doby ruční provisioning ESP |

@@ -1,0 +1,296 @@
+# Datový kontrakt Infrastructure-sjv
+
+**Hlavní reference** pro hardware, firmware, transport, backend a databázi.  
+Nevytváří nový kontrakt: shrnuje schválená rozhodnutí ([decisions.md](decisions.md), zejména rozhodnutí 15, R37/O*, **R39**) a skutečnou library implementaci v `app/backend/sjv_ingest/`.
+
+Související: [data-ingestion.md](data-ingestion.md) · [database-design.md](database-design.md) · [firmware-design.md](firmware-design.md) · [receiver-implementation.md](receiver-implementation.md) · [project-state.md](project-state.md)
+
+**Změna tohoto kontraktu** vyžaduje výslovné architektonické rozhodnutí a aktualizaci související dokumentace. Bez toho se kontrakt nemění odhadem.
+
+## 0. Nejvyšší zásada: ochrana dat
+
+Data jsou nejcennějším aktivem systému SJV. Musí zůstat dlouhodobě použitelná **nezávisle** na konkrétním hardwaru, výrobci koncentrátoru, transportním protokolu, backendu, databázovém rozhraní nebo webovém rozhraní.
+
+Budoucí změna příjmu, zpracování, ukládání nebo zobrazování MUST NOT znemožnit využití již uložených dat ani vést k jejich nechtěné ztrátě.
+
+**PostgreSQL** je dlouhodobý zdroj pravdy (rozhodnutí 15, R39).
+
+## 1. Dvě vrstvy kontraktu
+
+| Vrstva | Účel | Zdroj pravdy |
+| --- | --- | --- |
+| **Společný interní kontrakt** | `Envelope` / `Item` / `Frame` / `SourceTime` — výrobce-agnostický | `sjv_ingest/contract.py` + DB model |
+| **Wire formát zařízení** | Bajty/JSON na lince (ESP MQTT, budoucí ACRIOS, …) | Adaptér (např. `wire_esp.py`); ACRIOS až po PoC |
+
+Každý výrobce/koncentrátor MAY mít vlastní wire a transport. Adaptér MUST převést na společný interní kontrakt. **ACRIOS MUST NOT** předstírat ESP32 formát, ESP topic ACL ani `proof_basis = esp_queue_v1` (R37).
+
+---
+
+## 2. Společný interní kontrakt
+
+Definice: `app/backend/sjv_ingest/contract.py`.  
+Poznámka: soubor `sjv_ingest/metadata.py` **neexistuje**; SQLAlchemy metadata je `sjv_db/metadata.py` (jiné téma).
+
+### 2.1 `SourceTime`
+
+Časová pole, která zdroj skutečně poslal. Chybějící zůstávají `None`.
+
+| Pole | Typ | Povinnost ve společném kontraktu |
+| --- | --- | --- |
+| `rx_instance_id` | `str \| None` | volitelné |
+| `rx_boot` | `int \| None` | volitelné |
+| `rx_uptime_ms` | `int \| None` | volitelné |
+| `device_rx_unix_ms` | `int \| None` | volitelné |
+| `age_ms` | `int \| None` | volitelné |
+| `tx_instance_id` | `str \| None` | volitelné |
+| `tx_boot` | `int \| None` | volitelné |
+| `tx_uptime_ms` | `int \| None` | volitelné |
+| `tx_at` | `datetime \| None` | volitelné |
+
+Trusted ESP cesta a wire parser zpřísňují podmnožinu těchto polí (viz §3).
+
+### 2.2 `Frame`
+
+Bajty a popisky rámce **bez** dekódování.
+
+| Pole | Typ | Význam |
+| --- | --- | --- |
+| `original` | `bytes \| None` | původní binární rámec |
+| `frame_format` | `str \| None` | označení formátu (wire: `fmt`) |
+| `crc_included` | `bool \| None` | zda rámec obsahuje CRC (wire: `crc`) |
+| `rssi` | `int \| None` | rádiové RSSI |
+
+### 2.3 `Item`
+
+Jedna položka v obálce. `index` je pořadí od zdroje od 0.
+
+| Pole | Typ | Poznámka |
+| --- | --- | --- |
+| `index` | `int` | povinné |
+| `original` | `bytes \| None` | bajty položky (u ESP telegrams = hex→bytes rámce) |
+| `message_kind` | `str` | z `MESSAGE_KINDS`: `raw_wmbus`, `decoded`, `event`, `heartbeat`, `import_row` |
+| `msg_key` | `str \| None` | text od zdroje; **sám neprokazuje** identitu |
+| `msg_key_namespace` | `str \| None` | u trusted ESP přepisuje `trusted_esp` na `mqtt` (wire hodnotu zahazuje) |
+| `identifier_proven` | `bool` | výchozí `False`; přítomnost `msg_key` ≠ důkaz |
+| `proof_basis` | `str \| None` | u obecné `accept()` NULL; trusted ESP může nastavit `esp_queue_v1` |
+| `source_time` | `SourceTime \| None` | |
+| `frame` | `Frame \| None` | |
+| `fragment` | `Fragment \| None` | `group_key`, `fragment_index`, `source_message_ref` |
+| `external_message_id` | `str \| None` | |
+
+`identifier_status(item)`: `missing` / `unproven` / `proven` — `proven` jen při `identifier_proven` a neprázdném `msg_key`.
+
+### 2.4 `Envelope`
+
+Jedna přijatá zpráva. `original` = nezměněné tělo obálky.
+
+| Pole | Typ | Poznámka |
+| --- | --- | --- |
+| `ingest_source_id` | `int \| None` | DB zdroj |
+| `transport` | `str \| None` | z `TRANSPORTS`: `mqtt`, `https`, `udp_dtls`, `platform_api`, `file_import` |
+| `server_received_at` | `datetime \| None` | čas příjmu na serveru |
+| `original` | `bytes \| None` | kompletní tělo (u ESP = přesné MQTT payload bytes) |
+| `items` | `tuple[Item, …]` | |
+| `endpoint_id` | `int \| None` | |
+| `device_id` | `int \| None` | autentizované zařízení |
+| `source_time` | `SourceTime \| None` | typicky envelope `tx` |
+
+### 2.5 Identita zařízení a ingest source
+
+Trusted ESP MQTT (`auth_resolve.py` + `trusted_esp.py`):
+
+- Topic MUST match `^sjv/v1/dev/([^/]+)/telegrams$` a segment = autentizovaný `device_code`.
+- Právě jedno aktivní `devices` s daným `code`.
+- Právě jeden `ingest_sources` (`kind = device`) pro zařízení.
+- Právě jeden aktivní MQTT endpoint `code = esp-mqtt`.
+- Transport přepsán na `mqtt`; wire `proof_basis` / namespace se **zahazují**.
+
+### 2.6 `msg_key` a `proof_basis` (ESP fronta, R37)
+
+Kanonický ESP `msg_key` (`esp_queue_msg_key.py`):
+
+```text
+<instance_id>-<boot_counter>-<seq>
+```
+
+- `instance_id`: přesně 16 lowercase hex `[0-9a-f]`
+- `boot_counter`, `seq`: kanonický decimal uint32 (bez nadbytečných leading zeros; výjimka `0`)
+- Modul **ne**normalizuje a **ne**přepisuje klíč
+
+Trusted namespace: `mqtt`. Schválená báze: `esp_queue_v1` (jen MQTT ESP; ne ACRIOS; ne HTTPS failover).  
+Obecná `accept()` vždy ukládá `proof_basis` NULL. Finální bázi nastavuje `trusted_esp_accept` po P1–P7.
+
+---
+
+## 3. ESP32 wire formát (implementovaný parser)
+
+Zdroj: `wire_esp.py` → `parse_esp_telegrams_payload`.  
+Trusted identita a `proof_basis` se z JSON **neberou**.
+
+### 3.1 Kořen JSON
+
+| Pole | Povinnost | Validace |
+| --- | --- | --- |
+| (root) | povinný | UTF-8 JSON object |
+| `v` | povinné | integer `1` (bool odmítnut) |
+| `tx` | povinné | object |
+| `items` | povinné | JSON array (smí být prázdné) |
+
+### 3.2 `tx` (obálka odeslání)
+
+| Pole | Povinnost | Typ / rozsah |
+| --- | --- | --- |
+| `instance` | povinné | 16 lowercase hex |
+| `boot` | povinné | uint32 |
+| `uptime_ms` | povinné | uint64 |
+| `at` | povinné | ISO-8601 timezone-aware **UTC** string |
+
+### 3.3 `items[i]`
+
+| Pole | Povinnost | Typ / validace | Mapování |
+| --- | --- | --- | --- |
+| `msg_key` | volitelné | pokud přítomné → `str` | `Item.msg_key` |
+| `rx` | volitelné | object (default `{}`) | |
+| `rx.instance` | volitelné | `str` (ne hex16-gate ve wire; nekanonické → NULL `proof_basis` později) | `rx_instance_id` |
+| `rx.boot` | volitelné | uint32 | `rx_boot` |
+| `rx.uptime_ms` | volitelné | uint64 | `rx_uptime_ms` |
+| `rx.unix_ms` | volitelné | uint64 | `device_rx_unix_ms` |
+| `age_ms` | volitelné | uint64 | `age_ms` |
+| `frame` | volitelné | even-length ASCII hex → `bytes` **beze změny** (CRC se neořezává) | `Frame.original` a `Item.original` |
+| `rssi` | volitelné | `int` | `Frame.rssi` |
+| `fmt` | volitelné | neprázdný `str` | `Frame.frame_format` |
+| `crc` | volitelné | `bool` | `Frame.crc_included` |
+
+Každá položka dostane `message_kind = raw_wmbus`, `msg_key_namespace = None`, `identifier_proven = False`, `proof_basis = None` (až trusted vrstva).
+
+Opakované odeslání: stejný `msg_key` + stejný immutable obsah (R37 / `esp_queue_immutable_v1`) → receipt `duplicate_delivery`; neshoda → `content_mismatch`. Application ACK literály viz §5.
+
+---
+
+## 4. Požadavky na hardware a firmware (odvozené)
+
+Cílový hardware dle [receiver-implementation.md](receiver-implementation.md) / [firmware-design.md](firmware-design.md):
+
+| Požadavek | Stav |
+| --- | --- |
+| Wireless M-Bus **868 MHz** | návrh / cíl |
+| ESP32-S3 **T-ETH-Elite** | cílový MCU |
+| **Čtyři** CC1101 | návrh; zapojení/režimy k ověření |
+| Ethernet primární uplink | návrh |
+| LTE (T-A7670E) záložní uplink ke **stejnému** MQTT/TLS | návrh |
+| ESP **neobsahuje** AES klíče měřidel a telegramy **nedekóduje/nedešifruje** | závazné rozhodnutí |
+| Zachytit a předat **původní binární** wM-Bus telegram (kompletní délka/obsah) | požadováno; wire `frame` hex→bytes implementován v parseru; firmware zatím **ne** |
+| Formát rámce + informace o CRC | wire `fmt` / `crc`; firmware plán |
+| Časové údaje příjmu (`rx`, `tx`, `age_ms`) | wire + trusted cesta; firmware plán |
+| RSSI a dostupná rádiová metadata | wire `rssi`; závisí na CC1101 |
+| Identita přijímacího zařízení | MQTT autentizace + `device_code` v topicu |
+| Boot / pořadí zprávy | `tx.boot`, `msg_key` seq; firmware fronta plán |
+| Stabilní identifikátor zprávy pro retry | kanonický `msg_key` (R37) |
+| Stav doručení / potvrzení | Application ACK po TX2 COMMIT; firmware fronta plán |
+| Fronta při výpadku spojení | LittleFS návrh ve firmware docs; **neimplementováno** |
+
+Ethernet/LTE MUST NOT měnit `msg_key_namespace` (`mqtt`) ani pořadí/retry kontrakt.
+
+---
+
+## 5. Transport a doručení (ESP MQTT)
+
+### 5.1 Topics (schválený katalog v data-ingestion)
+
+| Topic | Směr | QoS (docs) |
+| --- | --- | --- |
+| `sjv/v1/dev/{device}/telegrams` | device→server | QoS 1 |
+| `…/readings` | device→server | QoS 1 |
+| `…/telemetry` | device→server | QoS 1 |
+| `…/events` | device→server | QoS 1 |
+| `…/heartbeat` | device→server | QoS 0 |
+| `…/status` | device→server | retained LWT |
+| `…/ack` | server→device | QoS 1 (po COMMIT) |
+| `…/config` | server→device | retained |
+
+Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu; produkční collector/publish **nejsou** v provozu.
+
+### 5.2 PUBACK vs aplikační ACK
+
+| | MQTT PUBACK | Application ACK |
+| --- | --- | --- |
+| Význam | transportní potvrzení brokerem | potvrzení po terminálním uložení / vyhodnocení položek |
+| Kdy | nejdříve po TX1 COMMIT; MAY počkat na TX2 | až po COMMIT **všech** TX2 položek dávky |
+| Firmware | **nesmí** smazat frontu jen kvůli PUBACK | smí označit položku ack až po terminal application ACK |
+
+Wire application ACK (`ack.py`):
+
+```json
+{ "v": 1, "results": [ { "msg_key": "<…>", "status": "<ack-status>" } ] }
+```
+
+Schválené `status`: `accepted`, `duplicate`, `probable_duplicate`, `needs_review`, `uncertain`, `id_collision`, `suspect_replay`, `unknown_meter`, `invalid`, `content_mismatch`, `too_old`, `unresolved`, `conflict`.  
+**Ne** ACK literál: `duplicate_delivery` (jen receipt). Mapování `crc_error` na ACK zůstává otevřené.
+
+### 5.3 Deduplikace a retry
+
+- Interní R20 identita: `(ingest_source_id, msg_key_namespace, msg_key, item_index)`; u `esp_queue_v1` je `item_index = 0`.
+- Retry: stejný `msg_key` + stejný immutable obsah; nový `tx` / `age_ms` dle firmware návrhu.
+- Dedup rádiového telegramu (více zdrojů) je samostatná vrstva `raw_telegrams` / okno — viz data-ingestion.
+
+---
+
+## 6. Více výrobců a koncentrátorů
+
+- DB model a interní `Envelope`/`Item` **nejsou** ESP-specifické.
+- ESP = jeden adaptér (`wire_esp` + trusted cesta).
+- ACRIOS a další: vlastní wire/transport → vlastní adaptér → stejné tabulky.
+- Neznámé ACRIOS (model, topics, auth, `message_ref`, čas, fragmentace, …) = **otevřené body PoC**; wire specifikace ACRIOS se zde nevytváří.
+
+---
+
+## 7. Uchovávání dat (R39) — platná pravidla
+
+### 7.1 Denní historie pro web
+
+- Jedna hodnota / měřidlo / kalendářní den (`Europe/Prague`): **poslední platná**.
+- Uchování **bez časového omezení**.
+- Den bez nového platného odečtu → **převzatá** poslední známá platná hodnota (odlišitelná provenience).
+- Chybějící odečet **nikdy** nenahrazovat nulou.
+- Neplatný telegram MUST NOT přepsat poslední platnou hodnotu.
+- **Hodinová** historie spotřeby se **neukládá**.
+- Spotřeba MUST respektovat skutečné stavy a převzaté hodnoty (včetně výměn R31).
+
+**Implementace:** `meter_daily_values` + uzávěrka **nejsou** v migracích 0001–0007 → PLÁNOVÁNO / nesoulad se schématem.
+
+### 7.2 Původní wM-Bus telegramy — historie rozhodnutí
+
+| Období | Pravidlo | Stav |
+| --- | --- | --- |
+| Původní návrh | uchovávat **všechny** přijaté telegramy **24 měsíců** | **historické** |
+| Platné rozhodnutí (R39) | uchovávat **poslední** telegram měřidla za **kalendářní den**, retence **36 měsíců**; původní binární payload + metadata/provenience | **aktuálně platné** |
+| SQL / migrace / `sjv_retain_ingest_month` / testy | unikátní telegramy (dedup), retence **24 měsíců** kotvy | **nesoulad** s R39; kód se nemění tímto dokumentem |
+
+---
+
+## 8. Zálohování (dvě umístění)
+
+| | A — VPS | B — PC server |
+| --- | --- | --- |
+| Umístění | `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR`) | `domaPcServer` + append-only `rest-server` (E5/E6) |
+| Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*` |
+| Neověřeno | provozní denní úspěch; produkční obnova | LAN IP/porty; živý přenos; obnova |
+
+Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.md), [operations.md](operations.md).
+
+---
+
+## 9. Co je implementováno vs plánováno (stručně)
+
+| Oblast | Stav |
+| --- | --- |
+| Interní `contract.py` typy | HOTOVO (knihovna) |
+| ESP wire parser `wire_esp.py` | HOTOVO (knihovna) |
+| Trusted accept / R37 báze | HOTOVO (knihovna + SQL O4-B); collector runtime ne |
+| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish ne |
+| Firmware / CC1101 / LTE fronta | PLÁNOVÁNO (docs) |
+| Denní historie R39 | PLÁNOVÁNO |
+| Retence telegramů R39 (36m / poslední za den) | NESOULAD se SQL 24m / všechny unikáty |
+| Zápis `raw_telegrams` z evaluatoru | evaluator zatím nezapisuje (viz implementation-plan) |
+
+Aktuální provozní stav projektu: [project-state.md](project-state.md).
