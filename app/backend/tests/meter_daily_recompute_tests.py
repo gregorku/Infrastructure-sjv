@@ -45,17 +45,17 @@ def enqueue(conn, meter_id, from_day, reason, role=None):
 def seed_meters(conn):
     conn.execute(
         "INSERT INTO meters (meter_key, medium, status) "
-        "VALUES (decode('recomp0000000001', 'hex'), 'cold_water', 'active')"
+        "VALUES (decode('ccddeeff0011aa01', 'hex'), 'cold_water', 'active')"
     )
     conn.execute(
         "INSERT INTO meters (meter_key, medium, status) "
-        "VALUES (decode('recomp0000000002', 'hex'), 'cold_water', 'active')"
+        "VALUES (decode('ccddeeff0011aa02', 'hex'), 'cold_water', 'active')"
     )
     meter_a = conn.execute(
-        "SELECT id FROM meters WHERE meter_key = decode('recomp0000000001', 'hex')"
+        "SELECT id FROM meters WHERE meter_key = decode('ccddeeff0011aa01', 'hex')"
     ).fetchone()[0]
     meter_b = conn.execute(
-        "SELECT id FROM meters WHERE meter_key = decode('recomp0000000002', 'hex')"
+        "SELECT id FROM meters WHERE meter_key = decode('ccddeeff0011aa02', 'hex')"
     ).fetchone()[0]
     return meter_a, meter_b
 
@@ -203,10 +203,10 @@ def main():
 
         conn.execute(
             "INSERT INTO meters (meter_key, medium, status) "
-            "VALUES (decode('recomp0000000003', 'hex'), 'cold_water', 'active')"
+            "VALUES (decode('ccddeeff0011aa03', 'hex'), 'cold_water', 'active')"
         )
         meter_status = conn.execute(
-            "SELECT id FROM meters WHERE meter_key = decode('recomp0000000003', 'hex')"
+            "SELECT id FROM meters WHERE meter_key = decode('ccddeeff0011aa03', 'hex')"
         ).fetchone()[0]
         status_rid = conn.execute(
             """
