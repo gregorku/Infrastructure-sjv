@@ -838,6 +838,29 @@ meter_daily_values = Table(
     Index("ix_meter_daily_values_source_reading_id", "source_reading_id"),
 )
 
+# Created by revision 0010_raw_telegram_daily (skipped in 0001).
+# Keeper row: known meter only (meter_id). No meter_key identity (Q2).
+# source_raw_telegram_id / source_partition_month are soft provenance: hard FK
+# would block 24m raw retention while keepers live 36m with a copied frame.
+raw_telegram_daily = Table(
+    "raw_telegram_daily",
+    metadata,
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("canonical_frame", LargeBinary, nullable=False),
+    Column("frame_hash", LargeBinary, nullable=False),
+    Column("access_number", SmallInteger),
+    Column("time_source", Text, nullable=False),
+    Column("anchor_at", TZ, nullable=False),
+    Column("first_server_received_at", TZ),
+    Column("source_raw_telegram_id", BigInteger, nullable=False),
+    Column("source_partition_month", Date, nullable=False),
+    Column("capture_device_ids", ARRAY(BigInteger)),
+    _enum("time_source", ("boot_epoch", "device_clock")),
+    Index("ix_raw_telegram_daily_day", "day"),
+    Index("ix_raw_telegram_daily_source_raw_telegram_id", "source_raw_telegram_id"),
+)
+
 # Created by revision 0009_meter_daily_recompute (skipped in 0001).
 meter_daily_recompute_requests = Table(
     "meter_daily_recompute_requests",

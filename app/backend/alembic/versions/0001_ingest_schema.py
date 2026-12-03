@@ -41,6 +41,7 @@ def upgrade() -> None:
             "retention_log",
             "meter_daily_values",
             "meter_daily_recompute_requests",
+            "raw_telegram_daily",
         ):
             continue
         generator.traverse_single(table)

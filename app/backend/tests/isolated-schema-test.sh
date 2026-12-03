@@ -1507,6 +1507,17 @@ migrate() {
     if [[ "${meter_daily_recompute_status}" -ne 0 ]]; then
         exit "${meter_daily_recompute_status}"
     fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/raw-telegram-daily-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/raw_telegram_daily_tests.py
+    local raw_telegram_daily_status=$?
+    set -e
+    show_log "${TEST_ROOT}/raw-telegram-daily-${database}.log"
+    if [[ "${raw_telegram_daily_status}" -ne 0 ]]; then
+        exit "${raw_telegram_daily_status}"
+    fi
     # Mode should already be 600 after each docker run; enforce before delete.
     if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then
         chmod 600 "${urlfile}"

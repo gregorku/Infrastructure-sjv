@@ -104,9 +104,9 @@ def insert_daily(conn, meter_id, day, reading_id, origin="observed", carried_fro
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0009_meter_daily_recompute",):
+        if version != ("0010_raw_telegram_daily",):
             fail(f"alembic version is {version}")
-        print("PASS alembic head 0009_meter_daily_recompute")
+        print("PASS alembic head 0010_raw_telegram_daily")
 
         exists = conn.execute(
             "SELECT 1 FROM pg_class WHERE relname = 'meter_daily_values' AND relkind = 'r'"
