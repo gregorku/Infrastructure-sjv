@@ -838,6 +838,48 @@ meter_daily_values = Table(
     Index("ix_meter_daily_values_source_reading_id", "source_reading_id"),
 )
 
+# Created by revision 0009_meter_daily_recompute (skipped in 0001).
+meter_daily_recompute_requests = Table(
+    "meter_daily_recompute_requests",
+    metadata,
+    _id(),
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), nullable=False),
+    Column("from_day", Date, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("reasons_seen", ARRAY(Text)),
+    Column("requested_at", TZ, nullable=False, server_default=text("now()")),
+    Column("status", Text, nullable=False),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("last_error", Text),
+    Column("locked_by", Text),
+    Column("locked_at", TZ),
+    Column("completed_at", TZ),
+    _enum("status", ("pending", "in_progress", "failed", "completed")),
+    CheckConstraint("btrim(reason) <> ''", name="reason"),
+    CheckConstraint("attempts >= 0", name="attempts"),
+    CheckConstraint(
+        "("
+        "status = 'completed' AND completed_at IS NOT NULL"
+        ") OR ("
+        "status <> 'completed' AND completed_at IS NULL"
+        ")",
+        name="completed_at",
+    ),
+    Index(
+        "uq_meter_daily_recompute_requests_active_meter",
+        "meter_id",
+        unique=True,
+        postgresql_where=text(
+            "status IN ('pending', 'in_progress', 'failed')"
+        ),
+    ),
+    Index(
+        "ix_meter_daily_recompute_requests_pending",
+        "requested_at",
+        postgresql_where=text("status IN ('pending', 'failed')"),
+    ),
+)
+
 reading_provenance = Table(
     "reading_provenance",
     metadata,

@@ -36,7 +36,12 @@ def upgrade() -> None:
     generator = SchemaGenerator(bind.dialect, bind, checkfirst=True)
     # Later revisions add tables this revision did not create.
     for table in metadata.sorted_tables:
-        if table.name in ("ingest_payload_items", "retention_log", "meter_daily_values"):
+        if table.name in (
+            "ingest_payload_items",
+            "retention_log",
+            "meter_daily_values",
+            "meter_daily_recompute_requests",
+        ):
             continue
         generator.traverse_single(table)
     _execute_script("0001_post.sql")
