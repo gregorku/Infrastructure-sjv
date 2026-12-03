@@ -62,30 +62,53 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 ## Dokončené (dokumentace)
 
-### K3 — Srovnat Alembic head / PG verzi v dokumentaci — **HOTOVÉ** (2026-12-02)
+### K3 — Srovnat Alembic head / PG verzi v dokumentaci — **HOTOVÉ** (2026-12-02; head od té doby posunut)
 
-- Head `0007_source_time_uint`, PostgreSQL 19.0 (R33); rozhodnutí č. 1 (18.x) jen historie.
-- Opraveno v `INSTALLATION.md`, `checks.md`, `data-ingestion.md`, `database-design.md`, `decisions.md`, `project-state.md`.
+- Historicky sjednoceno na head `0007_source_time_uint` + PostgreSQL 19.0 (R33).
+- **Aktuální head (2026-12-03, pracovní strom):** `0011_meter_daily_close` — docs musí uvádět 0011 (pravidlo níže).
 - Záznam: [session-log.md](session-log.md).
 
 **Trvalé ověřovací pravidlo (po každé nové migraci / změně PG pinu):**  
-`ls app/backend/alembic/versions/` a grep docs/`INSTALLATION.md` — text head a PG verze musí odpovídat kódu a R33; žádné „aktuální head = 0004“ ani „jen 0001“ jako současný stav.
+`ls app/backend/alembic/versions/` a grep docs/`INSTALLATION.md` — text head a PG verze musí odpovídat kódu a R33; žádné zastaralé „aktuální head = 0007/0010“ jako současný stav.
 
-## Střednědobé úkoly
+## R39 datový model — dokončené schema etapy a M3
 
-### S0a — Sladit SQL retenci / denní keeper `raw_telegrams` s R39
+Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Rozhodnutí R39 / Q12 / Q13 / kontrakt se **nemění**.
 
-- **Analýza (hotová jako dokumentace, ne jako kód):** [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md).
-- **Stav:** návrh **neimplementován**; čeká na schválení (doporučení: oddělená `raw_telegram_daily`, retence 36m; `raw_telegrams` zatím 24m větev).
-- **Další krok po schválení:** migrace dle plánu §9 (ne dříve).
-- **Ověření hotovo když:** SQL + IT odpovídají R39; S0a neoznačovat HOTOVO bez migrací a testů.
+### Dokončeno v kódu (main)
 
-### S0b — Denní uzávěrka / carry-forward (R39)
+| Etapa | Obsah | Migrace | Commit (kotva) |
+| --- | --- | --- | --- |
+| M1 | `meter_daily_values`, integritní trigger, granty | `0008_meter_daily_values` | před M2 |
+| M1b | fronta + `sjv_meter_daily_recompute_enqueue` (LEAST, failed→pending, in_progress) | `0009_meter_daily_recompute` | před M2 |
+| M2 | `raw_telegram_daily`, soft provenience, kopie frame, IT nezávislosti | `0010_raw_telegram_daily` | `867b17a` |
+| M3 | close + queue consumer (Q11 A) | `0011_meter_daily_close` | **necommitnuto** |
 
-- **Analýza (hotová jako dokumentace, ne jako kód):** stejný plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md) (§3, §5).
-- **Stav:** návrh **neimplementován**; `meter_daily_values` v migracích stále chybí.
-- **Další krok po schválení:** M1 schema + M3 `sjv_close_meter_day` dle plánu.
-- **Ověření:** den bez odečtu ≠ nula; `value_origin` + `source_reading_id`; IT scénáře v plánu §7.
+### Neověřené / otevřené kolem M1–M3
+
+- Kompletní `./app/backend/tests/isolated-schema-test.sh` na head **0011**: **NEOVĚŘENO** (Docker CLI/daemon chybí; exit 1).
+- Static po M3: **998 passed, 0 failed, 6 skipped**; `git diff --check` OK.
+- M3 suite `meter_daily_close_tests.py`: **připravena**, **neprovedena**.
+- Historické izolované IT M1/M1b **nenahrazují** aktuální běh na 0011.
+
+### S0a — denní keeper / 36m retence
+
+- **Schema M2:** HOTOVO (`raw_telegram_daily`).
+- **Výběr keepra + `sjv_retain_raw_telegram_daily` 36m:** neimplementováno → **M4** (a keeper logika dle §4.4).
+- `raw_telegrams` 24m větev: beze změny (záměr).
+
+### S0b / M3 — denní uzávěrka
+
+- **Q11:** **schválena varianta A** (COMMIT per meter) — [decisions.md](decisions.md); Q12 fronta zachována; Q13 filtr `source_time` mimo eligible.
+- **M3 implementace:** **HOTOVO v kódu** (`0011`) — `sjv_close_meter_day`, `sjv_meter_daily_close_meter`, claim/complete/fail, `sjv_process_meter_daily_recompute`.
+- **M3 PG IT / provoz:** **NEOVĚŘENO** (bez Dockeru); **ne NASAZENO**.
+- Writer reading→enqueue **mimo** M3 (samostatný úkol).
+
+### Přesný další krok po M3 kódu
+
+1. Spustit `isolated-schema-test.sh` na head **0011** (Docker).
+2. Až po zeleném IT: commit na výslovné zadání.
+3. Writer hook; pak M4.
 
 ### S1 — Produkční obal migrací Alembic
 

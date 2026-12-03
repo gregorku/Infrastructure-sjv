@@ -553,7 +553,24 @@ Dokumentace a budoucí implementace MUST rozlišovat tři pojmy:
 | Nově přijatý odečet | Odečet vzniklý z skutečně doručených a přijatých dat daného dne |
 | Hodnota převzatá z předchozího dne | Denní řádek bez nového platného odečtu; hodnota zopakovaná, s označeným původem |
 
-**Nesoulad s aktuálním návrhem `meter_daily_values`:** tabulka v [database-design.md](database-design.md) dnes popisuje `first_value` / `last_value` / `reading_count` / `flags`, **bez** výslovného sloupce provenience převzaté hodnoty a bez implementované denní uzávěrky. Tabulka **není** v Alembic migracích 0001–0007. R39 schvaluje pravidla; schema a worker jsou samostatný implementační krok.
+**Nesoulad (historický zápis R39):** starší návrh v [database-design.md](database-design.md) popisoval `first_value` / `last_value` / … bez provenience. R39 schválilo pravidla; **implementace (2026-12-03):** M1–M2 schema (0008–0010); **M3** close+consumer (`0011`, kód; PG IT NEOVĚŘENO); **M4** 36m retence keepra stále otevřené — viz [project-state.md](project-state.md).
+
+### R39 doplnění — schválené Q11 / Q12 / Q13 (runtime uzávěrky)
+
+Znění R39 bodů 1–4 výše a společného datového kontraktu se **nemění**. Níže jsou závazná runtime rozhodnutí pro implementaci M1b/M3 (plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md)).
+
+**Q12 (strategie B) — schváleno:** invalidace denní projekce přes persistentní frontu `meter_daily_recompute_requests` + DEFINER enqueue se slučováním `from_day = LEAST(...)`; same-TX close při každém reading **není** povinný. Fronta zůstává pojistkou.
+
+**Q13 — schváleno (filtr):** `time_basis = source_time` **není** způsobilý pro denní uzávěrku, dokud nebude výslovně namapován. Eligible: `meter_clock` / `capture_estimate` / `manual`. Bez změny datového kontraktu.
+
+**Q11 — schváleno 2026-12-03, varianta A (COMMIT per meter):**
+
+1. Jedno měřidlo = jedna samostatná transakce.
+2. Uzavření denních hodnot, případné odstranění neplatné projekce, aktualizace `row_version` a označení příslušného požadavku ve frontě jako `completed` MUST být atomické v jedné transakci.
+3. Při chybě se vrátí celá transakce daného měřidla.
+4. Chyba jednoho měřidla MUST NOT vrátit již potvrzené transakce jiných měřidel.
+5. Neúspěšné požadavky MUST být bezpečně opakovatelné.
+6. Zachována strategie Q12 (fronta a dosavadní slučování).
 
 ### 3. Původní wM-Bus telegramy — historie a platné rozhodnutí
 
@@ -574,7 +591,7 @@ Závazné (R39):
 | Tvrzení | Stav |
 | --- | --- |
 | SQL + `retention_tests.py` + starší docs: unikátní telegramy, **24 měsíců** kotvy | stále v kódu |
-| R39: poslední za den, **36 měsíců** | závazný cíl; denní výběr ani 36m retence v SQL **nejsou** |
+| R39: poslední za den, **36 měsíců** | závazný cíl; tabulka keepra M2 ano; denní výběr + 36m procedura = M3/M4 |
 | Binární rámec v návrhu `raw_telegrams.canonical_frame` | ano; produkční zápis z collectoru/evaluatoru zatím ne |
 
 Hlavní reference polí a wire: [data-contract.md](data-contract.md).
@@ -625,8 +642,10 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | Kam se uloží odchozí token platformy | R34 přiřazuje `secret_enc` jen `dtls_psk`. Nový sloupec pro token platformy se nezakládá |
 | Přesná relační vazba `device_telemetry` na `ingest_receipts` | R36 určuje pořadí společného ingestu a používá existující `ingest_message_keys`, ale neschvaluje nový složený cizí klíč ani kopii celé ingest identity v telemetrii. Je třeba rozhodnout mezi dohledatelnou vazbou na `(receipt_id, receipt_partition_month)` a uložením celé identity `(ingest_source_id, msg_key_namespace, msg_key, item_index)` |
 | Závazné hodnoty případného klasifikačního pole telemetrie | JSON R36 žádné pole `kind` nemá a jeden řádek obsahuje celý vzorek; další klasifikace skupin v `payload` vyžaduje samostatný kontrakt |
-| Sladění R39 s SQL: retence / denní výběr `raw_telegrams` (36 měsíců poslední za den vs současných 24 měsíců unikátů) | schema, `sjv_retain_ingest_month`, testy |
-| Schema a worker denní uzávěrky R39 (`meter_daily_values`, provenience převzaté hodnoty) | web historie, falešné spotřeby |
+| M4: 36m retence `raw_telegram_daily` (+ výběr keepra) | vrstva A 24m beze změny |
+| ~~Q11~~ — schválena varianta A (COMMIT per meter); viz R39 doplnění výše | — |
+| M3 PG IT na head 0011 (Docker) | uzavření ověření close/consumer |
+| Napojení reading writer → enqueue (mimo M3) | atomický zápis reading+fronta |
 | Počet měřidel a intervaly vysílání | odhad objemu, fáze 4 |
 | Další doručení s prokázaným `message_ref`, když odpovídající sada je `complete` nebo `conflict` | Samostatné rozhodnutí. R32 se na tyto stavy nevztahuje. Fragment se k sadě nepřipojí. Jak se doručení dál eviduje, schválená pravidla neurčují |
 | Verze software a ověření bodů „k ověření“ | fáze 1–3 |

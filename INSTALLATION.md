@@ -282,7 +282,7 @@ SJV_DATABASE_URL="…" alembic -c alembic.ini upgrade head
 SJV_DATABASE_URL="…" alembic -c alembic.ini check
 ```
 
-Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek `0007_source_time_uint`. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
+Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0011_meter_daily_close`**. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
 
 Řetěz revizí (aktuální head = poslední řádek):
 
@@ -295,10 +295,14 @@ Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři n
 | `0005_receipt_content_mismatch` | `0004_receipt_status_update` | povolený stav `content_mismatch` na `ingest_receipts.status` (R37-O1) |
 | `0006_esp_o4b` | `0005_receipt_content_mismatch` | O4-B: ESP `proof_basis` whitelist, uint rozsahy, P4 DEFINER helpery |
 | `0007_source_time_uint` | `0006_esp_o4b` | typy/CHECK `age_ms` / `tx_boot` / `tx_uptime_ms` dle Python uint32/uint64 |
+| `0008_meter_daily_values` | `0007_source_time_uint` | R39 M1: `meter_daily_values` + integritní trigger |
+| `0009_meter_daily_recompute` | `0008_meter_daily_values` | R39 M1b: fronta invalidací + enqueue |
+| `0010_raw_telegram_daily` | `0009_meter_daily_recompute` | R39 M2: `raw_telegram_daily` |
+| `0011_meter_daily_close` | `0010_raw_telegram_daily` | R39 M3: `sjv_close_meter_day` + queue consumer (Q11 A) |
 
-Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. Head zůstává `0007_source_time_uint`: `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE a O4-B/uint kontroly používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
+Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0011_meter_daily_close`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly a R39 daily objekty používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
 
-Všech sedm revizí má `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
+Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
 
 `alembic check` v izolovaném běhu porovná metadata s databází po `upgrade head`. Na VPS ho nemá co spustit, dokud nebude běžící PostgreSQL a ručně předané `SJV_DATABASE_URL`.
 

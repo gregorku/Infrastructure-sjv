@@ -8,11 +8,11 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (2026-12-02):** `0007_source_time_uint` (řetěz 0001–0007; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (2026-12-03):** `0011_meter_daily_close` (řetěz 0001–0011 včetně R39 M1–M3; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
 
 ## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
 
-Tato pravidla doplňují existující ingest kontrakt; nemění wire formát ESP ani tabulky 0001–0007.
+Tato pravidla doplňují existující ingest kontrakt; nemění wire formát ESP. Schema denní historie/fronty/keepra je v migracích 0008–0010; close worker = M3.
 
 1. Do spotřeby a denní historie vstupuje jen **platný** kumulativní odečet. Neplatný / invalid telegram MUST NOT přepsat **poslední platnou hodnotu**.
 2. Pro web: jedna hodnota na měřidlo a kalendářní den (`Europe/Prague`) = poslední platná hodnota toho dne; **bez** hodinové historie.
@@ -23,7 +23,7 @@ Tato pravidla doplňují existující ingest kontrakt; nemění wire formát ESP
    - **hodnota převzatá z předchozího dne** (carry-forward; jiný původ/kvalita než nový odečet).
 5. Spotřeba z denních hodnot MUST respektovat skutečné stavy měřidla (žádné falešné skoky; výměny dle R31).
 
-**Stav:** denní uzávěrka a tabulka `meter_daily_values` **nejsou** v současné implementaci; R39 je závazný cíl ([database-design.md](database-design.md), sekce `meter_daily_values`).
+**Stav (2026-12-03):** `meter_daily_values` + fronta + `sjv_close_meter_day` / consumer jsou v migracích 0008–0011 (M1–M3). Writer reading→enqueue a provozní scheduler **nejsou**. PG IT M3 **NEOVĚŘENO**. Pravidla R39: [database-design.md](database-design.md), [decisions.md](decisions.md).
 
 ### Původní wM-Bus telegramy (R39 vs současný kontrakt)
 

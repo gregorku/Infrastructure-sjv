@@ -1,7 +1,7 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-02 · commit `2ea5ddb`.  
-Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
+Kontrola: 2026-12-03 · poslední commit `867b17a` (M2) · pracovní strom M3 `0011_meter_daily_close` (necommitnuto).
+Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 1. Základní infrastruktura
 
@@ -73,23 +73,23 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit 2026-12-02) · izolovaný IT: NEOVĚŘENO v tomto auditu |
+| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit/static) · izolovaný IT na head 0011: NEOVĚŘENO (bez Dockeru) |
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, recovery, ack_sweep, …) |
 | Soubory | `app/backend/tests/test_ingest_contract.py`, IT suites v `app/backend/tests/` |
 | Chybí | Produkční proces, který kontrakt volá (collector/API) |
-| Další krok | Volitelně spustit `isolated-schema-test.sh` (Docker); neměnit envelope/topic bez [decisions.md](decisions.md) |
-| Závislosti | PostgreSQL schema 0001–0007 |
+| Další krok | Spustit `isolated-schema-test.sh` s Dockerem; neměnit envelope/topic bez [decisions.md](decisions.md) |
+| Závislosti | PostgreSQL schema 0001–0011 |
 
 ## 8. Normalizace a ukládání odečtů
 
 | | |
 | --- | --- |
-| Stav | ČÁSTEČNĚ (schema + evaluator cesty) · denní historie R39: PLÁNOVÁNO |
-| Implementováno | Alembic migrace, retention procedury, payload items, ESP O4b; návrh `meter_readings` / provenience |
-| Chybí | Worker dekodéru; AES dešifrování v provozu; `meter_daily_values` + denní uzávěrka / carry-forward (R39); hodinová historie záměrně **není** cílem |
-| Další krok | Po KEK + meter keys API; pak denní uzávěrka dle R39 (odlišit nový odečet vs převzatou hodnotu; nikdy nula jako náhrada) |
-| Závislosti | `sjv_keys`, app-kek |
-| Nesoulad | R39: poslední denní binární telegram / **36 měsíců**; SQL/návrh `raw_telegrams`: unikáty / **24 měsíců**. Kontrakt: [data-contract.md](data-contract.md) |
+| Stav | ČÁSTEČNĚ · M1/M1b/M2/M3 HOTOVO v kódu · M3 PG IT NEOVĚŘENO · writer enqueue PLÁNOVÁNO |
+| Implementováno | Alembic **0011**; readings/provenience; daily + trigger; fronta + enqueue; `raw_telegram_daily`; **M3** close + claim/complete/fail + process (Q11 A); 24m retenční procedura |
+| Chybí | Worker dekodéru; AES v provozu; writer reading+enqueue; **M4** 36m retence keepra; hodinová historie záměrně **není** cílem |
+| Další krok | Izolovaný PG IT na 0011; pak writer hook; M4 |
+| Závislosti | `sjv_keys`, app-kek; plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md); Q11 A |
+| Retence telegramů | Vrstva A `raw_telegrams` = 24m (beze změny); vrstva B keeper tabulka M2 ano, 36m procedura = M4 |
 
 ## 9. Backend API
 
@@ -198,6 +198,6 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Spuštění | `./scripts/test.sh` nebo `--static`; IT: `./app/backend/tests/isolated-schema-test.sh` |
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit/IT |
 | Nepokryto | Live Traefik ACME, produkční Mosquitto, ESP HW, rest-server E2E, CI |
-| Poslední výsledek | 2026-12-02: 998/0/6 — viz project-state |
-| Další krok | Volitelně doplnit CI bez secretů |
-| Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker |
+| Poslední výsledek | 2026-12-03: static 998/0/6; izolovaný schema IT NEOVĚŘENO (bez Dockeru) — viz project-state |
+| Další krok | Spustit izolovaný PG IT; volitelně CI bez secretů |
+| Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |

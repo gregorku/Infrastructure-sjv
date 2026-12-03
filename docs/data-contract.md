@@ -256,7 +256,7 @@ Schválené `status`: `accepted`, `duplicate`, `probable_duplicate`, `needs_revi
 - **Hodinová** historie spotřeby se **neukládá**.
 - Spotřeba MUST respektovat skutečné stavy a převzaté hodnoty (včetně výměn R31).
 
-**Implementace:** `meter_daily_values` + uzávěrka **nejsou** v migracích 0001–0007 → PLÁNOVÁNO / nesoulad se schématem.
+**Implementace (stav kódu 2026-12-03):** schema `meter_daily_values` je v migraci `0008` (M1); fronta přepočtu v `0009` (M1b); uzávěrka + consumer v `0011` (M3, kód; PG IT NEOVĚŘENO). Writer reading→enqueue mimo M3. Kontraktní pravidla výše se nemění.
 
 ### 7.2 Původní wM-Bus telegramy — historie rozhodnutí
 
@@ -264,7 +264,7 @@ Schválené `status`: `accepted`, `duplicate`, `probable_duplicate`, `needs_revi
 | --- | --- | --- |
 | Původní návrh | uchovávat **všechny** přijaté telegramy **24 měsíců** | **historické** |
 | Platné rozhodnutí (R39) | uchovávat **poslední** telegram měřidla za **kalendářní den**, retence **36 měsíců**; původní binární payload + metadata/provenience | **aktuálně platné** |
-| SQL / migrace / `sjv_retain_ingest_month` / testy | unikátní telegramy (dedup), retence **24 měsíců** kotvy | **nesoulad** s R39; kód se nemění tímto dokumentem |
+| SQL / migrace / `sjv_retain_ingest_month` / testy | unikátní telegramy (dedup), retence **24 měsíců** kotvy; schema keepra `raw_telegram_daily` = M2 (`0010`); výběr keepra + 36m retence = M4 | **částečný nesoulad** (24m větev A); kód se nemění tímto dokumentem |
 
 ---
 

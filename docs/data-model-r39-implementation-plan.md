@@ -1,11 +1,28 @@
 # Návrh implementace R39 — S0a / S0b
 
-**Stav dokumentu:** návrh k schválení (6. revize před M1). **Neimplementováno.**
-Datum: 2026-12-02 (doplnění §3.1b: trigger ≠ invalidace M1b/M3).
-Závazné zdroje: [data-contract.md](data-contract.md), [decisions.md](decisions.md) (R39), [database-design.md](database-design.md), [data-ingestion.md](data-ingestion.md), [next-steps.md](next-steps.md) (S0a/S0b).
+**Stav dokumentu:** schválený návrhový text (6. revize). Pravidla R39 / Q* se nemění.
+Datum textu: 2026-12-02 (doplnění §3.1b). **Stav kódu aktualizován 2026-12-03.**
+Závazné zdroje: [data-contract.md](data-contract.md), [decisions.md](decisions.md) (R39), [database-design.md](database-design.md), [data-ingestion.md](data-ingestion.md), [next-steps.md](next-steps.md), [project-state.md](project-state.md).
 
-Tento dokument **nemění** kód ani [data-contract.md](data-contract.md). Po schválení následuje samostatná implementace po krocích §9 / §13 (M1).
-Zachována je osa 5. revize; 6. revize jen odděluje odpovědnost triggeru od invalidace.
+Tento dokument **nemění** společný datový kontrakt. Implementace probíhá po krocích §9 (M1…).
+Zachována je osa 5./6. revize (trigger ≠ invalidace).
+
+### Stav implementace (2026-12-03)
+
+| Etapa | Stav |
+| --- | --- |
+| M1 `meter_daily_values` + trigger (`0008`) | **HOTOVO v kódu** |
+| M1b fronta + enqueue (`0009`), Q12 B | **HOTOVO v kódu** (writer enqueue zatím ne) |
+| M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
+| Q11 COMMIT per meter (A) | **schváleno** |
+| M3 close + consumer (`0011`) | **HOTOVO v kódu** (necommitnuto) |
+| Alembic head | **`0011_meter_daily_close`** |
+| Izolované PG IT na 0011 | **NEOVĚŘENO** (Docker chybí; static 998/0/6) |
+| M3 předimplementační revize | **HOTOVO** |
+| Writer reading→enqueue | nezačato (mimo M3) |
+| M4 36m retence keepra | nezačata |
+
+§1 níže je **historický snapshot** analýzy (kolem head 0007 / před M1). Kde koliduje s tabulkou výše, platí tabulka a [project-state.md](project-state.md). Návrhová pravidla §3–§14 zůstávají závazná.
 
 ---
 
@@ -15,9 +32,9 @@ Zachována je osa 5. revize; 6. revize jen odděluje odpovědnost triggeru od in
 
 | Revize | Soubor |
 | --- | --- |
-| Head **`0007_source_time_uint`** | lineární řetěz `0001`…`0007` |
+| Head **`0007_source_time_uint`** (tehdejší snapshot) | řetěz `0001`…`0007`; **aktuálně → `0011_meter_daily_close`** |
 
-Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` (ne z DDL v `0001_post.sql`).
+Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` (ne z DDL v `0001_post.sql`); M1–M2 přidávají objekty v 0008–0010.
 
 ### 1.2 `raw_telegrams` (`metadata.py`)
 
@@ -42,7 +59,8 @@ Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` 
 
 ### 1.5 `meter_daily_values`
 
-- **Není** v žádné migraci 0001–0007 (pouze návrh v docs: `first_value`/`last_value`/… bez provenience carry-forward).
+- **Historicky (snapshot):** nebylo v migracích 0001–0007 (docs `first_value`/`last_value`/…).
+- **Aktuálně (2026-12-03):** tabulka + trigger v **0008** (M1). Close + consumer v **0011** (M3, kód; IT NEOVĚŘENO).
 
 ### 1.6 Retence `sjv_retain_ingest_month` (`0003_post.sql`)
 
@@ -70,17 +88,17 @@ Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` 
 | Role | Co má dnes (relevantní) |
 | --- | --- |
 | `sjv_collector` | `SELECT, INSERT` na `raw_telegrams`, `telegram_dedup_keys`, …; **nemá** grant na `meter_readings` / `reading_provenance` |
-| `sjv_api` | `INSERT` na `decode_queue`; bez grantů na denní tabulky (ty neexistují) |
+| `sjv_api` | `INSERT` na `decode_queue`; (snapshot) denní tabulky tehdy neexistovaly — **aktuálně** SELECT na M1/M2 daily |
 | `sjv_worker` | jen `decode_queue` SELECT/UPDATE pokusů/DELETE; **v migracích 0001–0007 nemá INSERT na `meter_readings`** (cíl docs: worker zapisuje odečty — grant **zatím chybí**) |
 | `sjv_maintenance` | `EXECUTE` retence + `sjv_create_month_partition` |
 | `sjv_readonly` | default `SELECT` na tabulky vlastníka |
 | `sjv_owner` | vlastník schématu, Alembic, DEFINER funkcí |
 
-Granty na `meter_daily_values`, `raw_telegram_daily`, close/retenci 36m **neexistují** — níže §11 je **návrh**.
+Granty na `meter_daily_values` / `raw_telegram_daily` (SELECT) **existují** od M1/M2; close/consumer EXECUTE pro `sjv_maintenance` od **0011**; 36m EXECUTE — M4.
 
 ### 1.9 Testy
 
-- `retention_tests.py`: 24měsíční cutoff a drop `raw_telegrams` partition; head `0007`.
+- `retention_tests.py`: 24měsíční cutoff a drop `raw_telegrams` partition; očekávaný head v suite = aktuální Alembic head (0011).
 
 ---
 
@@ -601,7 +619,7 @@ Provozní ověření: **neprovedeno**.
 | Q8 | Log tabulka close vs rozšíření `retention_log` | kosmetika/ops |
 | Q9 | Souběh — schválit lock namespace + pořadí §12? | M3 + worker |
 | Q10 | Termín migrace `meter_installations` před produkčním close? | výměny |
-| Q11 | Top-level close s `COMMIT` per meter (jako retence) vs jedna TX? | obnova po chybě |
+| **Q11** | ~~Top-level close `COMMIT` per meter vs jedna TX?~~ → **schváleno A: COMMIT per meter** (2026-12-03); close+complete atomicky; chyba jednoho meter ≠ rollback jiných; Q12 fronta beze změny | M3 runtime |
 | **Q12** | **Schválit doporučenou invalidaci frontou (§12.3) vs povinný same-TX close při každém reading?** | latence worker TX vs záruka |
 | **Q13** | **`time_basis = source_time` (vendor) — smí vstupovat do denní uzávěrky?** Doporučení: teprve po explicitním mapování; default mimo eligible. | filtr M3; **neblokuje M1** |
 | **Q14** | **Doplnit UNIQUE `(id, meter_id)` na `meter_readings` + složenou FK z daily?** Doporučení: až po M1; M1 stačí trigger §3.1b bez změny readings. | volitelné zpřísnění; **neblokuje M1** |
@@ -668,7 +686,7 @@ Denní historie musí po commit odpovídat zdrojovým valid readings; bez deadlo
 
 ### 12.3 Fronta požadavků — struktura a slučování (návrh)
 
-Objekt `meter_daily_recompute_requests` (**neexistuje** — návrh; vzniká v **M1b**, ne v M1).
+Objekt `meter_daily_recompute_requests` (**historicky návrh**; **aktuálně existuje** od M1b / 0009 — viz stavová tabulka nahoře).
 
 | Sloupec | Typ (návrh) | Význam |
 | --- | --- | --- |
@@ -900,7 +918,7 @@ Integritní trigger §3.1b (shoda meter/reading) **patří do M1** — jiná rol
 | Q8 log tabulky | libovolné | ne | ne | ne | ops |
 | Q9 lock order §12.4 (writer čeká na request) | závazný průběh | ne | **ano** | ne | **ano** |
 | Q10 instalace | close per meter_id | ne | ne | ne | spotřeba |
-| Q11 close+completed jedna TX | ano | ne | ne | ne | **ano** |
+| Q11 COMMIT per meter; close+completed jedna TX | **schváleno A** | ne | ne | ne | **ano** |
 | Q12 fronta vs same-TX | fronta B | ne | **ano** | ne | **ano** |
 | Q13 `time_basis=source_time` | mimo eligible | ne | ne | ne | **ano** |
 | Q14 UNIQUE(id,meter_id)+složená FK | volitelné po M1 | ne | ne | ne | volitelně |
