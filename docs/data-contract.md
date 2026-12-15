@@ -171,23 +171,24 @@ Opakované odeslání: stejný `msg_key` + stejný immutable obsah (R37 / `esp_q
 
 Cílový hardware dle [receiver-implementation.md](receiver-implementation.md) / [firmware-design.md](firmware-design.md):
 
-| Požadavek | Stav |
+| Požadavek | Stav (k 15. 12. 2026) |
 | --- | --- |
-| Wireless M-Bus **868 MHz** | návrh / cíl |
-| ESP32-S3 **T-ETH-Elite** | cílový MCU |
-| **Čtyři** CC1101 | návrh; zapojení/režimy k ověření |
-| Ethernet primární uplink | návrh |
-| LTE (T-A7670E) záložní uplink ke **stejnému** MQTT/TLS | návrh |
+| Wireless M-Bus **868 MHz** | cíl; referenčně T3S3+SX1262 (report) |
+| ESP32-S3 **T-ETH-Elite** | zprovozněn (report); SX1262 Shield objednán |
+| Referenční přijímač **LilyGO T3S3** + SX1262 | používán; firmware mimo repo předává telegramy **se CRC** (report) |
+| **Čtyři** CC1101 | historický návrh; aktuálně SX1262 cesta |
+| Ethernet primární uplink | funkční (report T-ETH-Elite) |
+| LTE (T-A7670E) záložní uplink ke **stejnému** MQTT/TLS | modul zprovozněn (report); failover kód v repo ne |
 | ESP **neobsahuje** AES klíče měřidel a telegramy **nedekóduje/nedešifruje** | závazné rozhodnutí |
-| Zachytit a předat **původní binární** wM-Bus telegram (kompletní délka/obsah) | požadováno; wire `frame` hex→bytes implementován v parseru; firmware zatím **ne** |
-| Formát rámce + informace o CRC | wire `fmt` / `crc`; firmware plán |
-| Časové údaje příjmu (`rx`, `tx`, `age_ms`) | wire + trusted cesta; firmware plán |
-| RSSI a dostupná rádiová metadata | wire `rssi`; závisí na CC1101 |
+| Zachytit a předat **původní binární** wM-Bus telegram (kompletní délka/obsah) | wire `frame` hex→bytes v parseru; T3S3 publikace s CRC (report); server ingest runtime ne |
+| Formát rámce + informace o CRC | wire `fmt` / `crc`; T3S3 zachovává CRC (report) |
+| Časové údaje příjmu (`rx`, `tx`, `age_ms`) | wire + trusted cesta; firmware fronta dle docs |
+| RSSI a dostupná rádiová metadata | wire `rssi`; závisí na přijímači |
 | Identita přijímacího zařízení | MQTT autentizace + `device_code` v topicu |
 | Boot / pořadí zprávy | `tx.boot`, `msg_key` seq; firmware fronta plán |
 | Stabilní identifikátor zprávy pro retry | kanonický `msg_key` (R37) |
 | Stav doručení / potvrzení | Application ACK po TX2 COMMIT; firmware fronta plán |
-| Fronta při výpadku spojení | LittleFS návrh ve firmware docs; **neimplementováno** |
+| Fronta při výpadku spojení | LittleFS návrh ve firmware docs; v repo **neimplementováno** |
 
 Ethernet/LTE MUST NOT měnit `msg_key_namespace` (`mqtt`) ani pořadí/retry kontrakt.
 
@@ -288,9 +289,10 @@ Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.m
 | ESP wire parser `wire_esp.py` | HOTOVO (knihovna) |
 | Trusted accept / R37 báze | HOTOVO (knihovna + SQL O4-B); collector runtime ne |
 | Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish ne |
-| Firmware / CC1101 / LTE fronta | PLÁNOVÁNO (docs) |
-| Denní historie R39 | PLÁNOVÁNO |
-| Retence telegramů R39 (36m / poslední za den) | NESOULAD se SQL 24m / všechny unikáty |
+| Firmware v repo / produkční fronta | PLÁNOVÁNO (docs); T3S3 CRC publish mimo repo (report) |
+| Denní historie R39 schema M1–M3 | HOTOVO v kódu (`0011`, `d6b219b`); PG IT NEOVĚŘENO; writer enqueue ne |
+| Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ (M2 keeper); 36m = M4; vrstva A 24m |
 | Zápis `raw_telegrams` z evaluatoru | evaluator zatím nezapisuje (viz implementation-plan) |
+| MQTT collector runtime | PLÁNOVÁNO (`app/collector/` chybí) |
 
 Aktuální provozní stav projektu: [project-state.md](project-state.md).

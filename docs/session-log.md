@@ -1,11 +1,12 @@
 # Session log
 
 Chronologie významných milníků. Ne každá drobná úprava.  
-Aktualizace: 2026-12-03.
+Aktualizace: 2026-12-15.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-03 | R39 Q11 + M3 | Q11 A schváleno; migrace `0011` close+consumer; IT suite `meter_daily_close_tests`; docs stav | static 998/0/6; `git diff --check`; izolovaný PG IT **NEOVĚŘENO** (bez Dockeru) | necommitnuto (M3); kotva M2 `867b17a` | IT 0011; commit M3; writer enqueue; M4 |
+| 2026-12-15 | Etapa A audit | Srovnání docs vs checkout vs VPS report; M3 již v `d6b219b`; HW/T3S3/CRC/LTE report; návrh importu měřidel/AES; docs stav | `git status` clean; head `0011`; Docker IT **NEOVĚŘENO**; VPS neověřeno tímto auditem | docs (necommitnuto); kotva kódu `d6b219b` | Etapa B zálohy; C PG IT; D import; E–G MQTT |
+| 2026-12-03 | R39 Q11 + M3 | Q11 A schváleno; migrace `0011` close+consumer; IT suite `meter_daily_close_tests`; docs stav | static 998/0/6; `git diff --check`; izolovaný PG IT **NEOVĚŘENO** (bez Dockeru) | `d6b219b` (M3); kotva M2 `867b17a` | IT 0011; writer enqueue; M4 |
 | 2026-12-03 | R39 M1–M2 + docs workflow | M1/M1b/M2 v kódu (head `0010`); M3 předimpl. revize; aktualizace stavových docs | static 998/0/6; `git diff --check`; izolovaný PG IT **NEOVĚŘENO** | `867b17a` (M2); docs | (navázáno M3 výše) |
 | 2026-12-03 | R39 M2 | `raw_telegram_daily`, soft provenience, IT nezávislosti na DELETE raw | kód + static; PG IT v prostředí bez Dockeru nespouštěn | `867b17a` | Kompletní izolovaný IT na 0010 |
 | 2026-11-20 | PostgreSQL / pgBackRest | Izolovaný test stanza-create, check, full backup + restore do jiného clusteru (PG 19.0, pgBackRest 2.60.1) | Test mimo `/docker-data` | (historie) | PITR, produkční restore.sh |

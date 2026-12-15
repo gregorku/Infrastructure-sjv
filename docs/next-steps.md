@@ -1,7 +1,10 @@
 # Další kroky
 
-Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG/Mosquitto nepřipravené k provozu), ne z původního fázového plánu 1:1.  
+Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG/Mosquitto nepřipravené k provozu, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
 Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](session-log.md) · datový kontrakt: [data-contract.md](data-contract.md).
+
+**Etapy 15. 12. 2026:** A audit (hotovo v docs) → **B** zálohy/`app-kek` → **C** PG IT + postup startu → **D** registr měřidel + AES import → **E** Mosquitto → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
+Bez schválení: produkční migrace, restart VPS kontejnerů, commit/push.
 
 Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](data-contract.md) (R39).
 
@@ -65,7 +68,7 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 ### K3 — Srovnat Alembic head / PG verzi v dokumentaci — **HOTOVÉ** (2026-12-02; head od té doby posunut)
 
 - Historicky sjednoceno na head `0007_source_time_uint` + PostgreSQL 19.0 (R33).
-- **Aktuální head (2026-12-03, pracovní strom):** `0011_meter_daily_close` — docs musí uvádět 0011 (pravidlo níže).
+- **Aktuální head (2026-12-15, commit `d6b219b`):** `0011_meter_daily_close` — docs musí uvádět 0011 (pravidlo níže).
 - Záznam: [session-log.md](session-log.md).
 
 **Trvalé ověřovací pravidlo (po každé nové migraci / změně PG pinu):**  
@@ -82,12 +85,12 @@ Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-pla
 | M1 | `meter_daily_values`, integritní trigger, granty | `0008_meter_daily_values` | před M2 |
 | M1b | fronta + `sjv_meter_daily_recompute_enqueue` (LEAST, failed→pending, in_progress) | `0009_meter_daily_recompute` | před M2 |
 | M2 | `raw_telegram_daily`, soft provenience, kopie frame, IT nezávislosti | `0010_raw_telegram_daily` | `867b17a` |
-| M3 | close + queue consumer (Q11 A) | `0011_meter_daily_close` | **necommitnuto** |
+| M3 | close + queue consumer (Q11 A) | `0011_meter_daily_close` | **`d6b219b`** |
 
 ### Neověřené / otevřené kolem M1–M3
 
-- Kompletní `./app/backend/tests/isolated-schema-test.sh` na head **0011**: **NEOVĚŘENO** (Docker CLI/daemon chybí; exit 1).
-- Static po M3: **998 passed, 0 failed, 6 skipped**; `git diff --check` OK.
+- Kompletní `./app/backend/tests/isolated-schema-test.sh` na head **0011**: **NEOVĚŘENO** (Docker CLI/daemon chybí v checkoutu 15. 12. 2026).
+- Static 2026-12-03: **998 passed, 0 failed, 6 skipped**; `git diff --check` OK.
 - M3 suite `meter_daily_close_tests.py`: **připravena**, **neprovedena**.
 - Historické izolované IT M1/M1b **nenahrazují** aktuální běh na 0011.
 
@@ -104,11 +107,12 @@ Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-pla
 - **M3 PG IT / provoz:** **NEOVĚŘENO** (bez Dockeru); **ne NASAZENO**.
 - Writer reading→enqueue **mimo** M3 (samostatný úkol).
 
-### Přesný další krok po M3 kódu
+### Přesný další krok po M3 kódu (`d6b219b`)
 
-1. Spustit `isolated-schema-test.sh` na head **0011** (Docker).
-2. Až po zeleném IT: commit na výslovné zadání.
-3. Writer hook; pak M4.
+1. **Etapa B** — N1/N2 zálohy + ověřitelnost včetně `app-kek` (před ostrými daty).
+2. **Etapa C** — spustit `isolated-schema-test.sh` na head **0011** (Docker); připravit runbook startu PG (migrace jen po schválení).
+3. **Etapa D** — registr měřidel + bezpečný AES import vodoměrů.
+4. Writer hook a M4 až v Etapě I (po ingest/decode).
 
 ### S1 — Produkční obal migrací Alembic
 

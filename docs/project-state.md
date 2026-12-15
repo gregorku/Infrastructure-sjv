@@ -1,8 +1,8 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Datum kontroly: 2026-12-03.
-Git commit tohoto checkoutu (poslední commitnutý): `867b17a9ce334751408c0da91fb66ba46b8f511d` (M2). **Pracovní strom** obsahuje necommitnuté M3 (`0011_meter_daily_close`) + docs Q11/M3.
-Poslední reportovaný VPS checkout (2. 12. 2026): `952da4e` (`oprava`) — provozní tvrzení z reportu zůstávají **NEOVĚŘENO** tímto checkoutem.
+**Výchozí bod pro každou novou práci.** Datum kontroly: 2026-12-15 (Etapa A – audit checkoutu).
+Git commit tohoto checkoutu: `d6b219b85c4c5d907c51a22762b81714cf42531b` (`cursor M3`). **Pracovní strom čistý** (`git status`: nothing to commit).
+VPS provoz (report správce 15. 12. 2026 / dříve 2. 12.): **NEOVĚŘENO** tímto checkoutem — viz tabulka níže. Tento audit **neměnil** produkční VPS.
 
 Související: [data-contract.md](data-contract.md) · [implementation-status.md](implementation-status.md) · [next-steps.md](next-steps.md) · [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md) · [operations.md](operations.md) · [troubleshooting.md](troubleshooting.md) · [session-log.md](session-log.md) · [INSTALLATION.md](../INSTALLATION.md) · [decisions.md](decisions.md)
 
@@ -15,13 +15,13 @@ Informační systém SJV: sběr Wireless M-Bus odečtů (ESP32 a další koncent
 **B2** — v repozitáři existuje implementace lokální přípravy záloh (`scripts/backup.sh`) a trvalého Restic plánovače (`sjv-backup`).
 To **neznamená** provozně dokončené zálohování:
 
-- úspěšný provozní denní Restic běh na VPS **není ověřen** (report 2. 12. 2026: selhání, 0 souborů);
+- úspěšný provozní denní Restic běh na VPS **není ověřen** (report 2. 12. 2026: selhání, 0 souborů; stav k 15. 12. 2026 bez nového provozního důkazu);
 - obnovitelnost produkční zálohy na VPS **není ověřena**.
 
 **B1b** = historický Traefik/CrowdSec základ (jen historie, ne popis „teď“).
 
 Cílová databáze: **PostgreSQL 19.0** (R33). Rozhodnutí č. 1 (PostgreSQL 18.x) je historický záznam; data na 18 nevznikla.
-Alembic head v kódu (pracovní strom): **`0011_meter_daily_close`** (řetěz `0001`…`0011`).
+Alembic head v kódu (commit `d6b219b`): **`0011_meter_daily_close`** (řetěz `0001`…`0011`).
 
 **R39 (závazné):** data jsou nejcennější aktivum; PostgreSQL = dlouhodobý zdroj pravdy nezávislý na transportu/UI; denní historie pro web (poslední platná / převzatá, bez hodin); původní wM-Bus telegramy (**platné:** poslední za den / **36 měsíců**; vrstva A `raw_telegrams` zůstává 24m unikátů — 36m retence keepra je M4). Dvě záložní umístění (VPS + PC rest-server).
 Trvalá reference: [data-contract.md](data-contract.md) · rozhodnutí: [decisions.md](decisions.md) · implementační plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md).
@@ -34,11 +34,28 @@ Trvalá reference: [data-contract.md](data-contract.md) · rozhodnutí: [decisio
 | **M1b** fronta + enqueue (0009); Q12 strategie B | HOTOVO v kódu | migrace + IT souběhu v repo |
 | **M2** `raw_telegram_daily` (0010) | HOTOVO v kódu · commit `867b17a` | migrace + IT v repo |
 | **Q11** COMMIT per meter (varianta A) | **schváleno** 2026-12-03 | [decisions.md](decisions.md) |
-| **M3** `sjv_close_meter_day` + queue consumer (0011) | **HOTOVO v kódu** (necommitnuto) | migrace + `meter_daily_close_tests.py` |
-| **Kompletní izolované PG IT M1–M3** (head 0011) | **NEOVĚŘENO** | Docker CLI/daemon chybí; static 998/0/6 + `git diff --check` OK |
-| **M3** předimplementační revize | HOTOVO | 2026-12-03 |
+| **M3** `sjv_close_meter_day` + queue consumer (0011) | **HOTOVO v kódu** · commit `d6b219b` | migrace + `meter_daily_close_tests.py` |
+| **Kompletní izolované PG IT M1–M3** (head 0011) | **NEOVĚŘENO** | Lokální checkout: Docker CLI/daemon chybí; poslední static 2026-12-03: 998/0/6 |
 | Writer reading→enqueue | **nezačato** (mimo M3) | — |
 | **M4** 36m retence keepra | nezačata | — |
+
+## Hardware a firmware (stav k 15. 12. 2026)
+
+Zdroj: hlášení správce. Tento audit hardware **fyzicky neověřoval**.
+
+| Položka | Stav | Poznámka |
+| --- | --- | --- |
+| LILYGO T-ETH-Elite | zprovozněný (report) | cílový MCU |
+| LILYGO T-A7670E (LTE) | zprovozněný (report) | Ethernet + LTE konektivita funkční |
+| LoRa Shield SX1262 868 MHz (T-ETH-Elite) | objednaný, nedodaný | neblokuje serverovou práci |
+| LilyGO T3S3 + SX1262 | referenční přijímač (report) | firmware upraven: předává telegramy **se zachovaným CRC** |
+| Publikace telegramů s CRC pro server | úspěšná (report 15. 12. 2026) | serverová část (broker/collector/DB) ještě neběží |
+| Měřidlo `04806798` | telegram zachycen 15. 12. 2026 ~11:15 | jeden záchyt ≠ stabilní provoz; sledovat dál |
+| AES klíče vodoměrů | k dispozici u správce | **ne** v Gitu; chybí bezpečný import |
+| AES klíče měřičů tepla | chybí | evidence bez klíče; ingest raw bez dešifrování |
+| Firmware v tomto repozitáři | **není** | jen docs; úpravy T3S3 jsou mimo repo |
+
+Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto → collector → E2E z T3S3). Nepřepínat na vývoj přijímače/LTE bez konkrétní překážky.
 
 ## Architektura (stručně)
 
@@ -50,6 +67,7 @@ Trvalá reference: [data-contract.md](data-contract.md) · rozhodnutí: [decisio
   Záloha B (PC): Restic → `rest-server` na `domaPcServer` (návrh E5/E6).
   **Snapshot ≠ úspěšná záloha; obnova na VPS/PC neověřena.**
 - Aplikace: zdroj `app/backend` (ingest, klíče, Alembic); **žádný** produkční backend/collector/web Compose.
+- Git remote v tomto checkoutu: **nenakonfigurován** (`git remote -v` prázdné).
 
 Detail: [architecture.md](architecture.md).
 
@@ -72,26 +90,29 @@ Detail: [architecture.md](architecture.md).
 | --- | --- | --- |
 | Traefik + CrowdSec (kód, Compose, skripty) | HOTOVO | Soubory v repo |
 | Traefik + CrowdSec (offline testy) | OTESTOVÁNO | `test.sh` 2026-12-02 |
-| Traefik + CrowdSec + `sjv-backup` na VPS | NEOVĚŘENO | Report 2. 12. tvrdí běh; tento audit neověřil |
+| Traefik + CrowdSec + `sjv-backup` na VPS | NEOVĚŘENO (report: běží healthy 15. 12.) | Tento audit VPS neověřil; Dockge reportován mimo deploy scope |
 | `deploy.sh` start seznam | HOTOVO | Kód: `up -d traefik crowdsec sjv-backup` |
 | `sjv-backup` image + plánovač (kód) | HOTOVO | `backup/`, Compose |
 | `sjv-backup` offline logika | OTESTOVÁNO | `test.sh` backup sekce 2026-12-02 |
-| Denní Restic na VPS (umístění A→B) | NEOVĚŘENO / report SELHÁNÍ | 0 souborů; viz troubleshooting |
+| Denní Restic na VPS (umístění A→B) | NEOVĚŘENO / report SELHÁNÍ | 0 souborů (2. 12.); healthy ≠ úspěšná záloha |
 | Lokální backup strom VPS | PŘIPRAVENO (layout/kód) | Cesta doložena; provozní úspěch ne |
 | Vzdálený rest-server na PC | PŘIPRAVENO (návrh E5/E6) · provoz NEOVĚŘENO | LAN IP/porty k doplnění |
 | Obnova ze zálohy (VPS i PC) | NEOVĚŘENO provozně | Izolovaný pgBackRest 20. 11. 2026 mimo produkci |
-| Denní historie M1/M1b/M3 (R39) | HOTOVO v kódu | close + consumer 0011; writer enqueue mimo M3 |
+| `app-kek` záloha/obnova | PŘIPRAVENO v kódu | `backup.sh` kopíruje existující 32 B soubor; bez KEK nelze AES klíče měřidel |
+| Denní historie M1/M1b/M3 (R39) | HOTOVO v kódu · commit `d6b219b` | close + consumer 0011; writer enqueue mimo M3 |
 | Denní telegram keeper schema M2 | HOTOVO v kódu | `raw_telegram_daily`; výběr keepra + 36m retence = M4 |
 | Retence telegramů R39 (36m keeper) | ČÁSTEČNĚ | M2 tabulka ano; 36m procedura = M4; `raw_telegrams` stále 24m |
-| `scripts/backup.sh` příprava (kód) | HOTOVO | Offline OTESTOVÁNO; VPS `current` chyběl dle reportu |
+| `scripts/backup.sh` příprava (kód) | HOTOVO | Offline OTESTOVÁNO; VPS `current` chyběl dle reportu 2. 12. |
 | `init-backup.sh` | HOTOVO | Oddělené od deploy; offline pokrytí |
-| PostgreSQL Compose + Dockerfile | PŘIPRAVENO | Deploy nespouští |
-| Mosquitto Compose + dynsec tooling | PŘIPRAVENO | Dynsec offline OTESTOVÁNO; broker start ne |
+| PostgreSQL Compose + Dockerfile | PŘIPRAVENO | Deploy nespouští; VPS report 15. 12.: neběží |
+| Mosquitto Compose + dynsec tooling | PŘIPRAVENO | Dynsec offline OTESTOVÁNO; broker start ne; VPS: neběží |
 | Alembic 0001–0011 + `sjv_ingest` / `sjv_keys` | HOTOVO v kódu | Head `0011_meter_daily_close` |
-| Ingest unit testy | OTESTOVÁNO | `test.sh` (static) |
-| Izolovaný schema IT (head 0011) | NEOVĚŘENO | Harness + M3 suite připraveny; Docker chybí — viz otevřené #7 |
-| Backend HTTP / web / collector | PLÁNOVÁNO | — |
-| ESP32 firmware | PLÁNOVÁNO | Jen docs |
+| Ingest unit testy | OTESTOVÁNO | `test.sh` (static) 2026-12-03 |
+| Izolovaný schema IT (head 0011) | NEOVĚŘENO | Harness + M3 suite připraveny; Docker chybí v tomto checkoutu |
+| Registr měřidel / import AES | ČÁSTEČNĚ | Schema + `meter_key.py` + `create-app-kek.sh`; **chybí** importní CLI/formát |
+| MQTT collector runtime | PLÁNOVÁNO | Knihovna ingest ano; `app/collector/` **neexistuje** |
+| Backend HTTP / web | PLÁNOVÁNO | — |
+| ESP32 firmware (v repo) | PLÁNOVÁNO | Jen docs; HW/T3S3 práce mimo repo |
 | CI | PLÁNOVÁNO | — |
 
 ## Co je dokončeno (v repozitáři)
@@ -100,48 +121,55 @@ Detail: [architecture.md](architecture.md).
 - Offline `./scripts/test.sh` (statika, env, skripty, Traefik/CrowdSec, dynsec, backup, ingest unit).
 - Harness `app/backend/tests/isolated-schema-test.sh` (vyžaduje Docker) včetně M3 suite.
 - Dynsec bootstrap (M1.2b) a offline validace.
+- M3 denní uzávěrka v kódu (commit `d6b219b`).
 - Pravidla instalace programů do kontejnerů ([INSTALLATION.md](../INSTALLATION.md)).
 
 ## Co je otestováno (v tomto checkoutu)
 
-- **2026-12-03 (M3 pracovní strom):** `./scripts/test.sh --static` → **998 passed, 0 failed, 6 skipped**. `git diff --check` → exit 0.
-- **`./app/backend/tests/isolated-schema-test.sh`:** **nespuštěn** — `docker is required` (CLI i sock chybí). Integrační ověření M1–M3 na head 0011 **není** uzavřené.
-- Historické izolované PG IT M1/M1b **nenahrazují** aktuální kompletní běh na 0011.
+- **2026-12-03 (před/commit M3):** `./scripts/test.sh --static` → **998 passed, 0 failed, 6 skipped**. `git diff --check` → exit 0 (tehdejší pracovní strom).
+- **2026-12-15 (Etapa A):** static suite **nespuštěna znovu** v rámci auditu; Docker **není** k dispozici → izolovaný PG IT **NEOVĚŘENO**.
 - M3 PG IT suite je **připravena** (`meter_daily_close_tests.py`), **neprovedena**.
+- Historické izolované PG IT M1/M1b **nenahrazují** aktuální kompletní běh na 0011.
 
 Historické (není tento audit): izolovaná pgBackRest záloha/obnova 20. 11. 2026 — [operations.md](operations.md).
 
 ## Co je nasazeno / provozováno na VPS
 
-**Zdroj:** hlášení správce **2026-12-02**. Tento audit to **neověřil** → níže je report, ne PROVOZOVÁNO z tohoto checkoutu.
+**Zdroj:** hlášení správce **2026-12-15** (doplněno o report **2026-12-02**). Tento audit to **neověřil** → níže je report, ne PROVOZOVÁNO z tohoto checkoutu.
 
-| Položka | Report |
-| --- | --- |
-| Checkout | `/incus-dir/git/Infrastructure-sjv` @ `952da4e` |
-| Stack / `.env` | `/docker-data/stacks/infrastructure-sjv` |
-| Data / zálohy | `/docker-data/infrastructure-sjv`, `/docker-data/backups/infrastructure-sjv` |
-| `sjv-backup` | běžel (root); denní Restic: snapshot + varování nečitelný zdroj → **0 souborů** → selhání |
-| `preparations/current` | neexistoval |
+| Položka | Report 15. 12. 2026 | Starší (2. 12.) |
+| --- | --- | --- |
+| Checkout | — (tento audit nečetl VPS Git) | `/incus-dir/git/Infrastructure-sjv` @ `952da4e` |
+| `docker ps` healthy | `sjv-backup`, `sjv-traefik`, `sjv-crowdsec`, `dockge` | `sjv-backup` běžel |
+| PostgreSQL / Mosquitto | **neběží** | očekávané (deploy nespouští) |
+| Denní Restic | bez nového důkazu úspěchu | snapshot + 0 souborů → selhání |
+| `preparations/current` | bez nového důkazu | neexistoval |
+| Poznámka Dockge | běží (report) | Rozhodnutí 9: deploy Dockge **nespravuje**; existence ≠ součást Infrastructure-sjv deploy |
 
 ## Otevřené problémy
 
 | # | Problém | Další krok | Ověření hotovo když |
 | --- | --- | --- | --- |
-| 1 | Denní Restic 0 souborů / nečitelný zdroj | [troubleshooting](troubleshooting.md#restic-daily-zero-files) → **N1** | Známá příčina zapsaná; teprve potom N2 → Restic >0 |
-| 2 | Chybí `preparations/current` (report) | Po N1: **N2** (`backup.sh run`) | Marker `current` → validní `<id>`; marker ≠ úspěšná záloha |
-| 3 | PG/Mosquitto neběží z deploy | Očekávané; K1/K2 až po zálohách | Explicitní runbook startu + healthy |
-| 4 | Drift dokumentace vs. Alembic/PG | Trvalé pravidlo po K3 | Text = `alembic/versions` a R33 (PG 19); aktuálně head **0011** |
+| 1 | Denní Restic 0 souborů / nečitelný zdroj | [troubleshooting](troubleshooting.md#restic-daily-zero-files) → **N1** (Etapa B) | Známá příčina zapsaná; teprve potom N2 → Restic >0 |
+| 2 | Chybí `preparations/current` (report 2. 12.) | Po N1: **N2** (`backup.sh run`) | Marker `current` → validní `<id>`; marker ≠ úspěšná záloha |
+| 3 | PG/Mosquitto neběží z deploy | Očekávané; K1/K2 až po zálohách (Etapa C/E) | Explicitní runbook startu + healthy |
+| 4 | Drift dokumentace vs. Alembic/PG | Trvalé pravidlo po K3 | Text = `alembic/versions` a R33 (PG 19); head **0011** @ `d6b219b` |
 | 5 | R39 vs SQL retence `raw_telegrams` (36m keeper vs 24m unikátů) | M4 po IT M3 | Schema/SQL a docs shodné u keepra |
-| 6 | ~~Denní uzávěrka~~ | M3 v kódu (0011); **IT NEOVĚŘENO** | Zelený `isolated-schema-test.sh` na 0011 |
-| 7 | Izolované PG IT na head 0011 | Spustit harness s Dockerem | Exit 0 včetně `meter_daily_close_tests` |
-| 8 | Writer reading→enqueue | Samostatný úkol (mimo M3) | Reading+enqueue jedna TX |
-| 9 | Commit/push M3 | Jen na výslovné zadání | — |
+| 6 | Izolované PG IT na head 0011 | Spustit harness s Dockerem (Etapa C) | Exit 0 včetně `meter_daily_close_tests` |
+| 7 | Writer reading→enqueue | Samostatný úkol (mimo M3; Etapa I) | Reading+enqueue jedna TX |
+| 8 | Chybí bezpečný import měřidel + AES vodoměrů | Etapa D (návrh v auditu A) | Import bez plaintext klíčů v Gitu/logu; roundtrip decrypt |
+| 9 | Chybí MQTT collector runtime | Etapa F po Mosquitto | E2E telegram → DB + ACK |
+| 10 | Evaluator nezapisuje `raw_telegrams` | Součást ingest pipeline / decode | Důkaz zápisu rámce včetně CRC |
 
 ## Nejbližší úkoly
 
-1. Spustit izolované PG IT na head **0011** (Docker).
-2. Provozní priorita záloh: **N1 → N2 → Restic → obnova** — [next-steps.md](next-steps.md).
-3. Writer hook a M4 až po IT M3 / schválení.
+Pořadí schválené zadáním 15. 12. 2026 (Etapy B→I); detaily: [next-steps.md](next-steps.md).
+
+1. **Etapa B** — diagnostika/oprava záloh (N1→N2→Restic→obnova), včetně `app-kek`.
+2. **Etapa C** — izolované PG IT na 0011 + provozní postup startu PostgreSQL (migrace jen po schválení).
+3. **Etapa D** — registr měřidel + bezpečný import AES vodoměrů; teplo bez klíče.
+4. **Etapa E–G** — Mosquitto TLS → collector → E2E z T3S3.
+5. **Etapa H–I** — dekódování vodoměrů; writer/M4/API později.
 
 ## Závislosti a blokace
 
@@ -149,13 +177,14 @@ Historické (není tento audit): izolovaná pgBackRest záloha/obnova 20. 11. 20
 - PEM + dynsec JSON před startem Mosquitta.
 - Běžící PostgreSQL před produkčními migracemi.
 - Docker CLI/daemon pro izolované schema IT.
-- ACRIOS / ESP hardware mimo repo.
+- Výrobní čísla / AES klíče: u správce, **ne** v Gitu — teprve po importním mechanismu.
+- ACRIOS / produkční T-ETH SX1262 mimo aktuální serverovou větev (T3S3 stačí pro první E2E).
 
 ## Jak zahájit nový chat
 
-1. Přečíst **tento soubor** (fáze B2 včetně limitu „implementace ≠ provozní ověření“, tabulka stavů, otevřené problémy).
+1. Přečíst **tento soubor** (fáze B2 včetně limitu „implementace ≠ provozní ověření“, hardware 15. 12., tabulka stavů, otevřené problémy).
 2. Pro práci na datech / HW / firmware / transportu / backendu / DB / UI: načíst [data-contract.md](data-contract.md).
-3. Otevřít [next-steps.md](next-steps.md) (pořadí N1…).
+3. Otevřít [next-steps.md](next-steps.md) (pořadí N1… / Etapy B–I).
 4. Při rozpracovaném úkolu: související řádek v [session-log.md](session-log.md) + aktuální zdrojové soubory.
 5. Provozní příkazy: [operations.md](operations.md) + [INSTALLATION.md](../INSTALLATION.md).
 6. Rozhodnutí: [decisions.md](decisions.md) (aktuálně PG **19** = R33; R39; Q11 A).

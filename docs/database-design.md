@@ -23,7 +23,7 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 | Denní historie (R39) | `meter_daily_values` + close/consumer (`0008`–`0011`) | poslední platná / převzatá za den; kód M3 ano, PG IT NEOVĚŘENO |
 | Audit | `audit_logs`, opravy | kdo změnil projekci |
 
-**Nesoulady se cílem R39 / kontraktu:** denní uzávěrka a provenience převzaté hodnoty chybí v migracích; `raw_telegrams` v SQL drží unikáty 24 měsíců místo „poslední za den / 36 měsíců“; evaluator zatím `raw_telegrams` nezapisuje. Detaily: [data-contract.md](data-contract.md).
+**Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011` (M1–M3, commit `d6b219b`); PG IT M3 **NEOVĚŘENO**; writer reading→enqueue chybí; `raw_telegrams` v SQL drží unikáty 24 měsíců místo „poslední za den / 36 měsíců“ (M4); evaluator zatím `raw_telegrams` nezapisuje. Detaily: [data-contract.md](data-contract.md).
 
 ## Partitioning a globální unikátnost
 

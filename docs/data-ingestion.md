@@ -8,7 +8,7 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (2026-12-03):** `0011_meter_daily_close` (řetěz 0001–0011 včetně R39 M1–M3; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (2026-12-15, `d6b219b`):** `0011_meter_daily_close` (řetěz 0001–0011 včetně R39 M1–M3; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
 
 ## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
 

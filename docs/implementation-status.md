@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-03 · poslední commit `867b17a` (M2) · pracovní strom M3 `0011_meter_daily_close` (necommitnuto).
+Kontrola: 2026-12-15 (Etapa A) · commit `d6b219b` (M3, head `0011_meter_daily_close`) · pracovní strom čistý.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 1. Základní infrastruktura
@@ -64,19 +64,19 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | | |
 | --- | --- |
 | Stav | PLÁNOVÁNO |
-| Implementováno | Návrh v architecture / data-ingestion; žádný `app/collector/` |
-| Chybí | Služba, Compose, runtime |
-| Další krok | Až po běžícím brokeru + ingest API/worker kontraktu |
+| Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*`; žádný `app/collector/` |
+| Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK |
+| Další krok | Etapa F po Mosquitto (E) a PG (C); nesmí duplikovat `sjv_ingest` |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt |
 
 ## 7. Ingest knihovna a datový kontrakt
 
 | | |
 | --- | --- |
-| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit/static) · izolovaný IT na head 0011: NEOVĚŘENO (bez Dockeru) |
+| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit/static 2026-12-03) · izolovaný IT na head 0011: NEOVĚŘENO (bez Dockeru v tomto checkoutu) |
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, recovery, ack_sweep, …) |
 | Soubory | `app/backend/tests/test_ingest_contract.py`, IT suites v `app/backend/tests/` |
-| Chybí | Produkční proces, který kontrakt volá (collector/API) |
+| Chybí | Produkční proces, který kontrakt volá (collector/API); evaluator zatím **nezapisuje** `raw_telegrams` |
 | Další krok | Spustit `isolated-schema-test.sh` s Dockerem; neměnit envelope/topic bez [decisions.md](decisions.md) |
 | Závislosti | PostgreSQL schema 0001–0011 |
 
@@ -84,10 +84,10 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | ČÁSTEČNĚ · M1/M1b/M2/M3 HOTOVO v kódu · M3 PG IT NEOVĚŘENO · writer enqueue PLÁNOVÁNO |
+| Stav | ČÁSTEČNĚ · M1/M1b/M2/M3 HOTOVO v kódu (`d6b219b`) · M3 PG IT NEOVĚŘENO · writer enqueue PLÁNOVÁNO |
 | Implementováno | Alembic **0011**; readings/provenience; daily + trigger; fronta + enqueue; `raw_telegram_daily`; **M3** close + claim/complete/fail + process (Q11 A); 24m retenční procedura |
 | Chybí | Worker dekodéru; AES v provozu; writer reading+enqueue; **M4** 36m retence keepra; hodinová historie záměrně **není** cílem |
-| Další krok | Izolovaný PG IT na 0011; pak writer hook; M4 |
+| Další krok | Izolovaný PG IT na 0011 (Etapa C); pak writer hook; M4 (Etapa I) |
 | Závislosti | `sjv_keys`, app-kek; plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md); Q11 A |
 | Retence telegramů | Vrstva A `raw_telegrams` = 24m (beze změny); vrstva B keeper tabulka M2 ano, 36m procedura = M4 |
 
@@ -126,40 +126,40 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | | |
 | --- | --- |
 | Stav | ČÁSTEČNĚ (schema + `sjv_keys`) |
-| Implementováno | Tabulky/migrace, šifrování AES klíče měřidla (`meter_key.py`), `create-app-kek.sh` |
+| Implementováno | Tabulky `meters` / `meter_external_ids` / `meter_key`; obálkové šifrování AES (`meter_key.py`: AES-256-GCM v1, AAD = version byte); `create-app-kek.sh` |
 | Otestováno | `test_meter_keys.py` |
-| Chybí | Admin API PUT klíče, UI |
-| Další krok | Po backendu |
-| Závislosti | app-kek soubor |
+| Chybí | Bezpečný offline/import CLI (výrobní čísla + AES vodoměrů); Admin API PUT klíče; UI; oddělení nameplate serial ≠ `wmbus_id` |
+| Další krok | Etapa D — importní formát bez plaintext AES v Gitu; teplo bez klíče; audit stopy změny klíče |
+| Závislosti | app-kek soubor (`/docker-data/infrastructure-sjv/secrets/app-kek`, mód 600/400) |
 
 ## 13. ESP32 firmware
 
 | | |
 | --- | --- |
-| Stav | PLÁNOVÁNO |
-| Implementováno | Docs: `firmware-design.md`, `receiver-implementation.md` |
-| Chybí | Zdrojový kód firmwaru |
-| Další krok | Po stabilním MQTT kontraktu na brokeru |
-| Závislosti | Hardware T-ETH-Elite, wM-Bus |
+| Stav | ČÁSTEČNĚ mimo repo (report 15. 12. 2026) · v tomto repo PLÁNOVÁNO |
+| Implementováno | Docs: `firmware-design.md`, `receiver-implementation.md`; T3S3 firmware (mimo repo) předává telegramy se CRC |
+| Chybí | Zdrojový kód firmwaru **v tomto** repozitáři; produkční fronta/ACK na cílovém T-ETH |
+| Další krok | Serverová větev neblokovat; E2E nejdřív s T3S3; T-ETH SX1262 Shield až po dodání |
+| Závislosti | Hardware T-ETH-Elite / T3S3, wM-Bus |
 
-## 14. Wireless M-Bus a CC1101
+## 14. Wireless M-Bus a rádio
 
 | | |
 | --- | --- |
-| Stav | PLÁNOVÁNO (868 MHz v návrhu) |
-| Implementováno | Dokumentace; backend očekává původní telegramy |
-| Chybí | Firmware + RF stack |
-| Další krok | Součást ESP implementace |
-| Závislosti | ESP32 |
+| Stav | ČÁSTEČNĚ (report) · CC1101 návrh; SX1262 referenčně na T3S3 |
+| Implementováno | Dokumentace; backend očekává původní telegramy včetně CRC; T3S3+SX1262 publikuje CRC telegramy (report) |
+| Chybí | LoRa Shield SX1262 pro T-ETH-Elite (objednán); produkční RF stack v repo |
+| Další krok | První reálné odečty přes T3S3 → MQTT → collector (Etapa G) |
+| Závislosti | Přijímač, broker, collector |
 
 ## 15. LTE záložní připojení
 
 | | |
 | --- | --- |
-| Stav | PLÁNOVÁNO |
-| Implementováno | Návrh ve firmware docs (Ethernet primární, LTE záloha, fronta) |
-| Chybí | Kód a provozní ověření |
-| Další krok | Po základní ESP konektivitě |
+| Stav | ČÁSTEČNĚ (report: T-A7670E zprovozněn) · kód v repo PLÁNOVÁNO |
+| Implementováno | Návrh ve firmware docs (Ethernet primární, LTE záloha, fronta); HW konektivita reportována funkční |
+| Chybí | Firmware/kód v repo; provozní failover ověření vůči MQTT kontraktu |
+| Další krok | Nepřepínat sem, dokud serverová větev neblokuje |
 | Závislosti | Modem, SIM, politiky |
 
 ## 16. Zálohování a obnova
@@ -198,6 +198,6 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Spuštění | `./scripts/test.sh` nebo `--static`; IT: `./app/backend/tests/isolated-schema-test.sh` |
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit/IT |
 | Nepokryto | Live Traefik ACME, produkční Mosquitto, ESP HW, rest-server E2E, CI |
-| Poslední výsledek | 2026-12-03: static 998/0/6; izolovaný schema IT NEOVĚŘENO (bez Dockeru) — viz project-state |
-| Další krok | Spustit izolovaný PG IT; volitelně CI bez secretů |
+| Poslední výsledek | 2026-12-03: static 998/0/6; 2026-12-15 audit: static znovu nespouštěn; izolovaný schema IT NEOVĚŘENO (bez Dockeru) — viz project-state |
+| Další krok | Spustit izolovaný PG IT (Etapa C); volitelně CI bez secretů |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |
