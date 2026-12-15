@@ -26,7 +26,7 @@ from sqlalchemy import (
     Text,
     text,
 )
-from sqlalchemy.dialects.postgresql import CHAR, ExcludeConstraint, JSONB, TSTZRANGE
+from sqlalchemy.dialects.postgresql import CHAR, CITEXT, ExcludeConstraint, JSONB, TSTZRANGE
 
 NAMING_CONVENTION = {
     "ix": "ix_%(table_name)s_%(column_0_name)s",
@@ -61,6 +61,51 @@ source_streams = Table(
     Index("uq_source_streams_code", "code", unique=True),
 )
 
+# R31 kmenová data — created by revisions 0012+.
+buildings = Table(
+    "buildings",
+    metadata,
+    _id(),
+    Column("name", Text, nullable=False),
+    Column("street", Text),
+    Column("city", Text),
+    Column("postal_code", Text),
+    Column("deleted_at", TZ),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("updated_at", TZ, nullable=False, server_default=text("now()")),
+)
+
+apartments = Table(
+    "apartments",
+    metadata,
+    _id(),
+    Column("building_id", BigInteger, ForeignKey("buildings.id"), nullable=False),
+    Column("unit_number", Text, nullable=False),
+    Column("floor", Integer),
+    Column("note", Text),
+    Column("deleted_at", TZ),
+    Index("uq_apartments_building_unit", "building_id", "unit_number", unique=True),
+)
+
+# Minimal users for R31 FKs (created_by). Full RBAC/membership is later.
+users = Table(
+    "users",
+    metadata,
+    _id(),
+    Column("email", CITEXT, nullable=False),
+    Column("display_name", Text),
+    Column("password_hash", Text),
+    Column("status", Text, nullable=False),
+    Column("mfa_totp_secret_enc", LargeBinary),
+    Column("mfa_enabled", Boolean, nullable=False, server_default=text("false")),
+    Column("failed_login_count", Integer, nullable=False, server_default=text("0")),
+    Column("locked_until", TZ),
+    Column("last_login_at", TZ),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    _enum("status", ("invited", "active", "disabled", "anonymized")),
+    Index("uq_users_email", "email", unique=True),
+)
+
 meters = Table(
     "meters",
     metadata,
@@ -71,6 +116,7 @@ meters = Table(
     Column("wmbus_type", SmallInteger),
     Column("meter_key", LargeBinary),
     Column("driver", Text),
+    Column("model", Text),
     Column("medium", Text),
     Column("primary_register", Text),
     Column("unit", Text),
@@ -83,6 +129,12 @@ meters = Table(
     _enum("medium", ("cold_water", "hot_water", "heat", "heat_cost_allocator")),
     _enum("status", ("active", "retired")),
     Index("uq_meters_meter_key", "meter_key", unique=True),
+    Index(
+        "uq_meters_wmbus_id",
+        "wmbus_id",
+        unique=True,
+        postgresql_where=text("wmbus_id IS NOT NULL"),
+    ),
 )
 
 meter_external_ids = Table(
@@ -93,6 +145,104 @@ meter_external_ids = Table(
     Column("source_stream_id", BigInteger, ForeignKey("source_streams.id"), nullable=False),
     Column("external_id", Text, nullable=False),
     Index("uq_meter_external_ids_stream_external", "source_stream_id", "external_id", unique=True),
+)
+
+meter_installations = Table(
+    "meter_installations",
+    metadata,
+    _id(),
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), nullable=False),
+    Column("apartment_id", BigInteger, ForeignKey("apartments.id"), nullable=False),
+    Column("location", Text),
+    Column("installed_at", TZ, nullable=False),
+    Column("removed_at", TZ),
+    Column("initial_value", Numeric(18, 6), nullable=False),
+    Column("final_value", Numeric(18, 6)),
+    Column("reason", Text, nullable=False),
+    Column("seal_number", Text),
+    Column("created_by", BigInteger, ForeignKey("users.id")),
+    CheckConstraint(
+        "removed_at IS NULL OR removed_at > installed_at",
+        name="removed_after_installed",
+    ),
+    ExcludeConstraint(
+        ("meter_id", "="),
+        (text("tstzrange(installed_at, removed_at, '[)')"), "&&"),
+        using="gist",
+        name="ex_meter_installations_meter_overlap",
+    ),
+)
+
+meter_replacement_events = Table(
+    "meter_replacement_events",
+    metadata,
+    _id(),
+    Column("performed_at", TZ, nullable=False),
+    Column("performed_by", Text, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column(
+        "old_installation_id",
+        BigInteger,
+        ForeignKey("meter_installations.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column(
+        "new_installation_id",
+        BigInteger,
+        ForeignKey("meter_installations.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("note", Text),
+    Column("created_by", BigInteger, ForeignKey("users.id"), nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    CheckConstraint(
+        "old_installation_id <> new_installation_id",
+        name="distinct_installations",
+    ),
+    Index("uq_meter_replacement_events_old", "old_installation_id", unique=True),
+    Index("uq_meter_replacement_events_new", "new_installation_id", unique=True),
+)
+
+meter_verifications = Table(
+    "meter_verifications",
+    metadata,
+    _id(),
+    Column(
+        "meter_id",
+        BigInteger,
+        ForeignKey("meters.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("verification_type", Text, nullable=False),
+    Column("performed_at", Date, nullable=False),
+    Column("valid_from", Date),
+    Column("valid_until", Date),
+    Column("result", Text, nullable=False),
+    Column("provider", Text),
+    Column("note", Text),
+    Column("created_by", BigInteger, ForeignKey("users.id"), nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    _enum("verification_type", ("verification", "calibration", "inspection")),
+    _enum("result", ("passed", "failed", "not_assessed")),
+    CheckConstraint(
+        "valid_until IS NULL OR valid_from IS NOT NULL",
+        name="valid_until_needs_from",
+    ),
+    CheckConstraint(
+        "valid_until IS NULL OR valid_until >= valid_from",
+        name="valid_until_after_from",
+    ),
+    Index(
+        "ix_meter_verifications_meter_type_performed",
+        "meter_id",
+        "verification_type",
+        "performed_at",
+    ),
+    Index(
+        "ix_meter_verifications_valid_until",
+        "valid_until",
+        postgresql_where=text("valid_until IS NOT NULL"),
+    ),
 )
 
 devices = Table(

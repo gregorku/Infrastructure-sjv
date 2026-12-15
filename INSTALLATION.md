@@ -282,7 +282,7 @@ SJV_DATABASE_URL="…" alembic -c alembic.ini upgrade head
 SJV_DATABASE_URL="…" alembic -c alembic.ini check
 ```
 
-Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0011_meter_daily_close`**. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
+Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0018_close_meter_day_select`**. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
 
 Řetěz revizí (aktuální head = poslední řádek):
 
@@ -299,8 +299,15 @@ Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři n
 | `0009_meter_daily_recompute` | `0008_meter_daily_values` | R39 M1b: fronta invalidací + enqueue |
 | `0010_raw_telegram_daily` | `0009_meter_daily_recompute` | R39 M2: `raw_telegram_daily` |
 | `0011_meter_daily_close` | `0010_raw_telegram_daily` | R39 M3: `sjv_close_meter_day` + queue consumer (Q11 A) |
+| `0012_buildings_apartments` | `0011_meter_daily_close` | R31 B1: `buildings`, `apartments` |
+| `0013_users` | `0012_buildings_apartments` | Minimální `users` (FK `created_by` pro R31) |
+| `0014_meter_installations` | `0013_users` | R31 B2: `meter_installations` + EXCLUDE overlap |
+| `0015_meter_replacement_events` | `0014_meter_installations` | R31 B3: výměny + deferred integrity trigger |
+| `0016_meter_verifications` | `0015_meter_replacement_events` | R31: `meter_verifications` + immutable `meter_id` |
+| `0017_meter_registry` | `0016_meter_verifications` | R31 B4: `meters.model`, `uq_meters_wmbus_id`, seed `nameplate` |
+| `0018_close_meter_day_select` | `0017_meter_registry` | M3 SELECT grant + rename legacy `uq_meters_wmbus_id_verified` → `uq_meters_wmbus_id` |
 
-Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0011_meter_daily_close`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly a R39 daily objekty používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
+Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0018_close_meter_day_select`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty a R31 registr používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
 
 Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
 

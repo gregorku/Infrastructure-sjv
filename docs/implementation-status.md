@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-15 (Etapa A) · commit `d6b219b` (M3, head `0011_meter_daily_close`) · pracovní strom čistý.
+Kontrola: 2026-12-15 (Etapa B R31) · kotva `d6b219b` + necommitnutý head `0018_close_meter_day_select`.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 1. Základní infrastruktura
@@ -73,23 +73,23 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit/static 2026-12-03) · izolovaný IT na head 0011: NEOVĚŘENO (bez Dockeru v tomto checkoutu) |
+| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit/static 2026-12-03) · izolovaný IT na head 0018: viz session-log |
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, recovery, ack_sweep, …) |
 | Soubory | `app/backend/tests/test_ingest_contract.py`, IT suites v `app/backend/tests/` |
 | Chybí | Produkční proces, který kontrakt volá (collector/API); evaluator zatím **nezapisuje** `raw_telegrams` |
-| Další krok | Spustit `isolated-schema-test.sh` s Dockerem; neměnit envelope/topic bez [decisions.md](decisions.md) |
-| Závislosti | PostgreSQL schema 0001–0011 |
+| Další krok | Neměnit envelope/topic bez [decisions.md](decisions.md); ingest kontrakt beze změny po R31 |
+| Závislosti | PostgreSQL schema 0001–0017 |
 
 ## 8. Normalizace a ukládání odečtů
 
 | | |
 | --- | --- |
-| Stav | ČÁSTEČNĚ · M1/M1b/M2/M3 HOTOVO v kódu (`d6b219b`) · M3 PG IT NEOVĚŘENO · writer enqueue PLÁNOVÁNO |
-| Implementováno | Alembic **0011**; readings/provenience; daily + trigger; fronta + enqueue; `raw_telegram_daily`; **M3** close + claim/complete/fail + process (Q11 A); 24m retenční procedura |
+| Stav | ČÁSTEČNĚ · M1–M3 + R31 schema HOTOVO v kódu · writer enqueue PLÁNOVÁNO |
+| Implementováno | Alembic **0017**; readings/provenience; daily + trigger; fronta + enqueue; `raw_telegram_daily`; **M3** close; **R31** instalace/výměny/ověření |
 | Chybí | Worker dekodéru; AES v provozu; writer reading+enqueue; **M4** 36m retence keepra; hodinová historie záměrně **není** cílem |
-| Další krok | Izolovaný PG IT na 0011 (Etapa C); pak writer hook; M4 (Etapa I) |
-| Závislosti | `sjv_keys`, app-kek; plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md); Q11 A |
-| Retence telegramů | Vrstva A `raw_telegrams` = 24m (beze změny); vrstva B keeper tabulka M2 ano, 36m procedura = M4 |
+| Další krok | Schválení R31 modelu → import CLI (Etapa D); writer hook; M4 (Etapa I) |
+| Závislosti | `sjv_keys`, app-kek; plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md); Q11 A; R31 |
+| Retence telegramů | **Schválené R39:** poslední telegram dne / **36 měsíců** (+ keeper). **SQL dnes:** unikáty `raw_telegrams` stále 24m (`sjv_retain_ingest_month`) — nesoulad; M2 keeper tabulka ano; 36m procedura = **M4**. R31 migrace 0012–0018 retenci **nemění**. Odečty, denní historie, instalace/výměny/ověření = trvale |
 
 ## 9. Backend API
 
@@ -125,11 +125,11 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | ČÁSTEČNĚ (schema + `sjv_keys`) |
-| Implementováno | Tabulky `meters` / `meter_external_ids` / `meter_key`; obálkové šifrování AES (`meter_key.py`: AES-256-GCM v1, AAD = version byte); `create-app-kek.sh` |
-| Otestováno | `test_meter_keys.py` |
-| Chybí | Bezpečný offline/import CLI (výrobní čísla + AES vodoměrů); Admin API PUT klíče; UI; oddělení nameplate serial ≠ `wmbus_id` |
-| Další krok | Etapa D — importní formát bez plaintext AES v Gitu; teplo bez klíče; audit stopy změny klíče |
+| Stav | ČÁSTEČNĚ (R31 schema + `sjv_keys`; import CLI nezačato; centrální radio filtr v orchestrátoru) |
+| Implementováno | `meters` / `meter_external_ids` / `sjv_keys`; R31 instalace/výměny; `meter_ingress_filter` + orchestrátor pre-TX1 + TX1 `FOR SHARE`; REJECT→ACK `unknown_meter`; `wmbus_crc` gate před raw; fail-closed |
+| Otestováno | `test_meter_keys.py`; `r31_meter_registry_tests.py` (izolovaný PG) |
+| Chybí | Bezpečný offline/import CLI (výrobní čísla + AES vodoměrů); Admin API PUT klíče / výměny; UI |
+| Další krok | Po schválení DB modelu: Etapa D — importní formát bez plaintext AES v Gitu; teplo bez klíče |
 | Závislosti | app-kek soubor (`/docker-data/infrastructure-sjv/secrets/app-kek`, mód 600/400) |
 
 ## 13. ESP32 firmware
@@ -198,6 +198,6 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Spuštění | `./scripts/test.sh` nebo `--static`; IT: `./app/backend/tests/isolated-schema-test.sh` |
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit/IT |
 | Nepokryto | Live Traefik ACME, produkční Mosquitto, ESP HW, rest-server E2E, CI |
-| Poslední výsledek | 2026-12-03: static 998/0/6; 2026-12-15 audit: static znovu nespouštěn; izolovaný schema IT NEOVĚŘENO (bez Dockeru) — viz project-state |
-| Další krok | Spustit izolovaný PG IT (Etapa C); volitelně CI bez secretů |
+| Poslední výsledek | 2026-12-03: static 998/0/6; izolovaný schema IT head 0018: viz session-log / report Etapy B |
+| Další krok | Po schválení R31: commit; produkční migrace až po startu PG |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |

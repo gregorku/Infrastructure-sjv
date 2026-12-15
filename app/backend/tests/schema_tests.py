@@ -111,7 +111,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0011_meter_daily_close",):
+        if version != ("0018_close_meter_day_select",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 

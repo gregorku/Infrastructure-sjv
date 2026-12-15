@@ -2,6 +2,10 @@
 
 Two callable phases so a future MQTT adapter can ``manual_ack`` (Hop B)
 strictly between TX1 COMMIT and TX2. No MQTT, no PUBACK, no ACK publish.
+
+Pre-TX1 meter ingress filter (authoritative allowlist) runs after wire parse.
+Rejected ``raw_wmbus`` items are not stored; they are merged into Application
+ACK as ``unknown_meter`` so the ESP queue terminates without a new wire format.
 """
 
 from __future__ import annotations
@@ -13,6 +17,15 @@ from sjv_ingest.ack import ApplicationAck
 from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.auth_resolve import assert_topic_matches_device, resolve_trusted_auth
 from sjv_ingest.evaluator import EvaluationResult, evaluate_item
+from sjv_ingest.meter_ingress_filter import (
+    AggregatedRejectStats,
+    IngressFailClosedError,
+    IngressStaleAllowError,
+    RejectedIngressItem,
+    merge_application_ack_with_ingress_rejects,
+    partition_items_for_ingress,
+    renumber_items_for_tx1,
+)
 from sjv_ingest.trusted_esp import (
     TrustedEspAcceptInput,
     TrustedEspAuth,
@@ -33,15 +46,17 @@ class EmptyTelegramsBatchError(OrchestratorError):
 class AcceptedTelegramsDelivery:
     """TX1 committed result for one ESP telegrams delivery (phase A).
 
-    Existence of this object means ``trusted_esp_accept`` returned after a
-    durable TX1 COMMIT. It is never constructed on pre-TX1 failure.
+    ``payload_id`` is ``None`` when every item was rejected by the ingress
+    filter before TX1 (no durable envelope). ``rejected`` always lists
+    pre-TX1 ingress rejects that must appear in Application ACK.
     """
 
-    payload_id: int
-    payload_partition_month: date
+    payload_id: int | None
+    payload_partition_month: date | None
     device_code: str
     auth: TrustedEspAuth
     item_indexes: tuple[int, ...]
+    rejected: tuple[RejectedIngressItem, ...] = ()
 
     @property
     def item_count(self) -> int:
@@ -49,7 +64,7 @@ class AcceptedTelegramsDelivery:
 
     @property
     def tx1_committed(self) -> bool:
-        return True
+        return self.payload_id is not None
 
 
 @dataclass(frozen=True)
@@ -57,8 +72,8 @@ class EvaluatedTelegramsDelivery:
     """TX2 + Application ACK projection for one accepted delivery (phase B).
 
     ``application_ack`` is ``None`` when ``build_application_ack`` reports an
-    incomplete delivery. Exceptions from TX2 or the ACK loader propagate and
-    do not produce this success object with a fabricated ACK.
+    incomplete delivery and there are no ingress rejects to ACK. Exceptions
+    from TX2 or the ACK loader propagate.
     """
 
     accepted: AcceptedTelegramsDelivery
@@ -73,12 +88,16 @@ def accept_telegrams_delivery(
     device_code: str,
     raw: bytes,
     received_at: datetime,
+    reject_stats: AggregatedRejectStats | None = None,
 ) -> AcceptedTelegramsDelivery:
-    """Phase A: topic + auth + wire parse + TX1 only.
+    """Phase A: topic + auth + wire parse + ingress filter + TX1 for ALLOW only.
 
-    Returns only after successful ``trusted_esp_accept`` (TX1 COMMIT).
+    Returns after TX1 COMMIT when at least one item is allowed, or immediately
+    with ``payload_id=None`` when the whole batch is ingress-rejected.
     Does not call ``evaluate_item``, does not build or publish Application ACK,
     and does not touch MQTT.
+
+    Database allowlist errors raise ``IngressFailClosedError`` (fail-closed).
     """
 
     if not isinstance(raw, bytes):
@@ -94,25 +113,54 @@ def accept_telegrams_delivery(
             "empty batch is rejected before TX1"
         )
 
-    delivery = TrustedEspAcceptInput(
-        auth=auth,
-        server_received_at=parsed.received_at,
-        original=raw,
-        items=parsed.items,
-    )
-    # trusted_esp_accept commits TX1 before returning. For non-empty items it
-    # always returns awaiting_evaluation=True (False only on the empty path,
-    # which is rejected above). Do not branch on AcceptResult after COMMIT —
-    # a raise here would hide a durable payload from the caller.
-    result = trusted_esp_accept(conn, delivery)
+    stats = reject_stats if reject_stats is not None else AggregatedRejectStats()
+    allowed, rejected = partition_items_for_ingress(conn, parsed.items, stats)
 
-    item_indexes = tuple(item.index for item in parsed.items)
-    return AcceptedTelegramsDelivery(
-        payload_id=result.payload_id,
-        payload_partition_month=result.payload_partition_month,
-        device_code=device_code,
-        auth=auth,
-        item_indexes=item_indexes,
+    # Concurrent replacement may invalidate ALLOW between classify and TX1.
+    # Retry a few times: move raced items into rejected and TX1 the rest.
+    for _ in range(3):
+        if not allowed:
+            return AcceptedTelegramsDelivery(
+                payload_id=None,
+                payload_partition_month=None,
+                device_code=device_code,
+                auth=auth,
+                item_indexes=(),
+                rejected=rejected,
+            )
+
+        renumbered = renumber_items_for_tx1(allowed)
+        delivery = TrustedEspAcceptInput(
+            auth=auth,
+            server_received_at=parsed.received_at,
+            original=raw,
+            items=renumbered,
+        )
+        try:
+            result = trusted_esp_accept(conn, delivery)
+        except IngressStaleAllowError as exc:
+            rejected = rejected + exc.rejected
+            raced_keys = {row.msg_key for row in exc.rejected}
+            allowed = tuple(
+                item
+                for item in allowed
+                if item.msg_key not in raced_keys
+            )
+            continue
+        except IngressFailClosedError:
+            raise
+
+        return AcceptedTelegramsDelivery(
+            payload_id=result.payload_id,
+            payload_partition_month=result.payload_partition_month,
+            device_code=device_code,
+            auth=auth,
+            item_indexes=tuple(item.index for item in renumbered),
+            rejected=rejected,
+        )
+
+    raise IngressFailClosedError(
+        "ingress allowlist raced repeatedly; fail-closed without TX1"
     )
 
 
@@ -120,7 +168,7 @@ def evaluate_accepted_telegrams_delivery(
     conn,
     accepted: AcceptedTelegramsDelivery,
 ) -> EvaluatedTelegramsDelivery:
-    """Phase B: per-item TX2 then read-only Application ACK assembly.
+    """Phase B: per-item TX2 then Application ACK (TX2 + ingress rejects).
 
     Each ``evaluate_item`` keeps its own transaction boundary. Hop B MQTT
     PUBACK belongs to the caller between phase A and B. This function never
@@ -131,20 +179,27 @@ def evaluate_accepted_telegrams_delivery(
         raise TypeError("accepted must be an AcceptedTelegramsDelivery")
 
     evaluations: list[EvaluationResult] = []
-    for item_index in accepted.item_indexes:
-        evaluations.append(
-            evaluate_item(
-                conn,
-                accepted.payload_id,
-                accepted.payload_partition_month,
-                item_index,
+    base_ack: ApplicationAck | None = None
+
+    if accepted.payload_id is not None:
+        assert accepted.payload_partition_month is not None
+        for item_index in accepted.item_indexes:
+            evaluations.append(
+                evaluate_item(
+                    conn,
+                    accepted.payload_id,
+                    accepted.payload_partition_month,
+                    item_index,
+                )
             )
+        base_ack = build_application_ack(
+            conn,
+            accepted.payload_id,
+            accepted.payload_partition_month,
         )
 
-    application_ack = build_application_ack(
-        conn,
-        accepted.payload_id,
-        accepted.payload_partition_month,
+    application_ack = merge_application_ack_with_ingress_rejects(
+        base_ack, accepted.rejected
     )
     return EvaluatedTelegramsDelivery(
         accepted=accepted,

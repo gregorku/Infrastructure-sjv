@@ -11,6 +11,12 @@ from sjv_ingest.ack import AckResult, ApplicationAck
 from sjv_ingest.auth_resolve import AuthResolveError
 from sjv_ingest.contract import Item, SourceTime
 from sjv_ingest.evaluator import EvaluationResult
+from sjv_ingest.meter_ingress_filter import (
+    AggregatedRejectStats,
+    IngressDecision,
+    IngressFailClosedError,
+    RejectedIngressItem,
+)
 from sjv_ingest.orchestrator import (
     AcceptedTelegramsDelivery,
     EmptyTelegramsBatchError,
@@ -88,6 +94,18 @@ def _eval_result(item_index: int) -> EvaluationResult:
     )
 
 
+def _patch_allow_all_ingress():
+    """Bypass live allowlist in unit tests that mock DB."""
+
+    def _allow(conn, items, stats=None, locked=False):
+        return items, ()
+
+    return patch(
+        "sjv_ingest.orchestrator.partition_items_for_ingress",
+        side_effect=_allow,
+    )
+
+
 class AcceptTelegramsDeliveryTest(unittest.TestCase):
     def test_happy_path_order_and_tx1_only(self):
         raw = _payload(_valid_body())
@@ -123,6 +141,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
             self.assertIsNone(delivery.items[0].proof_basis)
             self.assertFalse(delivery.items[0].identifier_proven)
             self.assertIsNone(delivery.items[0].msg_key_namespace)
+            self.assertTrue(delivery.enforce_meter_ingress)
             return accept_result
 
         with (
@@ -138,6 +157,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
                 side_effect=parse_side_effect,
             ) as mock_parse,
+            _patch_allow_all_ingress(),
             patch(
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 side_effect=trusted_side_effect,
@@ -189,6 +209,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.resolve_trusted_auth",
                 return_value=AUTH,
             ),
+            _patch_allow_all_ingress(),
             patch(
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 side_effect=trusted_side_effect,
@@ -316,6 +337,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.resolve_trusted_auth",
                 return_value=AUTH,
             ),
+            _patch_allow_all_ingress(),
             patch(
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 side_effect=IngestRejected((ValidationIssue("invalid_time"),)),
@@ -357,6 +379,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.resolve_trusted_auth",
                 return_value=AUTH,
             ),
+            _patch_allow_all_ingress(),
             patch(
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 return_value=AcceptResult(42, MONTH, awaiting_evaluation=True),
@@ -376,8 +399,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
         self.assertEqual(accepted.payload_partition_month, MONTH)
         self.assertTrue(accepted.tx1_committed)
 
-    def test_preserves_non_contiguous_item_indexes(self):
-        """Indexes come from parsed Item.index, not enumerate()."""
+    def test_renumbers_item_indexes_for_tx1(self):
+        """Filtered ALLOW subset is renumbered to contiguous 0..n-1 for TX1."""
 
         raw = _payload(_valid_body())
         conn = MagicMock()
@@ -424,10 +447,11 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
                 return_value=parsed,
             ),
+            _patch_allow_all_ingress(),
             patch(
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 return_value=AcceptResult(55, MONTH, awaiting_evaluation=True),
-            ),
+            ) as mock_tx1,
         ):
             accepted = accept_telegrams_delivery(
                 conn,
@@ -436,7 +460,118 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 raw=raw,
                 received_at=RECEIVED,
             )
-        self.assertEqual(accepted.item_indexes, (2, 5))
+        delivery = mock_tx1.call_args.args[1]
+        self.assertEqual([item.index for item in delivery.items], [0, 1])
+        self.assertEqual(accepted.item_indexes, (0, 1))
+
+
+class IngressFilterOrchestratorTest(unittest.TestCase):
+    def test_all_rejected_skips_tx1_and_acks_unknown_meter(self):
+        conn = MagicMock()
+        rejected = (
+            RejectedIngressItem(
+                msg_key=f"{INSTANCE}-17-104233",
+                decision=IngressDecision.REJECT_UNKNOWN,
+            ),
+        )
+        stats = AggregatedRejectStats()
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                return_value=AUTH,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.partition_items_for_ingress",
+                return_value=((), rejected),
+            ),
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+        ):
+            accepted = accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=_payload(_valid_body()),
+                received_at=RECEIVED,
+                reject_stats=stats,
+            )
+        mock_tx1.assert_not_called()
+        self.assertIsNone(accepted.payload_id)
+        self.assertFalse(accepted.tx1_committed)
+        self.assertEqual(accepted.rejected, rejected)
+
+        evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
+        self.assertEqual(evaluated.evaluations, ())
+        self.assertIsNotNone(evaluated.application_ack)
+        self.assertEqual(
+            evaluated.application_ack.to_wire()["results"],
+            [{"msg_key": f"{INSTANCE}-17-104233", "status": "unknown_meter"}],
+        )
+
+    def test_db_failure_fail_closed(self):
+        conn = MagicMock()
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                return_value=AUTH,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.partition_items_for_ingress",
+                side_effect=IngressFailClosedError("db down"),
+            ),
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+        ):
+            with self.assertRaises(IngressFailClosedError):
+                accept_telegrams_delivery(
+                    conn,
+                    topic=TOPIC,
+                    device_code=DEVICE,
+                    raw=_payload(_valid_body()),
+                    received_at=RECEIVED,
+                )
+        mock_tx1.assert_not_called()
+
+    def test_offline_queue_after_replace_terminal_reject(self):
+        """Historical ID from ESP queue after replacement → ACK without TX1."""
+        conn = MagicMock()
+        rejected = (
+            RejectedIngressItem(
+                msg_key=f"{INSTANCE}-17-99",
+                decision=IngressDecision.REJECT_NOT_CURRENT,
+            ),
+        )
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                return_value=AUTH,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.partition_items_for_ingress",
+                return_value=((), rejected),
+            ),
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+        ):
+            accepted = accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=_payload(_valid_body()),
+                received_at=RECEIVED,
+            )
+        mock_tx1.assert_not_called()
+        ack = evaluate_accepted_telegrams_delivery(conn, accepted).application_ack
+        self.assertEqual(ack.results[0].status, "unknown_meter")
 
 
 class EvaluateAcceptedTelegramsDeliveryTest(unittest.TestCase):

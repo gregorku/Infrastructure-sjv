@@ -127,9 +127,9 @@ def insert_daily(
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0011_meter_daily_close",):
+        if version != ("0018_close_meter_day_select",):
             fail(f"alembic version is {version}")
-        print("PASS alembic head 0011_meter_daily_close")
+        print("PASS alembic head 0018_close_meter_day_select")
 
         exists = conn.execute(
             "SELECT 1 FROM pg_class "
@@ -392,6 +392,8 @@ def main():
         meter_c = conn.execute(
             "SELECT id FROM meters WHERE meter_key = decode('ddeeff0011aa0103', 'hex')"
         ).fetchone()[0]
+        # Use a day inside Alembic's current-UTC+0..+3 partition window
+        # (hardcoded 2026-11 falls outside once "now" is December+).
         raw_c, month_c = insert_raw(
             conn,
             meter_c,
@@ -399,17 +401,17 @@ def main():
             HASH_C,
             11,
             "device_clock",
-            "2026-11-15 09:30:00+01",
+            "2026-12-15 09:30:00+01",
         )
         insert_daily(
             conn,
             meter_c,
-            "2026-11-15",
+            "2026-12-15",
             FRAME_C,
             HASH_C,
             11,
             "device_clock",
-            "2026-11-15 09:30:00+01",
+            "2026-12-15 09:30:00+01",
             raw_c,
             month_c,
             [201],
@@ -420,7 +422,7 @@ def main():
                    anchor_at, first_server_received_at,
                    source_raw_telegram_id, source_partition_month, capture_device_ids
             FROM raw_telegram_daily
-            WHERE meter_id = %s AND day = '2026-11-15'::date
+            WHERE meter_id = %s AND day = '2026-12-15'::date
             """,
             (meter_c,),
         ).fetchone()
@@ -464,7 +466,7 @@ def main():
                    anchor_at, first_server_received_at,
                    source_raw_telegram_id, source_partition_month, capture_device_ids
             FROM raw_telegram_daily
-            WHERE meter_id = %s AND day = '2026-11-15'::date
+            WHERE meter_id = %s AND day = '2026-12-15'::date
             """,
             (meter_c,),
         ).fetchone()
@@ -481,7 +483,7 @@ def main():
             JOIN raw_telegrams AS r
               ON r.id = d.source_raw_telegram_id
              AND r.partition_month = d.source_partition_month
-            WHERE d.meter_id = %s AND d.day = '2026-11-15'::date
+            WHERE d.meter_id = %s AND d.day = '2026-12-15'::date
             """,
             (meter_c,),
         ).fetchone()[0]

@@ -239,7 +239,7 @@ Servisní výměny a metrologická ověření, kalibrace a kontroly v této tabu
 | GET | `/admin/ingest/rejections` | odmítnuté obálky |
 | GET | `/admin/ingest/fragments` | neúplné, kompletní a odmítnuté sady fragmentů |
 | GET | `/admin/decoded-observations` | dekódované hodnoty dodavatelů |
-| GET | `/admin/unknown-meters` | neznámá zachycená měřidla (jen počty) |
+| GET | `/admin/unknown-meters` | legacy R7 sightings (radio ingress je už neplní; agregované odmítnutí bez identity) |
 | GET | `/admin/readings` | odečty všech streamů s filtry |
 | POST | `/admin/readings/manual` | ruční odečet s důvodem |
 | POST | `/admin/readings/{id}/corrections` | oprava s povinným důvodem |

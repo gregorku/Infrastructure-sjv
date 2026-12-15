@@ -8,7 +8,7 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (2026-12-15, `d6b219b`):** `0011_meter_daily_close` (řetěz 0001–0011 včetně R39 M1–M3; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (řetěz 0001–0017 včetně R39 M1–M3 a R31; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
 
 ## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
 
@@ -305,8 +305,8 @@ Modul `sjv_ingest.wire_esp.parse_esp_telegrams_payload` převádí MQTT payload 
 
 Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně volatelných fází** (bez MQTT / Paho / Mosquitto):
 
-1. **`accept_telegrams_delivery(conn, *, topic, device_code, raw, received_at)`** — topic → `resolve_trusted_auth` → `parse_esp_telegrams_payload` → `trusted_esp_accept` (TX1). Vrátí `AcceptedTelegramsDelivery` **až po TX1 COMMIT**. Nevolá `evaluate_item` ani `build_application_ack`. Prázdné `items` a chyby před TX1 se odmítnou (`EmptyTelegramsBatchError` / propagované výjimky); žádný úspěšný výsledek fáze A. `original` jsou přesně vstupní MQTT payload bytes. Obecná `accept()` se nepoužívá.
-2. **`evaluate_accepted_telegrams_delivery(conn, accepted)`** — pro každý uložený `item_index` zvlášť `evaluate_item` (vlastní TX2 hranice), poté read-only `build_application_ack`. Vrací `EvaluatedTelegramsDelivery` s `application_ack: ApplicationAck | None`. `None` = neúplné TX2, ACK se nevytváří. Výjimky TX2/ACK loaderu se propagují. MQTT se nevolá.
+1. **`accept_telegrams_delivery(conn, *, topic, device_code, raw, received_at)`** — topic → `resolve_trusted_auth` → `parse_esp_telegrams_payload` → **meter ingress filter** (`sjv_ingest.meter_ingress_filter`: live allowlist = `active` ∩ otevřená instalace) → `trusted_esp_accept` (TX1) **jen pro ALLOW**. REJECT položky se do TX1 neukládají. Celá dávka reject → `payload_id=None`. Chyba DB allowlistu → `IngressFailClosedError` (fail-closed). Uvnitř TX1 znovu `FOR SHARE` kontrola (souběžná výměna). Prázdné `items` → `EmptyTelegramsBatchError`. `original` = nezměněné MQTT bytes.
+2. **`evaluate_accepted_telegrams_delivery(conn, accepted)`** — TX2 pro uložené indexy + `build_application_ack`; **sloučení** s pre-TX1 rejecty jako ACK `unknown_meter` (stávající literál — ukončí ESP frontu bez nového wire formátu). Samotné rejecty bez TX1 → ACK jen z rejectů. MQTT se nevolá.
 
 **Hop B:** budoucí MQTT adaptér (T3-C.4) provede `manual_ack(mid)` **mezi** fází A a B, až po TX1 COMMIT a před TX2. Application ACK se v T3-C.1 **pouze vrací** volajícímu; nepublikuje se.
 
@@ -505,11 +505,27 @@ Platí, i když konkrétní datagram, topic nebo JSON ACRIOS ještě nejsou zná
 - `access_number` je jeden bajt a přetočí se po 256 telegramech. Pro každé měřidlo musí platit `W ≤ (256 × interval vysílání) / 4`. Interval se odhaduje z historie měřidla. Když výchozí W pravidlo nesplní, použije se `meters.dedup_window`. Do klíče se uloží jako rozsah `telegram_dedup_keys.dedup_window`.
 - Okno se uplatní jen pro shodný obsah (`meter_key`, `access_number`, `frame_hash`) a jen s důvěryhodnou kotvou.
 
-### Neznámá měřidla
+### Neznámá / nepovolená měřidla (striktní filtr)
 
-- `meter_key` bez záznamu v `meters`, nebo se stavem `retired`, dostane stav příjmu `unknown_meter`.
-- Neuloží se rámec, telegram ani deduplikační klíč, jen se aktualizuje `unknown_meter_sightings` (upsert).
-- Administrace je zobrazí v `/api/v1/admin/unknown-meters`, odkud lze měřidlo založit.
+SJV přijímá jen **aktuálně instalovaná** registrovaná měřidla. Cizí rádiový provoz v dosahu se do DB **neukládá**.
+
+Tři stavy:
+
+| Stav | Význam | Příjem |
+| --- | --- | --- |
+| Neznámé | není v `meters` | odmítnout **před** ingest obálkou |
+| Historické | v `meters`, ale bez otevřené `meter_installations` (`removed_at IS NULL`) | odmítnout (výměna / demontáž); řádek měřidla zůstává |
+| Aktuální | `status = active` + otevřená instalace | povolit standardní ingest |
+
+Pravidla:
+
+- Allowlist se **automaticky odvozuje** z DB (jediný zdroj pravdy): `meters` + `status=active` + evidované `wmbus_id` + otevřená `meter_installations`. Žádný ruční druhý registr. Aktualizace při registraci/importu/instalaci/demontáži/výměně/opravě evidence = okamžitě při příštím live lookup (bez dlouhodobé cache).
+- Filtr v orchestrátoru před TX1; TX1 jen ALLOW. REJECT → Application ACK `unknown_meter` (terminální pro ESP frontu; stejný wire JSON).
+- **Nezapisuje** se do `raw_telegrams`, `meters`, `meter_external_ids`, `unknown_meter_sightings` ani TX1 tabulek pro reject.
+- Agregované počty odmítnutí bez ID/obsahu. ESP whitelist = optimalizace (`filtered_unknown`).
+- CRC: původní rámec včetně CRC se zachovává. Modul `sjv_ingest.wmbus_crc` (ověření + gate `may_create_raw_telegram`) je **implementovaný a otestovaný**. Zapojení do normalizační cesty **před** `INSERT` do `raw_telegrams` **zatím není**. Writer `raw_telegrams` (z evaluatoru / normalizace) **zatím neexistuje**. Vadný CRC nesmí vytvořit platný odečet, až bude cesta zapojena.
+- Fail-closed při nedostupnosti DB allowlistu. Souběh výměny: `FOR SHARE` v TX1.
+- Do `meters` jen import / ruční evidence; při registraci ověřená vazba nameplate ↔ W-MBus ID.
 
 ### Transakce jedné přijaté zprávy
 
@@ -795,7 +811,7 @@ Ochrana proti záměně:
 - Pro každého partnera, včetně ACRIOS, převede formát na kanonický záznam `decoded`: `external_meter_ref`, `source_measured_at`, `source_time_kind`, `access_number` (pokud ho zdroj má), `reading_kind` a `values` s veličinou a jednotkou.
 - Má verzi (`adapter_version`) a testy na vzorových zprávách, které dodal PoC nebo výrobce. Vzor, který PoC nepřinesl, se v testu nevymýšlí.
 - Neznámé pole nebo jednotka znamená stav `invalid` s uloženým původním payloadem. Žádný odhad a žádný doplněný rámec.
-- Neznámý `external_meter_ref` znamená stav `unknown_meter`. Pozorování se uloží (hodnoty a původní payload, ne rámec), aby šlo měřidlo po namapování přiřadit.
+- Neznámý `external_meter_ref` znamená stav `unknown_meter`. Pozorování / payload se může uchovat pro pozdější ruční mapování; **automaticky se nezakládá** `meters` ani `meter_external_ids`.
 - Neznámý identifikátor koncentrátoru měřidlo ani zařízení nezaloží. Payload zůstane. Příjem má `device_attribution = unattributed`.
 
 ### Omezení dekódovaných dat

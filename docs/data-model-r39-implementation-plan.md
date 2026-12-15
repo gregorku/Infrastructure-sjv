@@ -16,7 +16,7 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 | M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
 | Q11 COMMIT per meter (A) | **schváleno** |
 | M3 close + consumer (`0011`) | **HOTOVO v kódu** (necommitnuto) |
-| Alembic head | **`0011_meter_daily_close`** |
+| Alembic head | **`0018_close_meter_day_select`** (R39 M3 kotva `0011`; R31 `0012`–`0017`) |
 | Izolované PG IT na 0011 | **NEOVĚŘENO** (Docker chybí; static 998/0/6) |
 | M3 předimplementační revize | **HOTOVO** |
 | Writer reading→enqueue | nezačato (mimo M3) |
@@ -115,7 +115,7 @@ Granty na `meter_daily_values` / `raw_telegram_daily` (SELECT) **existují** od 
 | Poslední wM-Bus telegram / měřidlo / den | unikátní telegramy (dedup okno), bez denního výběru | nesoulad |
 | Retence telegramů 36 měsíců | `raw_telegrams` drop po 24 měsících | nesoulad |
 | Původní binární payload | sloupec `canonical_frame` v schema | schema ano; runtime zápis ne |
-| Spotřeba respektuje výměny R31 | `meter_installations` / replacement **nejsou** v migracích | návrh docs; kód instalací chybí |
+| Spotřeba respektuje výměny R31 | `meter_installations` / replacement v `0014`/`0015` | schema HOTOVO; spotřební skládání až po writer/API |
 
 ---
 

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Evidence problémů a ověřených řešení. Domněnky nejsou potvrzené příčiny.  
+Evidence problémů a ověřených řešení. Domněnky nejsou potvrzené příčiny.
 Související: [project-state.md](project-state.md) · [operations.md](operations.md) · [backup-strategy.md](backup-strategy.md) · [next-steps.md](next-steps.md)
 
 ---
@@ -9,54 +9,64 @@ Související: [project-state.md](project-state.md) · [operations.md](operation
 
 ### Příznaky
 
-- Kontejner `sjv-backup` běží.
-- Denní úloha končí chybou / neúspěchem.
-- Restic může vytvořit snapshot a zároveň varovat, že alespoň jeden zdrojový soubor nelze přečíst.
-- Zpracováno **0 souborů**.
-- WAL úloha přeskočena, protože archiv neobsahuje soubory.
-
-Zdroj: provozní hlášení VPS **2026-12-02** (commit reportován `952da4e`). Tento audit VPS znovu neprohlížel.
+- Kontejner `sjv-backup` běží (**healthy**).
+- Denní úloha končí `failed` / exit code **3**.
+- Restic **vytvoří** snapshot a zároveň varuje: `Warning: at least one source file could not be read`.
+- Zpracováno **0 souborů** / **0 B**.
+- Log: `/backup/dumps does not exist, skipping` a `/backup/files does not exist, skipping`.
+- WAL úloha: `skipped-empty` (archiv bez souborů).
+- Po neúspěchu se denní job opakuje každých **900 s** (do úspěchu téhož dne).
 
 ### Dotčená komponenta
 
-`sjv-backup` (`backup/sjv-backup.sh`, `compose/30-backup.yml`), lokální příprava (`scripts/backup.sh`), pgBackRest archiv.
+`sjv-backup` (`backup/sjv-backup.sh`, `compose/30-backup.yml`), lokální příprava (`scripts/backup.sh`), pgBackRest archiv, vzdálený `rest-server`.
 
-### Příčina
+### Příčina (ověřeno 2026-12-15 na VPS `sjv-monitoring`)
 
-**NEOVĚŘENO** (více možných příčin najednou).
+**Potvrzeno více souběžných příčin:**
 
-Hypotézy k ověření (ne potvrzené):
+1. **Chybí lokální příprava:** `/docker-data/backups/infrastructure-sjv/preparations/` je prázdný; marker `preparations/current` **neexistuje**. `scripts/backup.sh run` tedy ještě nevytvořil platnou přípravu (a bez běžícího PostgreSQL nelze dokončit pgBackRest/`pg_dump` větev).
+2. **Běžící image je zastaralý:** image `infrastructure-sjv/sjv-backup:0.19.1` Created **2026-11-22**; kontejner Up since **2026-12-02**. Skript v kontejneru denně zálohuje `/backup/pgbackrest` + **`/backup/dumps`** + **`/backup/files`**. Compose mountuje jen `pgbackrest` a `preparations` — `dumps`/`files` v kontejneru **nejsou**. Aktuální kód v repo už zálohuje `pgbackrest` + `preparations/<id>` (po validaci `current`), ale **není nasazený** v běžícím kontejneru. VPS git checkout: `e0e4c71` (za lokálním `abb2290` / `d6b219b`).
+3. **Prázdný obsah `pgbackrest`:** jen prázdný `archive/`; žádná stanza/backup data. `sjv-postgresql` **neběží** (žádný kontejner) → není co zálohovat do pgBackRest ani WAL.
+4. **Restic exit 3** při chybějících zdrojích (`dumps`/`files`) → stav `failed`, přesto vzniká **prázdný snapshot** (append-only remote). K 15. 12. 2026 odpoledne: řádově **~1073** snapshotů tag `daily`, size **0 B**, path jen `/backup/pgbackrest`.
+5. **`app-kek` na VPS neexistuje** → nemůže být v přípravě ani ve snapshotu. Soubor `sjv-backup-last-restorable.json` **chybí**.
 
-1. Chybí platný `preparations/current` → denní běh nemá přípravu.
-2. Cesty v přípravě / `pgbackrest` nečitelné pro proces v kontejneru (uid root, ale mount `:ro` a práva hostitele).
-3. Prázdný nebo nekompletní obsah zdrojů → Restic „úspěšný“ snapshot bez dat.
-4. WAL skip je **očekávatelný**, pokud `sjv-postgresql` neběží a archiv je prázdný.
+Healthy heartbeat ≠ úspěšná záloha. Snapshot ID ≠ restorable data.
 
-### Diagnostika (navrhovaný postup)
+### Diagnostika (provedeno 2026-12-15)
 
-Bez změny produkčních dat:
+1. `docker ps` / `docker inspect sjv-backup` — running, healthy; mounty dle Compose.
+2. `docker logs sjv-backup` — opakované daily failed + 0 files + unreadable warning.
+3. `state/sjv-backup-daily.json` → `{"status":"failed","exit_code":3,...}`; wal → `skipped-empty`.
+4. `ls preparations/` — prázdné; `current` missing.
+5. `restic snapshots` (s username split dle issue 22035) — stovky prázdných daily snapshotů; remote `rest:https://…@10.100.101.12:8000/…` dosažitelné.
+6. Secrets: `restic-key-password`, `restic-rest-server.crt` přítomny; `app-kek` chybí.
 
-1. `docker logs sjv-backup` — denní JSON stav v `/docker-data/infrastructure-sjv/state/`.
-2. `ls -la /docker-data/backups/infrastructure-sjv/preparations/` — existence `current` a cílového `<id>`.
-3. `sudo ./scripts/backup.sh status` (dle `--help`: `run|status`) — stav přípravy.
-4. Oprávnění `pgbackrest/` a `preparations/` vs. root v kontejneru.
-5. Nebrat samotný fakt snapshot ID jako úspěch; kontrolovat `last-restorable` / počet souborů.
+### Další krok (oprava — čeká na schválení)
 
-### Další krok
+Návrh pořadí (bez forget/prune/mazání snapshotů v prvním kroku):
 
-**N1** v [next-steps.md](next-steps.md): na VPS zjistit konkrétní příčinu; paralelně **N2** (`backup.sh run`) pokud chybí `current`.
+1. Zastavit/zmírnit produkci prázdných snapshotů (dočasně idle scheduler / nenasazovat forget; volba po schválení).
+2. Nasadit aktuální `sjv-backup` image ze současného repo (preparations-based daily + validace `current`).
+3. Až bude dávat smysl: start PostgreSQL → `backup.sh run` (N2) → platný `current` včetně politiky `app-kek`.
+4. Teprve poté očekávat daily `ok` s **>0** soubory a `last-restorable`.
+5. Ověřit obnovu **izolovaně** (ne přes produkční PGDATA); produkční `restore.sh` stále chybí.
 
-### Oprava
+### Oprava (2026-12-15, varianta C)
 
-Zatím **neprovedena** (tento úkol je jen dokumentace).
+1. Zastaven celý kontejner `sjv-backup` (oddělený stop jen denního jobu v běžícím starém image nebyl bezpečně dostupný).
+2. Image přestavěn ze **stack** build contextu `/docker-data/stacks/infrastructure-sjv/backup` (skript sha256 `bad9a62b…` = Git blob `c9fdf394…` na VPS HEAD `e0e4c71` i lokálním `abb2290`; **bez** automatického merge checkoutů).
+3. Kontejner znovu spuštěn; běžící skript má `skipped-invalid-preparation` a sources `pgbackrest` + `preparations/<id>`.
+4. Ověřeno: `sjv-backup run daily` → `daily skipped: current preparation is invalid or incomplete`; state `skipped-invalid-preparation`; počet Restic snapshotů **nezměněn** (1073); žádné nové prázdné snapshoty.
+5. Produkční `backup.sh run` / plný Restic s daty **neproveden** (chybí PostgreSQL a platná příprava) — záměrně.
 
 ### Ověření hotovo když
 
-Denní běh se stavem úspěchu, **nenulový** počet zpracovaných souborů, aktualizovaný `state/sjv-backup-last-restorable.json`, opakovaný běh bez varování o nečitelných zdrojích. Samotné snapshot ID nestačí.
+Denní běh `ok`, **nenulový** počet zpracovaných souborů, aktualizovaný `state/sjv-backup-last-restorable.json`, příprava s manifestem `ready`, opakovaný běh bez varování o nečitelných zdrojích. Samotné snapshot ID nestačí.
 
 ### Stav
 
-**OTEVŘENO**
+**PŘÍČINA OVĚŘENA** · image opraven (skip bez přípravy) · plná provozní záloha stále **ne** (bez PG/`current`)
 
 ---
 

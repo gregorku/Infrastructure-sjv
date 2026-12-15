@@ -291,7 +291,7 @@ Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.m
 | Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish ne |
 | Firmware v repo / produkční fronta | PLÁNOVÁNO (docs); T3S3 CRC publish mimo repo (report) |
 | Denní historie R39 schema M1–M3 | HOTOVO v kódu (`0011`, `d6b219b`); PG IT NEOVĚŘENO; writer enqueue ne |
-| Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ (M2 keeper); 36m = M4; vrstva A 24m |
+| Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ (schváleno 36m; M2 keeper; 36m procedura = M4; SQL unikáty stále 24m) |
 | Zápis `raw_telegrams` z evaluatoru | evaluator zatím nezapisuje (viz implementation-plan) |
 | MQTT collector runtime | PLÁNOVÁNO (`app/collector/` chybí) |
 

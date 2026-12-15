@@ -128,11 +128,13 @@ def esp_item(
 
 
 def delivery(auth, body, items, received):
+    # Fixtures use short non-wMBus bodies; meter ingress is covered elsewhere.
     return TrustedEspAcceptInput(
         auth=auth,
         server_received_at=received,
         original=body,
         items=items,
+        enforce_meter_ingress=False,
     )
 
 

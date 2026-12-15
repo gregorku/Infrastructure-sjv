@@ -1,0 +1,403 @@
+"""PostgreSQL + orchestrator ACK behaviour for ingress rejects (no new wire)."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import replace
+from datetime import datetime, timezone
+from unittest.mock import patch
+
+import psycopg
+
+from sjv_ingest.contract import Frame, Item, SourceTime
+from sjv_ingest.meter_ingress_filter import (
+    AggregatedRejectStats,
+    IngressDecision,
+    partition_items_for_ingress,
+    renumber_items_for_tx1,
+)
+from sjv_ingest.orchestrator import (
+    accept_telegrams_delivery,
+    evaluate_accepted_telegrams_delivery,
+)
+from sjv_ingest.trusted_esp import TrustedEspAuth
+from sjv_ingest.wmbus_crc import may_create_raw_telegram
+
+URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+HEAD = "0018_close_meter_day_select"
+INSTANCE = "9f3c51a07be2d410"
+DEVICE = "ESP-INGRESS-ACK"
+TOPIC = f"sjv/v1/dev/{DEVICE}/telegrams"
+RECEIVED = datetime(2026, 11, 9, 13, 10, 5, tzinfo=timezone.utc)
+ALLOW_ID = "a1b2c3d4"
+REJECT_ID = "deadbeef"
+HIST_ID = "e5f60718"
+
+
+def fail(message):
+    raise SystemExit(message)
+
+
+def frame_for_wmbus(wmbus_hex8: str) -> bytes:
+    """Minimal 8-byte DLL header: L C M M | id0..id3."""
+    wid = bytes.fromhex(wmbus_hex8)
+    if len(wid) != 4:
+        fail("wmbus id must be 4 bytes")
+    return bytes([0x2E, 0x44, 0x2D, 0x2C]) + wid
+
+
+def make_item(index: int, seq: int, wmbus_hex8: str) -> Item:
+    frame = frame_for_wmbus(wmbus_hex8)
+    return Item(
+        index=index,
+        original=frame,
+        message_kind="raw_wmbus",
+        msg_key=f"{INSTANCE}-17-{seq}",
+        source_time=SourceTime(
+            tx_instance_id=INSTANCE,
+            tx_boot=17,
+            tx_uptime_ms=1000,
+            tx_at=RECEIVED,
+            rx_instance_id=INSTANCE,
+            rx_boot=17,
+            rx_uptime_ms=900,
+        ),
+        frame=Frame(
+            original=frame, frame_format="B", crc_included=True, rssi=-70
+        ),
+    )
+
+
+def seed(conn):
+    conn.execute(
+        "INSERT INTO users (email, display_name, password_hash, status) "
+        "VALUES ('ack@sjv.test', 'Ack', 'x', 'active')"
+    )
+    user_id = conn.execute(
+        "SELECT id FROM users WHERE email = 'ack@sjv.test'"
+    ).fetchone()[0]
+    conn.execute("INSERT INTO buildings (name) VALUES ('Ack-B')")
+    building_id = conn.execute(
+        "SELECT id FROM buildings WHERE name = 'Ack-B'"
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '1')",
+        (building_id,),
+    )
+    apartment_id = conn.execute(
+        "SELECT id FROM apartments WHERE building_id = %s",
+        (building_id,),
+    ).fetchone()[0]
+    conn.execute(
+        """
+        INSERT INTO meters (meter_key, medium, status, wmbus_id)
+        VALUES
+          (decode('d100000000000001', 'hex'), 'cold_water', 'active', %s),
+          (decode('d100000000000002', 'hex'), 'cold_water', 'active', %s)
+        """,
+        (ALLOW_ID, HIST_ID),
+    )
+    allow_meter = conn.execute(
+        "SELECT id FROM meters WHERE wmbus_id = %s", (ALLOW_ID,)
+    ).fetchone()[0]
+    hist_meter = conn.execute(
+        "SELECT id FROM meters WHERE wmbus_id = %s", (HIST_ID,)
+    ).fetchone()[0]
+    # Only ALLOW_ID currently installed.
+    conn.execute(
+        """
+        INSERT INTO meter_installations (
+            meter_id, apartment_id, installed_at, initial_value, reason, created_by
+        )
+        VALUES (%s, %s, now(), 0, 'initial', %s)
+        """,
+        (allow_meter, apartment_id, user_id),
+    )
+    # Historical: installed then removed.
+    hist_inst = conn.execute(
+        """
+        INSERT INTO meter_installations (
+            meter_id, apartment_id, installed_at, removed_at, initial_value, final_value,
+            reason, created_by
+        )
+        VALUES (
+            %s, %s, timestamptz '2025-01-01 00:00:00+01',
+            timestamptz '2025-06-01 00:00:00+02', 0, 1, 'old', %s
+        )
+        RETURNING id
+        """,
+        (hist_meter, apartment_id, user_id),
+    ).fetchone()[0]
+    conn.commit()
+    return {
+        "allow_meter": allow_meter,
+        "hist_meter": hist_meter,
+        "hist_inst": hist_inst,
+    }
+
+
+def counts_forbidden(conn) -> dict:
+    return {
+        "raw_telegrams": conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0],
+        "unknown_meter_sightings": conn.execute(
+            "SELECT count(*) FROM unknown_meter_sightings"
+        ).fetchone()[0],
+        "ingest_payloads": conn.execute("SELECT count(*) FROM ingest_payloads").fetchone()[
+            0
+        ],
+        "meter_readings": conn.execute("SELECT count(*) FROM meter_readings").fetchone()[
+            0
+        ],
+    }
+
+
+def test_partition_and_renumber(conn):
+    items = (
+        make_item(0, 1, REJECT_ID),
+        make_item(1, 2, ALLOW_ID),
+        make_item(2, 3, HIST_ID),
+    )
+    stats = AggregatedRejectStats()
+    allowed, rejected = partition_items_for_ingress(conn, items, stats)
+    if len(allowed) != 1 or allowed[0].msg_key != f"{INSTANCE}-17-2":
+        fail(f"expected only ALLOW item kept: {allowed!r}")
+    if {r.decision for r in rejected} != {
+        IngressDecision.REJECT_UNKNOWN,
+        IngressDecision.REJECT_NOT_CURRENT,
+    }:
+        fail(f"unexpected reject decisions: {rejected!r}")
+    renumbered = renumber_items_for_tx1(allowed)
+    if [i.index for i in renumbered] != [0]:
+        fail(f"TX1 indexes must be contiguous from 0: {renumbered}")
+    if stats.total_rejected != 2:
+        fail(f"stats expected 2 rejects, got {stats.total_rejected}")
+    print("PASS partition + renumber for mixed batch")
+
+
+def test_reject_only_ack_no_durable(conn):
+    before = counts_forbidden(conn)
+    rejected_items = (make_item(0, 10, REJECT_ID), make_item(1, 11, HIST_ID))
+    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=1)
+
+    class Parsed:
+        pass
+
+    Parsed.items = rejected_items
+    Parsed.received_at = RECEIVED
+
+    with (
+        patch(
+            "sjv_ingest.orchestrator.assert_topic_matches_device",
+            return_value=DEVICE,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.resolve_trusted_auth",
+            return_value=auth,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
+            return_value=Parsed,
+        ),
+        patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+    ):
+        accepted = accept_telegrams_delivery(
+            conn,
+            topic=TOPIC,
+            device_code=DEVICE,
+            raw=b"{}",
+            received_at=RECEIVED,
+        )
+    mock_tx1.assert_not_called()
+    if accepted.payload_id is not None:
+        fail("reject-only batch must not TX1")
+    evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
+    wire = evaluated.application_ack.to_wire()
+    if wire["v"] != 1:
+        fail("ACK wire version changed")
+    statuses = {r["msg_key"]: r["status"] for r in wire["results"]}
+    if statuses != {
+        f"{INSTANCE}-17-10": "unknown_meter",
+        f"{INSTANCE}-17-11": "unknown_meter",
+    }:
+        fail(f"ACK mapping wrong: {statuses}")
+    after = counts_forbidden(conn)
+    if after != before:
+        fail(f"reject-only must not create durable rows: before={before} after={after}")
+    print("PASS reject-only ACK + no durable rows")
+
+
+def test_mixed_ack_merges_tx2_and_rejects(conn):
+    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=1)
+    batch = (make_item(0, 20, REJECT_ID), make_item(1, 21, ALLOW_ID))
+
+    class Parsed:
+        pass
+
+    Parsed.items = batch
+    Parsed.received_at = RECEIVED
+
+    from datetime import date
+
+    from sjv_ingest.ack import AckResult, ApplicationAck
+    from sjv_ingest.evaluator import EvaluationResult
+    from sjv_ingest.service import AcceptResult
+
+    month = date(2026, 11, 1)
+    captured = {}
+
+    def fake_tx1(c, delivery):
+        captured["indexes"] = [it.index for it in delivery.items]
+        captured["keys"] = [it.msg_key for it in delivery.items]
+        if captured["indexes"] != [0]:
+            fail(f"TX1 must see renumbered single item, got {captured}")
+        if captured["keys"] != [f"{INSTANCE}-17-21"]:
+            fail(f"TX1 must only get ALLOW msg_key: {captured['keys']}")
+        return AcceptResult(9001, month, awaiting_evaluation=True)
+
+    def fake_eval(c, payload_id, partition_month, item_index):
+        return EvaluationResult(
+            payload_id=payload_id,
+            payload_partition_month=partition_month,
+            item_index=item_index,
+            receipt_id=1,
+            receipt_partition_month=partition_month,
+            receipt_status="accepted",
+            first_delivery=True,
+            outcome="accepted",
+            original_receipt_id=1,
+            original_receipt_partition_month=partition_month,
+        )
+
+    def fake_ack(c, payload_id, partition_month):
+        return ApplicationAck(
+            results=(
+                AckResult(msg_key=f"{INSTANCE}-17-21", status="accepted"),
+            )
+        )
+
+    with (
+        patch(
+            "sjv_ingest.orchestrator.assert_topic_matches_device",
+            return_value=DEVICE,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.resolve_trusted_auth",
+            return_value=auth,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
+            return_value=Parsed,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.trusted_esp_accept",
+            side_effect=fake_tx1,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.evaluate_item",
+            side_effect=fake_eval,
+        ),
+        patch(
+            "sjv_ingest.orchestrator.build_application_ack",
+            side_effect=fake_ack,
+        ),
+    ):
+        accepted = accept_telegrams_delivery(
+            conn,
+            topic=TOPIC,
+            device_code=DEVICE,
+            raw=b"{}",
+            received_at=RECEIVED,
+        )
+        evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
+
+    wire = evaluated.application_ack.to_wire()
+    by_key = {r["msg_key"]: r["status"] for r in wire["results"]}
+    if by_key.get(f"{INSTANCE}-17-21") != "accepted":
+        fail(f"ALLOW must ACK accepted: {by_key}")
+    if by_key.get(f"{INSTANCE}-17-20") != "unknown_meter":
+        fail(f"REJECT must ACK unknown_meter: {by_key}")
+    # Repeated delivery of the same reject-only keys stays terminal unknown_meter.
+    print("PASS mixed ALLOW+REJECT ACK merge")
+
+
+def test_repeat_reject_delivery_still_terminal(conn):
+    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=1)
+    batch = (make_item(0, 30, REJECT_ID),)
+
+    class Parsed:
+        pass
+
+    Parsed.items = batch
+    Parsed.received_at = RECEIVED
+
+    before = counts_forbidden(conn)
+    for _ in range(2):
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                return_value=auth,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
+                return_value=Parsed,
+            ),
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+        ):
+            accepted = accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=b"{}",
+                received_at=RECEIVED,
+            )
+            mock_tx1.assert_not_called()
+            ack = evaluate_accepted_telegrams_delivery(
+                conn, accepted
+            ).application_ack.to_wire()
+            if ack["results"][0]["status"] != "unknown_meter":
+                fail("repeat delivery must stay terminal unknown_meter")
+    after = counts_forbidden(conn)
+    if after != before:
+        fail(f"repeat reject created durable rows: {before} -> {after}")
+    print("PASS repeated reject delivery terminal + no durable rows")
+
+
+def test_crc_original_preserved_and_gate(conn):
+    item = make_item(0, 40, ALLOW_ID)
+    original = item.frame.original
+    # Original bytes unchanged through partition.
+    allowed, _rejected = partition_items_for_ingress(conn, (item,))
+    if allowed[0].frame.original is not original:
+        fail("partition must not mutate original frame bytes")
+    if allowed[0].frame.original != original:
+        fail("original CRC-bearing frame content changed")
+    # Without valid CRC blocks, gate blocks raw (policy for future normalizer).
+    if may_create_raw_telegram(
+        original, frame_format="B", crc_included=True
+    ):
+        # Short header-only frame is not a valid CRC frame → must fail.
+        fail("header-only frame must not pass CRC gate")
+    print("PASS CRC: original preserved; gate blocks non-CRC frame")
+
+
+def main():
+    with psycopg.connect(URL) as conn:
+        version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+        if version != (HEAD,):
+            fail(f"expected alembic head {HEAD}, got {version}")
+        seed(conn)
+        test_partition_and_renumber(conn)
+        test_reject_only_ack_no_durable(conn)
+        test_mixed_ack_merges_tx2_and_rejects(conn)
+        test_repeat_reject_delivery_still_terminal(conn)
+        test_crc_original_preserved_and_gate(conn)
+    print("PASS meter_ingress_ack_db_tests")
+
+
+if __name__ == "__main__":
+    main()

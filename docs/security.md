@@ -163,7 +163,7 @@ Aplikační KEK šifruje jen AES klíč měřidla. Odečty, telegramy a ostatní
 
 Správcem je SJV. Projekt dodává technická opatření, ale ne právní dokumenty.
 
-- **Minimalizace:** ukládá se jen nutné. Rámce cizích měřidel se neukládají (whitelist v zařízení, na serveru jen počet zachycení v `unknown_meter_sightings`). Fotografie měřidel a servisní ani předávací protokoly se neukládají, včetně odkazů a metadat. Uchovává je předseda SJV mimo systém.
+- **Minimalizace:** ukládá se jen nutné. Rámce cizích měřidel se neukládají (whitelist v zařízení + autoritativní server filtr před ingestem; jen agregované počty odmítnutí bez W-MBus ID — ne `unknown_meter_sightings` pro radio). Fotografie měřidel a servisní ani předávací protokoly se neukládají, včetně odkazů a metadat. Uchovává je předseda SJV mimo systém.
 - **Retence** podle [decisions.md](decisions.md). Zálohy prodlužují uložení až o 3 roky (roční snapshoty). Musí to být v záznamech o zpracování.
 - **Odečty se uchovávají trvale** a patří bytu, ne osobě. Osobní údaj vzniká jen spojením s členstvím. Po anonymizaci uživatele zůstanou odečty bez vazby na osobu.
 - **Práva subjektu:** export vlastních dat (CSV a PDF) pro člena, export za člena pro administrátora, anonymizace účtu.

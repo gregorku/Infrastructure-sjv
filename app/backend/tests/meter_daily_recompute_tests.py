@@ -113,9 +113,9 @@ def main():
     meter_b = None
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0011_meter_daily_close",):
+        if version != ("0018_close_meter_day_select",):
             fail(f"alembic version is {version}")
-        print("PASS alembic head 0011_meter_daily_close")
+        print("PASS alembic head 0018_close_meter_day_select")
 
         exists = conn.execute(
             "SELECT 1 FROM pg_class "

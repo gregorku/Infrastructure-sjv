@@ -72,7 +72,7 @@ Změny proti dokumentaci z kola 2. Všech devět dokumentů je s nimi sladěnýc
 | R4 | Konzistence vzdálené kopie | Restic každých 5 min kopíroval celý repozitář pgBackRest i během zálohy a expire | `daily` jen v klidovém stavu po `pgbackrest backup`, `expire-auto = n` a expire až po snapshotu. `wal` jen `archive/`, se sdíleným zámkem proti expire. Obnova = `daily` + `archive/` z `wal`. Retence podle tagů |
 | R5 | Sítě Docker | Síť `internal: true` nemůže publikovat porty ani odchozí spojení | Čtyři sítě: `sjv-proxy`, `sjv-internal`, `sjv-mqtt`, `sjv-egress` |
 | R6 | E-maily | Nebylo určeno, kdo posílá | Fronta `notifications`, odesílá worker (síť `sjv-egress`) |
-| R7 | Neznámá měřidla | Telegramy se ukládaly do dekódování | Stav příjmu `unknown_meter`, rámec se neukládá, jen `unknown_meter_sightings` |
+| R7 | Neznámá měřidla | Telegramy se ukládaly do dekódování | **Původně:** stav `unknown_meter`, rámec ne, jen `unknown_meter_sightings`. **Aktuálně (striktní filtr):** odmítnutí **před** ingest obálkou; bez zápisu do `raw_telegrams` / `meters` / `meter_external_ids` / `unknown_meter_sightings`; jen agregované počty. Příjem jen `active` + otevřená instalace — `sjv_ingest.meter_ingress_filter` |
 | R8 | `meter_readings` | Cizí klíče na tabulky s retencí by blokovaly mazání. `installation_id` duplikoval instalace | Bez cizích klíčů na raw a decoded, bez `installation_id`. Doplněno `receipt_count` a `capture_device_ids`. Trigger povolí měnit jen tyto sloupce a `superseded_at` |
 | R9 | `decode_queue` | Bez vazby na telegram | Cizí klíč `(raw_telegram_id, raw_partition_month)`. Retence kontroluje frontu |
 | R10 | REST API | Rozptýlené po dokumentech | Jeden katalog v [architecture.md](architecture.md) |

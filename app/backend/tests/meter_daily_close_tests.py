@@ -7,7 +7,7 @@ import time
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0011_meter_daily_close"
+HEAD = "0018_close_meter_day_select"
 
 
 def fail(message):
@@ -483,6 +483,87 @@ def main():
         ).fetchone()[0]
         if pending != "pending":
             fail(f"failed→pending merge wrong: {pending}")
+        # Shared DB: earlier suites may leave pending/failed rows. Park rid2
+        # as newest so process(max=1) drains leftovers first (still via the
+        # consumer, not a status UPDATE cheat), then restore FIFO ordering.
+        conn.execute(
+            """
+            UPDATE meter_daily_recompute_requests
+               SET requested_at = now() + interval '1 day'
+             WHERE id = %s
+            """,
+            (rid2,),
+        )
+        for _ in range(100):
+            other = conn.execute(
+                """
+                SELECT id FROM meter_daily_recompute_requests
+                WHERE status IN ('pending', 'failed')
+                  AND id <> %s
+                ORDER BY requested_at ASC, id ASC
+                LIMIT 1
+                """,
+                (rid2,),
+            ).fetchone()
+            if other is None:
+                break
+            conn.execute("SET ROLE sjv_maintenance")
+            try:
+                conn.execute(
+                    "CALL public.sjv_process_meter_daily_recompute(%s, %s)",
+                    ("drain-leftover", 1),
+                )
+            finally:
+                conn.execute("RESET ROLE")
+            if conn.execute(
+                "SELECT status FROM meter_daily_recompute_requests WHERE id = %s",
+                (rid2,),
+            ).fetchone()[0] != "pending":
+                fail("rid2 must stay pending while draining leftovers")
+            drained = conn.execute(
+                "SELECT status FROM meter_daily_recompute_requests WHERE id = %s",
+                (other[0],),
+            ).fetchone()[0]
+            if drained in ("pending", "failed"):
+                fail(f"process(max=1) did not consume leftover {other[0]}: {drained}")
+        else:
+            fail("too many leftover pending requests to drain")
+
+        # FIFO / max_meters=1: older pending is claimed before rid2.
+        meter_fifo = seed_meter(conn, "eeff0011aa01010e")
+        insert_reading(
+            conn, meter_fifo, stream_id, "close:fifo", 7.0, "2026-09-01 11:00:00+02"
+        )
+        rid_old = enqueue(conn, meter_fifo, "2026-09-01", "fifo-older")
+        conn.execute(
+            """
+            UPDATE meter_daily_recompute_requests AS old
+               SET requested_at = rid2.requested_at - interval '1 hour'
+              FROM meter_daily_recompute_requests AS rid2
+             WHERE old.id = %s AND rid2.id = %s
+            """,
+            (rid_old, rid2),
+        )
+        conn.execute("SET ROLE sjv_maintenance")
+        try:
+            conn.execute(
+                "CALL public.sjv_process_meter_daily_recompute(%s, %s)",
+                ("worker-fifo", 1),
+            )
+        finally:
+            conn.execute("RESET ROLE")
+        st_old = conn.execute(
+            "SELECT status FROM meter_daily_recompute_requests WHERE id = %s",
+            (rid_old,),
+        ).fetchone()[0]
+        st_rid2 = conn.execute(
+            "SELECT status FROM meter_daily_recompute_requests WHERE id = %s",
+            (rid2,),
+        ).fetchone()[0]
+        if st_old != "completed" or st_rid2 != "pending":
+            fail(f"process(max=1) FIFO wrong: old={st_old} rid2={st_rid2}")
+        print("PASS process(max=1) claims oldest pending first")
+
         conn.execute("SET ROLE sjv_maintenance")
         try:
             conn.execute(

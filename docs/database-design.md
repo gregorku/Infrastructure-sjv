@@ -121,8 +121,9 @@ Pravidlo vynucuje repozitářová vrstva backendu jedním společným predikáte
 
 ### `meters`
 
-`id`, `manufacturer_code char(3)`, `wmbus_id char(8)`, `wmbus_version smallint`, `wmbus_type smallint`, `meter_key bytea UNIQUE` (M + A pole, 8 B), `driver`, `medium` (`cold_water`, `hot_water`, `heat`, `heat_cost_allocator`), `primary_register`, `unit`, `aes_key_enc bytea NULL`, `aes_key_fingerprint NULL`, `dedup_window interval NULL`, `max_flow_per_hour numeric NULL`, `status` (`active`, `retired`), `note`
+`id`, `manufacturer_code char(3)`, `wmbus_id char(8)`, `wmbus_version smallint`, `wmbus_type smallint`, `meter_key bytea UNIQUE` (M + A pole, 8 B), `driver`, `model` (volitelný text), `medium` (`cold_water`, `hot_water`, `heat`, `heat_cost_allocator`), `primary_register`, `unit`, `aes_key_enc bytea NULL`, `aes_key_fingerprint NULL`, `dedup_window interval NULL`, `max_flow_per_hour numeric NULL`, `status` (`active`, `retired`), `note`
 
+- Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace (import / ruční) ověří vazbu nameplate ↔ W-MBus ID. **Příjem** povolí jen měřidlo s `status = active` a otevřenou instalací (`meter_installations.removed_at IS NULL`) — viz `sjv_ingest.meter_ingress_filter`. Neznámé / historické (vyměněné) ID se odmítne před ingestem; **bez** zápisu do `raw_telegrams`, `meters`, `meter_external_ids`, `unknown_meter_sightings`. Agregované počty odmítnutí bez identity. Výměna nemaže starý řádek `meters`; jen ukončí instalaci a tím i oprávnění k příjmu.
 - `aes_key_enc` je obálka AES klíče měřidla, ne odečet. Formát verze `0x01` je jeden bajt verze, 12 bajtů nonce, ciphertext a 16bajtový tag AES-256-GCM z knihovny `cryptography`. AAD je bajt verze. Klíč měřidla má 16 nebo 32 bajtů. Formát se nemění.
 - `aes_key_fingerprint` ve schématu zůstává a aplikace do něj nezapisuje. Obyčejný hash klíče by umožnil slovníkové ověření. HMAC by potřeboval další tajemství, jeho zálohu a pravidlo rotace. Sloupec se proto neplní a schéma se kvůli tomu nemění.
 - Odečty v `meter_readings` ani ostatní provozní sloupce se tímto KEK nešifrují. Zálohu šifruje Restic heslem `restic-key-password`. To je jiné tajemství než `app-kek`. Bez `app-kek` obálku klíče nerozbalí ani obnovená databáze.
@@ -619,7 +620,7 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 `meter_key`, `first_seen_at`, `last_seen_at`, `sighting_count`, `last_device_id`, `last_rssi`
 
 - `PRIMARY KEY (meter_key)`
-- Řádky nezaznamenané 90 dní se mažou. Rámce neznámých měřidel se neukládají.
+- **Legacy R7.** Striktní rádiový filtr (`sjv_ingest.meter_ingress_filter`) **nepoužívá** tuto tabulku pro neznámé W-MBus ID — žádný per-ID zápis. Tabulka zůstává ve schématu (granty/retence), dokud nebude samostatně zrušena migrací. Rámce neznámých měřidel se neukládají.
 
 ### `decoded_observations` (měsíční partitions, 24 měsíců)
 
@@ -860,7 +861,7 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
-- **Aktuální head (kód 2026-12-03):** `0011_meter_daily_close` (řetěz `0001`…`0011`; detail v [INSTALLATION.md](../INSTALLATION.md)). Historie: k 20. 11. 2026 jen `0001`; pak `0003`…`0007`; R39 M1–M3 = `0008`…`0011`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh` (**2026-12-03 NEOVĚŘENO** — bez Dockeru).
+- **Aktuální head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (řetěz `0001`…`0017`; R39 M1–M3 = `0008`…`0011`; R31 = `0012`…`0017`; detail v [INSTALLATION.md](../INSTALLATION.md)). `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
 - Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36).
 - Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh těchto tabulek se nemění.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.

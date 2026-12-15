@@ -1,0 +1,383 @@
+"""Strict radio ingress filter for SJV-owned meters.
+
+Only currently installed, active, pre-registered meters may enter the normal
+ingest path. Unknown foreign W-MBus traffic is rejected before an ingest
+envelope is created and MUST NOT create permanent per-meter rows.
+
+Historical meters remain in ``meters`` after replacement; receive permission
+follows an open ``meter_installations`` row (``removed_at IS NULL``), not mere
+registration.
+
+This module is the server-side policy counterpart to the device whitelist in
+retained ``config.meters`` / ``filtered_unknown`` (firmware). Device filtering
+reduces uplink volume; the server filter is authoritative and MUST NOT rely on
+``unknown_meter_sightings`` for unknown radio IDs.
+
+Allowlist is always derived live from the database (no long-lived cache).
+Database errors are fail-closed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, replace
+from enum import Enum
+
+from sjv_ingest.ack import AckResult, ApplicationAck, APPLICATION_ACK_STATUSES
+from sjv_ingest.contract import Item
+from sjv_ingest.esp_queue_msg_key import parse_esp_queue_msg_key
+
+
+class IngressDecision(str, Enum):
+    ALLOW = "allow"
+    REJECT_UNKNOWN = "reject_unknown"
+    REJECT_NOT_CURRENT = "reject_not_current"
+    REJECT_RETIRED = "reject_retired"
+
+
+# Wire ACK literal for all ingress rejects (existing contract; drains ESP queue).
+INGRESS_REJECT_ACK_STATUS = "unknown_meter"
+
+assert INGRESS_REJECT_ACK_STATUS in APPLICATION_ACK_STATUSES
+
+
+@dataclass(frozen=True)
+class MeterIngressVerdict:
+    decision: IngressDecision
+    meter_id: int | None = None
+
+    @property
+    def allowed(self) -> bool:
+        return self.decision is IngressDecision.ALLOW
+
+
+@dataclass(frozen=True)
+class RejectedIngressItem:
+    """One telegram rejected before TX1; identified by queue ``msg_key``."""
+
+    msg_key: str
+    decision: IngressDecision
+
+
+@dataclass
+class AggregatedRejectStats:
+    """Counters only — no W-MBus ID, frame, or meter_key."""
+
+    unknown: int = 0
+    not_current: int = 0
+    retired: int = 0
+
+    def record(self, decision: IngressDecision) -> None:
+        if decision is IngressDecision.REJECT_UNKNOWN:
+            self.unknown += 1
+        elif decision is IngressDecision.REJECT_NOT_CURRENT:
+            self.not_current += 1
+        elif decision is IngressDecision.REJECT_RETIRED:
+            self.retired += 1
+
+    @property
+    def total_rejected(self) -> int:
+        return self.unknown + self.not_current + self.retired
+
+
+class IngressFailClosedError(RuntimeError):
+    """Current allowlist cannot be read; must not accept telegrams."""
+
+
+class IngressStaleAllowError(Exception):
+    """TX1 re-check failed after pre-classify (concurrent replacement)."""
+
+    def __init__(self, rejected: tuple[RejectedIngressItem, ...]):
+        self.rejected = rejected
+        super().__init__(f"ingress allowlist raced for {len(rejected)} item(s)")
+
+
+# Live lookup (no lock). Bind: wmbus_id char(8).
+SQL_METER_BY_WMBUS_FOR_INGRESS = """
+SELECT
+    m.id,
+    m.status,
+    EXISTS (
+        SELECT 1
+          FROM meter_installations AS i
+         WHERE i.meter_id = m.id
+           AND i.removed_at IS NULL
+    ) AS has_open_installation
+  FROM meters AS m
+ WHERE m.wmbus_id = %s
+"""
+
+# Lock the meters row. Open installations are locked separately (PostgreSQL
+# forbids FOR SHARE on the nullable side of an OUTER JOIN).
+SQL_METER_BY_WMBUS_FOR_INGRESS_FOR_SHARE = """
+SELECT
+    m.id,
+    m.status
+  FROM meters AS m
+ WHERE m.wmbus_id = %s
+ FOR SHARE OF m
+"""
+
+SQL_OPEN_INSTALLATION_FOR_SHARE = """
+SELECT i.id
+  FROM meter_installations AS i
+ WHERE i.meter_id = %s
+   AND i.removed_at IS NULL
+ FOR SHARE OF i
+"""
+
+# Permanent tables that MUST NOT receive unknown-radio writes under this policy.
+FORBIDDEN_UNKNOWN_RADIO_TARGETS = frozenset(
+    {
+        "raw_telegrams",
+        "meters",
+        "meter_external_ids",
+        "unknown_meter_sightings",
+        "telegram_dedup_keys",
+        "decode_queue",
+        "decoded_observations",
+        "meter_readings",
+        "ingest_payloads",
+        "ingest_payload_items",
+        "ingest_receipts",
+        "ingest_rejections",
+        "ingest_message_keys",
+    }
+)
+
+
+def classify_registered_meter(
+    *,
+    meter_id: int | None,
+    status: str | None,
+    has_open_installation: bool,
+) -> MeterIngressVerdict:
+    """Classify a lookup result (None meter_id ⇒ unknown / not registered)."""
+    if meter_id is None:
+        return MeterIngressVerdict(IngressDecision.REJECT_UNKNOWN)
+    if status == "retired":
+        return MeterIngressVerdict(IngressDecision.REJECT_RETIRED, meter_id=meter_id)
+    if not has_open_installation:
+        return MeterIngressVerdict(
+            IngressDecision.REJECT_NOT_CURRENT, meter_id=meter_id
+        )
+    if status != "active":
+        return MeterIngressVerdict(
+            IngressDecision.REJECT_NOT_CURRENT, meter_id=meter_id
+        )
+    return MeterIngressVerdict(IngressDecision.ALLOW, meter_id=meter_id)
+
+
+def classify_wmbus_row(row: tuple | None) -> MeterIngressVerdict:
+    """Map a SQL_METER_BY_WMBUS_FOR_INGRESS row to a verdict."""
+    if row is None:
+        return classify_registered_meter(
+            meter_id=None, status=None, has_open_installation=False
+        )
+    meter_id, status, has_open = row[0], row[1], bool(row[2])
+    return classify_registered_meter(
+        meter_id=meter_id,
+        status=status,
+        has_open_installation=has_open,
+    )
+
+
+@dataclass
+class InMemoryMeterRegistry:
+    """Test double: registered meters and open installations."""
+
+    meters: dict[str, dict] = field(default_factory=dict)
+
+    def register(
+        self, wmbus_id: str, *, meter_id: int, status: str = "active"
+    ) -> None:
+        self.meters[wmbus_id] = {
+            "id": meter_id,
+            "status": status,
+            "open_install": False,
+        }
+
+    def set_open_installation(self, wmbus_id: str, open_install: bool) -> None:
+        self.meters[wmbus_id]["open_install"] = open_install
+
+    def replace(
+        self,
+        *,
+        old_wmbus_id: str,
+        new_wmbus_id: str,
+        new_meter_id: int,
+    ) -> None:
+        """End old open install; register+install new meter (history kept)."""
+        if old_wmbus_id in self.meters:
+            self.meters[old_wmbus_id]["open_install"] = False
+        self.register(new_wmbus_id, meter_id=new_meter_id, status="active")
+        self.set_open_installation(new_wmbus_id, True)
+
+    def lookup(self, wmbus_id: str) -> MeterIngressVerdict:
+        row = self.meters.get(wmbus_id)
+        if row is None:
+            return classify_wmbus_row(None)
+        return classify_registered_meter(
+            meter_id=row["id"],
+            status=row["status"],
+            has_open_installation=row["open_install"],
+        )
+
+
+def decide_before_ingest(
+    registry: InMemoryMeterRegistry,
+    wmbus_id: str,
+    stats: AggregatedRejectStats | None = None,
+) -> MeterIngressVerdict:
+    """Authoritative pre-ingest gate: no envelope / no permanent unknown rows."""
+    verdict = registry.lookup(wmbus_id)
+    if not verdict.allowed and stats is not None:
+        stats.record(verdict.decision)
+    return verdict
+
+
+def lookup_meter_for_ingress(conn, wmbus_id: str) -> MeterIngressVerdict:
+    """Live DB gate (no lock). Fail-closed on database errors."""
+    try:
+        row = conn.execute(SQL_METER_BY_WMBUS_FOR_INGRESS, (wmbus_id,)).fetchone()
+    except Exception as exc:  # noqa: BLE001 — any DB failure is fail-closed
+        raise IngressFailClosedError("allowlist lookup failed") from exc
+    return classify_wmbus_row(row)
+
+
+def lookup_meter_for_ingress_for_share(conn, wmbus_id: str) -> MeterIngressVerdict:
+    """Live DB gate with FOR SHARE (call inside an open write transaction)."""
+    try:
+        row = conn.execute(
+            SQL_METER_BY_WMBUS_FOR_INGRESS_FOR_SHARE, (wmbus_id,)
+        ).fetchone()
+        if row is None:
+            return classify_wmbus_row(None)
+        meter_id, status = row[0], row[1]
+        open_row = conn.execute(
+            SQL_OPEN_INSTALLATION_FOR_SHARE, (meter_id,)
+        ).fetchone()
+        has_open = open_row is not None
+    except Exception as exc:  # noqa: BLE001
+        raise IngressFailClosedError("allowlist locked lookup failed") from exc
+    return classify_registered_meter(
+        meter_id=meter_id,
+        status=status,
+        has_open_installation=has_open,
+    )
+
+
+def extract_wmbus_id_from_frame(frame: bytes | None) -> str | None:
+    """Pull 8-hex W-MBus ID from DLL A-field (bytes 4..7 after L,C,M)."""
+    if frame is None or len(frame) < 8:
+        return None
+    return frame[4:8].hex()
+
+
+def frame_bytes_from_item(item: Item) -> bytes | None:
+    if item.frame is not None and item.frame.original is not None:
+        return item.frame.original
+    return item.original
+
+
+def gate_frame_before_ingest(
+    conn,
+    frame: bytes | None,
+    stats: AggregatedRejectStats | None = None,
+    *,
+    locked: bool = False,
+) -> MeterIngressVerdict:
+    """Pre-TX1 radio gate: extract ID, classify, aggregate rejects only."""
+    wmbus_id = extract_wmbus_id_from_frame(frame)
+    if wmbus_id is None:
+        verdict = MeterIngressVerdict(IngressDecision.REJECT_UNKNOWN)
+    elif locked:
+        verdict = lookup_meter_for_ingress_for_share(conn, wmbus_id)
+    else:
+        verdict = lookup_meter_for_ingress(conn, wmbus_id)
+    if not verdict.allowed and stats is not None:
+        stats.record(verdict.decision)
+    return verdict
+
+
+def partition_items_for_ingress(
+    conn,
+    items: tuple[Item, ...],
+    stats: AggregatedRejectStats | None = None,
+    *,
+    locked: bool = False,
+) -> tuple[tuple[Item, ...], tuple[RejectedIngressItem, ...]]:
+    """Split items into TX1-eligible vs pre-TX1 rejects (fail-closed)."""
+    allowed: list[Item] = []
+    rejected: list[RejectedIngressItem] = []
+    for item in items:
+        if item.message_kind != "raw_wmbus":
+            # Non-radio kinds are out of this gate; keep for TX1 as today.
+            allowed.append(item)
+            continue
+        verdict = gate_frame_before_ingest(
+            conn, frame_bytes_from_item(item), stats, locked=locked
+        )
+        if verdict.allowed:
+            allowed.append(item)
+            continue
+        msg_key = item.msg_key
+        if not isinstance(msg_key, str) or not msg_key.strip():
+            # Without msg_key the ESP queue cannot be drained via ACK; fail closed.
+            raise IngressFailClosedError(
+                "rejected raw_wmbus item lacks msg_key for terminal ACK"
+            )
+        rejected.append(RejectedIngressItem(msg_key=msg_key, decision=verdict.decision))
+    return tuple(allowed), tuple(rejected)
+
+
+def renumber_items_for_tx1(items: tuple[Item, ...]) -> tuple[Item, ...]:
+    """TX1 requires contiguous item_index 0..n-1."""
+    return tuple(replace(item, index=i) for i, item in enumerate(items))
+
+
+def assert_items_still_allowed_locked(
+    conn,
+    items: tuple[Item, ...],
+    stats: AggregatedRejectStats | None = None,
+) -> None:
+    """Re-check inside TX1; raise IngressStaleAllowError if any lost eligibility."""
+    _allowed, rejected = partition_items_for_ingress(
+        conn, items, stats, locked=True
+    )
+    if rejected:
+        raise IngressStaleAllowError(rejected)
+
+
+def application_ack_for_ingress_rejects(
+    rejected: tuple[RejectedIngressItem, ...],
+) -> ApplicationAck:
+    """Build wire ACK that terminates ESP queue items without TX1 storage."""
+    if not rejected:
+        raise ValueError("rejected tuple must be non-empty")
+    results: list[AckResult] = []
+    seen: set[str] = set()
+    for row in rejected:
+        parse_esp_queue_msg_key(row.msg_key)  # R37 canonical form
+        if row.msg_key in seen:
+            continue
+        seen.add(row.msg_key)
+        results.append(
+            AckResult(msg_key=row.msg_key, status=INGRESS_REJECT_ACK_STATUS)
+        )
+    return ApplicationAck(results=tuple(results))
+
+
+def merge_application_ack_with_ingress_rejects(
+    base: ApplicationAck | None,
+    rejected: tuple[RejectedIngressItem, ...],
+) -> ApplicationAck | None:
+    """Merge TX2 ACK with pre-TX1 ingress rejects (same wire shape)."""
+    if not rejected:
+        return base
+    reject_ack = application_ack_for_ingress_rejects(rejected)
+    if base is None:
+        return reject_ack
+    # Prefer TX2 status if the same msg_key somehow appears in both.
+    base_keys = {row.msg_key for row in base.results}
+    extra = tuple(r for r in reject_ack.results if r.msg_key not in base_keys)
+    return ApplicationAck(results=base.results + extra)

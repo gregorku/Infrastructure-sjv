@@ -42,6 +42,13 @@ def upgrade() -> None:
             "meter_daily_values",
             "meter_daily_recompute_requests",
             "raw_telegram_daily",
+            # R31 kmenová data — revisions 0012+
+            "buildings",
+            "apartments",
+            "users",
+            "meter_installations",
+            "meter_replacement_events",
+            "meter_verifications",
         ):
             continue
         generator.traverse_single(table)

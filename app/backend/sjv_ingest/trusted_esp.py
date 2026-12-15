@@ -13,6 +13,7 @@ from typing import Literal
 
 from sjv_ingest.contract import Envelope, Item, SourceTime
 from sjv_ingest.esp_queue_msg_key import parse_esp_queue_msg_key
+from sjv_ingest.meter_ingress_filter import assert_items_still_allowed_locked
 from sjv_ingest.payloads import (
     insert_empty_receipt,
     insert_items_with_proof_basis,
@@ -62,12 +63,18 @@ class TrustedEspAuth:
 
 @dataclass(frozen=True)
 class TrustedEspAcceptInput:
-    """Trusted delivery: auth context plus wire body/items."""
+    """Trusted delivery: auth context plus wire body/items.
+
+    ``enforce_meter_ingress``: when True (MQTT orchestrator path), TX1
+    re-checks the live allowlist under ``FOR SHARE``. Library unit/IT
+    fixtures that are not real wMBus frames may set False.
+    """
 
     auth: TrustedEspAuth
     server_received_at: datetime
     original: bytes
     items: tuple[Item, ...] = ()
+    enforce_meter_ingress: bool = True
 
 
 @dataclass(frozen=True)
@@ -235,6 +242,7 @@ def trusted_esp_accept(conn, delivery: TrustedEspAcceptInput) -> AcceptResult:
         v_set=v_set,
         p7_duplicate=p7_duplicate,
         provisional=provisional,
+        enforce_meter_ingress=delivery.enforce_meter_ingress,
     )
     return AcceptResult(payload_id, payload_month, awaiting_evaluation=True)
 
@@ -275,12 +283,16 @@ def _store_trusted_payload(
     v_set: frozenset[str],
     p7_duplicate: bool,
     provisional: dict[int, str | None],
+    enforce_meter_ingress: bool = True,
 ):
     with ingest_transaction(conn):
         _require_collector(conn)
         _assert_trusted_auth_bindings(
             conn, auth.device_id, auth.ingest_source_id, auth.endpoint_id
         )
+        # Authoritative allowlist re-check under FOR SHARE (concurrent replace).
+        if enforce_meter_ingress:
+            assert_items_still_allowed_locked(conn, draft.items)
 
         p4_allows = _resolve_p4_and_maybe_register(
             conn,
