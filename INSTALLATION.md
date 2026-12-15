@@ -107,7 +107,7 @@ Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje b
 
 Cílová databáze v Compose je PostgreSQL 19.0 s pgBackRest 2.60.1. Image je `POSTGRES_IMAGE` v `.env.example`, tag `19.0` a index digest. Tag `19` ani `latest` validace nepřijme. Služba `sjv-postgresql` nepublikuje port a je jen v síti `sjv-internal`.
 
-Veřejné HTTP a HTTPS jdou na Traefik, porty 80 a 443. Dashboard je port 8443 a jen tehdy, když existuje soubor hesel mimo Git. V šabloně je publikace `10.10.10.20:8443:8443`. MQTT broker je v `compose/50-mosquitto.yml` (port 8883, konfig `configs/mosquitto/mosquitto.conf`, image `MOSQUITTO_IMAGE`); `deploy.sh` ho nespouští. Backend a web v Compose zatím nejsou.
+Veřejné HTTP a HTTPS jdou na Traefik, porty 80 a 443. Veřejné MQTT TLS také na Traefik, port 8883 (TCP router → Mosquitto `1883` uvnitř sítě). Dashboard je port 8443 a jen tehdy, když existuje soubor hesel mimo Git. V šabloně je publikace `10.10.10.20:8443:8443`. MQTT broker je v `compose/50-mosquitto.yml` (bez host portu, konfig `configs/mosquitto/mosquitto.conf`, image `MOSQUITTO_IMAGE`); `deploy.sh` ho nespouští. Backend a web v Compose zatím nejsou.
 
 `/docker-data` musí být samostatný mountpoint. Když není, `init.sh`, `update-env.sh` a `check-env.sh` skončí chybou a adresář ani `.env` nezaloží. Git checkout má být mimo `/docker-data`. Konvence `/incus-dir/git/Infrastructure-sjv` v dokumentaci pořád není potvrzená.
 

@@ -37,7 +37,7 @@ Aktuální nasazení. Tento repozitář DNS, HAProxy ani Incus nemění.
 Uživatel ──HTTPS──► HAProxy VPS :443 (SNI, PROXY v2) ──► sjv-traefik :443
                                                           ├─ /api/*  ─► sjv-backend
                                                           └─ /*      ─► sjv-web
-ESP ──MQTT/TLS :8883──► nftables DNAT VPS ──► sjv-mosquitto :8883 ──► sjv-collector ─┐
+ESP ──MQTT/TLS :8883──► nftables DNAT VPS ──► sjv-traefik :8883 (TLS) ──► sjv-mosquitto :1883 ──► sjv-collector ─┐
 ESP ──HTTPS──► HAProxy ──► sjv-traefik ──► /api/v1/ingest/* ──► sjv-backend ─────────┤
 ACRIOS MQTT / HTTPS / UDP/DTLS / Platform API  (až po PoC, teď bez portu a bez kontejneru) ─┤
 import CSV ──► administrace ────────────────────────────────────────────────────────┤
@@ -57,10 +57,10 @@ Adaptér jen převede bajty na interní kontrakt z [data-ingestion.md](data-inge
 
 | Kontejner | Image | Sítě | Host port | Healthcheck |
 | --- | --- | --- | --- | --- |
-| `sjv-traefik` | `traefik` `v3.7.17` (tag i digest) | `sjv-proxy` (pevná IP), `sjv-internal` | `80`, `443`, `8443` (jen `10.10.10.20`) | `traefik healthcheck --ping` |
+| `sjv-traefik` | `traefik` `v3.7.17` (tag i digest) | `sjv-proxy` (pevná IP), `sjv-internal` | `80`, `443`, `8883` (MQTT TLS), `8443` (jen `10.10.10.20`) | `traefik healthcheck --ping` |
 | `sjv-crowdsec` | `crowdsecurity/crowdsec` `v1.8.2` (tag i digest) | `sjv-internal`, `sjv-egress` | žádný | `cscli lapi status` na portu 8080 |
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
-| `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal`, `sjv-mqtt` | `8883` (1883 bez host publish) | odběr `$SYS` přes interní listener 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
+| `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal` | žádný (jen plain `1883` uvnitř Docker sítě) | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
 | `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
 | `sjv-collector` | plánovaný lokální build `app/collector` (adresář v repozitáři zatím není) | `sjv-internal` | žádný | soubor heartbeat procesu |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
@@ -87,14 +87,14 @@ Rozdíly proti referenci:
 
 Etapa B1b zavedla Traefik, CrowdSec a Compose základ. **B2** k tomu přidává bezpečnou lokální přípravu záloh a trvalý plánovač `sjv-backup`. Níže je současný stav repozitáře, ne historický popis B1b.
 
-V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` (už v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Služby aplikace v Compose ještě nejsou. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose; offline testy ani `deploy.sh` je nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; PEM preflight a start brokeru jsou samostatné kroky. `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump` a `restore.sh` v repozitáři nejsou. `scripts/backup.sh` vytváří jen lokální přípravu.
+V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` (už v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Služby aplikace v Compose ještě nejsou. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose; offline testy ani `deploy.sh` je nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; start brokeru je samostatný krok (veřejné MQTT TLS ukončuje Traefik). `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump` a `restore.sh` v repozitáři nejsou. `scripts/backup.sh` vytváří jen lokální přípravu.
 
 - Sítě jsou `external`. Zakládá je `deploy.sh` a označí je `com.infrastructure-sjv.managed=true`. Cizí síť se stejným jménem skript nemění ani nemaže. `sjv-internal` vzniká s `--internal`.
 - Pevná adresa Traefiku na `sjv-proxy` je první adresa za branou této sítě. Počítá ji `deploy.sh` a předá ji Compose jako `TRAEFIK_PROXY_ADDRESS`. V `.env` tato hodnota není.
 - Traefik má jen file provider. `docker.sock` se nikam nemountuje. Veřejné webové porty jsou 80 a 443. Samostatný administrační port 8443 se publikuje pouze na `10.10.10.20` a je dostupný jen přes WireGuard podle následujícího bodu.
 - **Administrace Traefiku:** samostatný entrypoint `admin` na TCP portu `8443`. Port se publikuje pouze na `10.10.10.20:8443` v Incus kontejneru `sjv-monitoring`. Přístup vede přes WireGuard `wg1` na VPS `10.100.101.1:8443`, odkud VPS provoz přesměruje na kontejner. Firewall VPS povoluje tento provoz pouze z `10.100.101.0/24` přes `wg1`. Dashboard chrání Traefik `ipAllowList`, BasicAuth a CrowdSec. Heslo je uloženo jako bcrypt hash mimo Git.
 - Routy `sjv-api` (`http://sjv-backend:8000`) a `sjv-web` (`http://sjv-web:8080`) jsou připravené. Kontejnery těchto služeb tato etapa nespouští.
-- Samostatný certifikát MQTT se vykreslí, když se `MQTT_HOSTNAME` liší od `SJV_DOMAIN` a `TRAEFIK_TLS_MODE=letsencrypt`.
+- MQTT TCP router (`runtime/traefik/dynamic/mqtt.yml`): entrypoint `mqtt` (`:8883`), `HostSNI(<MQTT_HOSTNAME>)`, TLS terminace v Traefiku, backend `sjv-mosquitto:1883`. Není to HTTP router.
 - CrowdSec je na `sjv-internal` a `sjv-egress`, bez portu na hostu. LAPI je `crowdsec:8080`. Healthcheck volá `cscli lapi status`, takže Traefik čeká na skutečně dostupnou LAPI, ne na verzi binárky. Bouncer middleware se připojí až po `post-deploy.sh`, protože klíč v tu chvíli teprve vzniká.
 - Traefik má kořen souborového systému jen pro čtení, zahozené capabilities kromě `NET_BIND_SERVICE` a zapisuje jen do ACME, logů a `/plugins-storage`. CrowdSec má zahozené všechny capabilities. Nepřepíná se na jiného uživatele: oficiální entrypoint zapisuje `/etc/crowdsec` a databázi a image nemá neprivilegovaný účet, pod kterým by tyto zápisy prošly.
 - `traefik.log` rotuje Traefik sám (`maxSize` 20 MB, `maxAge` 14 dní, `maxBackups` 14, komprese). `access.log` rotuje `scripts/rotate-traefik-logs.sh` přes copytruncate, aby CrowdSec zůstal na stejném inode. Návrh timeru je v `ops/systemd/` a do NixOS se neinstaluje.
@@ -103,14 +103,15 @@ V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefi
 
 | Síť | `internal` | Členové | Účel |
 | --- | --- | --- | --- |
-| `sjv-proxy` | ne | traefik, backend, web | HTTP mezi Traefikem a aplikací. Odchozí provoz Traefiku kvůli ACME a stažení pluginu |
-| `sjv-internal` | ano | postgresql, mosquitto, collector, worker, backend, crowdsec, traefik | databáze, interní MQTT, CrowdSec LAPI |
-| `sjv-mqtt` | ne | mosquitto | jen kvůli publikování portu 8883 |
+| `sjv-proxy` | ne | traefik, backend, web | HTTP/HTTPS a publikace MQTT TLS `:8883` na Traefiku. Odchozí provoz Traefiku kvůli ACME a stažení pluginu |
+| `sjv-internal` | ano | postgresql, mosquitto, collector, worker, backend, crowdsec, traefik | databáze, plain MQTT 1883, CrowdSec LAPI; Traefik sem předává MQTT po ukončení TLS |
+| `sjv-mqtt` | ne | (žádný člen po přechodu TLS na Traefik) | síť zůstává v layoutu R5; dříve sloužila k publikaci Mosquitto `:8883`, nyní nepoužitá |
 | `sjv-egress` | ne | crowdsec, worker, sjv-backup | odchozí provoz: CrowdSec hub, SMTP, rest-server |
 
 Proč čtyři sítě:
 
-- Kontejner, který je jen na síti `internal: true`, nemůže publikovat port ani navázat odchozí spojení. Proto Mosquitto potřebuje `sjv-mqtt` a CrowdSec, worker a `sjv-backup` potřebují `sjv-egress`.
+- Kontejner, který je jen na síti `internal: true`, nemůže publikovat port ani navázat odchozí spojení. Proto Traefik publikuje `80`/`443`/`8883` ze `sjv-proxy` a CrowdSec, worker a `sjv-backup` potřebují `sjv-egress`.
+- Mosquitto je jen na `sjv-internal` (žádný host port). Traefik ho dosáhne přes sdílenou interní síť jako `sjv-mosquitto:1883`.
 - PostgreSQL a collector jsou jen na `sjv-internal` a ven se nedostanou.
 
 Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24` a `172.23.0.0/24`, každá s branou `.1`. Jsou uživatelské, takže `update-env.sh` existující hodnoty ponechá. `check-env.sh` odmítne překryv mezi nimi a s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`.
@@ -124,28 +125,22 @@ Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/2
 
 Obě proměnné jsou uživatelské. Šablona v Gitu má `example.com` a `mqtt.example.com`. `check-env.sh` tato dokumentační jména odmítne. `update-env.sh` existující hodnotu v runtime `.env` ponechá a ze šablony ji nepřepíše.
 
-Samostatné MQTT jméno drží adresu brokeru stabilní i při přesunu a oddělí certifikát MQTT od webu. Když druhé jméno není k dispozici, `MQTT_HOSTNAME` se nastaví na stejnou hodnotu jako `SJV_DOMAIN` a broker poslouchá na `<SJV_DOMAIN>:8883`.
+Samostatné MQTT jméno drží adresu brokeru stabilní i při přesunu a oddělí certifikát MQTT od webu. Když druhé jméno není k dispozici, `MQTT_HOSTNAME` se nastaví na stejnou hodnotu jako `SJV_DOMAIN` a klienti se připojují na `<SJV_DOMAIN>:8883` (Traefik).
 
 ### Obnova certifikátů
 
+**Aktuální architektura (schváleno 2026-12-15):** veřejné MQTT TLS ukončuje Traefik. Mosquitto nemá veřejný certifikát ani PEM mount.
+
 1. Traefik získává certifikáty Let's Encrypt přes HTTP-01 na entrypointu `web`. Vyžaduje routu HAProxy na portu 80 (E3 v [external-changes.md](external-changes.md)).
-2. Když se MQTT jméno liší od jména webu, `deploy.sh` zapíše `runtime/traefik/dynamic/mqtt-cert.yml` s routerem `Host(<MQTT_HOSTNAME>)`, certResolverem `letsencrypt` a službou `noop@internal`. Router jen zařídí, aby Traefik certifikát vyžádal a obnovoval.
-3. `scripts/cert-sync.sh` spouští timer `sjv-cert-sync.timer` každých 6 h. Skript:
-   - přečte `acme.json` (jen čtení, `jq`),
-   - vybere certifikát pro MQTT jméno,
-   - ověří ho přes `openssl`: shodu veřejného klíče, SAN, platnost alespoň 14 dní a řetězec,
-   - atomicky zapíše `fullchain.pem` a `privkey.pem` do `${DATA_DIR}/mosquitto/certs` (vlastník je uid Mosquitta, klíč s právy `600`),
-   - při změně pošle `SIGHUP` kontejneru `sjv-mosquitto`,
-   - přes `openssl s_client -servername` ověří, že broker servíruje nový sériový počet, jinak kontejner restartuje.
-4. `backup-status.sh --alert` hlásí certifikát MQTT s platností pod 14 dní.
-5. Obnova nesmí předpokládat 90denní platnost. Timer proto kontroluje skutečné datum expirace.
-6. Zda Mosquitto při `SIGHUP` znovu načte certifikát, ověří test ve fázi 10. Do té doby je výchozí cestou restart kontejneru. Zařízení se znovu připojí a frontu doručí.
+2. `deploy.sh` vždy vykreslí `runtime/traefik/dynamic/mqtt.yml`: TCP router `HostSNI(<MQTT_HOSTNAME>)` na entrypointu `mqtt` (`:8883`), TLS (LE `certResolver` nebo local `options`), služba `sjv-mosquitto:1883`.
+3. Certifikát pro `MQTT_HOSTNAME` spravuje Traefik v `acme.json` stejně jako HTTPS. Při obnově LE Traefik servíruje nový certifikát na `:8883` bez zásahu do Mosquitta.
+4. Starší návrh (TLS v Mosquittu + `cert-sync.sh` + PEM v `${DATA_DIR}/mosquitto/certs` + HTTP `mqtt-cert.yml` / `noop@internal`) je **nahrazený** a v checkoutu se **neimplementuje**.
 
 Firmware ověřuje hostname a důvěřuje kořenovým CA ISRG Root X1 a X2 v aktualizovatelném balíčku ([firmware-design.md](firmware-design.md)).
 
 ### Konfigurace Mosquitta
 
-TLS končí přímo v Mosquittu (R5). Mosquitto nemá přímou závislost na PostgreSQL. Image je `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine` s digestem v `.env.example`); pluginy v oficiálním Alpine image: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`. Compose: `compose/50-mosquitto.yml` + `configs/mosquitto/mosquitto.conf`; `deploy.sh` broker nespouští.
+Veřejné MQTT TLS ukončuje Traefik (rozhodnutí 5 nahrazeno / R40). Mosquitto poslouchá jen plain `1883` na `sjv-internal` a nemá přímou závislost na PostgreSQL. Image je `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine` s digestem v `.env.example`); pluginy v oficiálním Alpine image: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`. Compose: `compose/50-mosquitto.yml` + `configs/mosquitto/mosquitto.conf`; `deploy.sh` broker nespouští.
 
 ```text
 per_listener_settings false
@@ -164,17 +159,13 @@ persistent_client_expiration 14d
 max_queued_messages <hodnota podle kapacity — otevřené>
 queue_qos0_messages false
 
-listener 8883
-certfile /mosquitto/certs/fullchain.pem
-keyfile /mosquitto/certs/privkey.pem
-tls_version tlsv1.2
-
 listener 1883
-# jen Docker sítě (sjv-internal); host port se nepublikuje; dynsec autentizace platí i zde
+# jen Docker síť sjv-internal; host port se nepublikuje; dynsec autentizace platí i zde
 ```
 
 - **Persistence (návrh):** SQLite plugin zapisuje `mosquitto.sqlite3` (za běhu i WAL/SHM) do `${DATA_DIR}/mosquitto/data` spolu s `dynamic-security.json`. Záloha musí respektovat konzistenci SQLite — nekopírovat jen hlavní DB soubor za běhu brokeru.
-- **Dynsec bootstrap (varianta B, M1.2b):** jednorázový ruční `scripts/init-mosquitto-dynsec.sh` sestaví finální `dynamic-security.json` (bez `democlient`, bez stock rolí, deny-all default ACL, role `esp-device` / `collector` / `healthcheck` / `dynsec-admin`). Hashe `$7$` vznikají přes `mosquitto_passwd -H sha512-pbkdf2 -U` v připnutém `MOSQUITTO_IMAGE`; plaintext není v argv ani Docker `-e`. JSON není v Gitu (`.gitignore`). Existující validní soubor se nepřepisuje; nevalidní/prázdný/symlink je odmítnut. `deploy.sh` bootstrap ani Mosquitto nespouští. Offline validátor: `scripts/check-mosquitto-dynsec.sh`. PEM preflight a start brokeru jsou mimo M1.2b.
+- **Dynsec bootstrap (varianta B, M1.2b):** jednorázový ruční `scripts/init-mosquitto-dynsec.sh` sestaví finální `dynamic-security.json` (bez `democlient`, bez stock rolí, deny-all default ACL, role `esp-device` / `collector` / `healthcheck` / `dynsec-admin`). Hashe `$7$` vznikají přes `mosquitto_passwd -H sha512-pbkdf2 -U` v připnutém `MOSQUITTO_IMAGE`; plaintext není v argv ani Docker `-e`. JSON není v Gitu (`.gitignore`). Existující validní soubor se nepřepisuje; nevalidní/prázdný/symlink je odmítnut. `deploy.sh` bootstrap ani Mosquitto nespouští. Offline validátor: `scripts/check-mosquitto-dynsec.sh`. Start brokeru je mimo M1.2b.
+- Traefik předává MQTT jako TCP po ukončení TLS; dynsec username/password a ACL se nemění. Broker v logu typicky vidí IP Traefiku, ne IP zařízení (bez PROXY protocolu na MQTT entrypointu).
 - `queue_qos0_messages false` je záměr: heartbeat (QoS 0) se pro odpojený collector nehromadí ([data-ingestion.md](data-ingestion.md)).
 - Účty a ACL: [data-ingestion.md](data-ingestion.md#acl) a [security.md](security.md#zařízení).
 
@@ -271,7 +262,7 @@ Cesty výše jsou kontrakt vlastního ESP a ručního importu přes administraci
 | Git checkout | `/incus-dir/git/Infrastructure-sjv` (konvence reference, potvrdit) |
 | Stack, runtime, `.env` | `/docker-data/stacks/infrastructure-sjv` |
 | PostgreSQL | `/docker-data/infrastructure-sjv/postgresql` |
-| Mosquitto data a certifikáty | `/docker-data/infrastructure-sjv/mosquitto/{data,certs}` — v `data/` SQLite persistence a `dynamic-security.json`; v `certs/` PEM z cert-sync (R5) |
+| Mosquitto data | `/docker-data/infrastructure-sjv/mosquitto/data` — SQLite persistence a `dynamic-security.json`. Veřejné MQTT PEM nepoužívá (TLS v Traefiku) |
 | Traefik | `/docker-data/infrastructure-sjv/traefik/{acme,logs,users,crowdsec,plugins}` |
 | CrowdSec | `/docker-data/infrastructure-sjv/crowdsec/data` |
 | Hlavní klíč aplikace (KEK) | `/docker-data/infrastructure-sjv/secrets/app-kek` |
@@ -321,7 +312,7 @@ Unit soubory (návrh) měly být v `configs/systemd/` a instalovat je `init.sh`.
 | `sjv-backup-verify.timer` | týdně | `backup-verify.sh` | `verify.lock` |
 | `sjv-restore-test.timer` | měsíčně | `restore-test.sh --source remote` | `restore-test.lock` |
 | `sjv-backup-status.timer` | každých 5 min | `backup-status.sh --alert` | žádný |
-| `sjv-cert-sync.timer` | každých 6 h | `cert-sync.sh` | `cert.lock` |
+| ~~`sjv-cert-sync.timer`~~ | — | **nahrazeno:** MQTT cert spravuje Traefik; `cert-sync.sh` se nevytváří | — |
 | `sjv-maintenance.timer` | denně | `maintenance.sh` | `maintenance.lock` |
 
 Spolupráci zámků mezi zálohou a vzdálenou kopií popisuje [backup-strategy.md](backup-strategy.md).
@@ -340,7 +331,8 @@ Infrastructure-sjv/
 ├── app/       backend/ ; collector/ a frontend/ jsou plánované, zatím nejsou
 ├── scripts/   config.sh init.sh update-env.sh check-env.sh deploy.sh init-backup.sh post-deploy.sh
 │              upgrade.sh reload.sh test.sh shellcheck.sh create-dashboard-user.sh
-│              create-admin.sh cert-sync.sh maintenance.sh
+│              create-admin.sh maintenance.sh
+│              (cert-sync.sh nahrazen TLS terminací MQTT v Traefiku)
 │              backup.sh backup-verify.sh backup-remote.sh backup-status.sh
 │              restore.sh restore-test.sh
 │              lib/{logging.sh,common.sh,env/,deploy/,backup/,crowdsec/,tests/}

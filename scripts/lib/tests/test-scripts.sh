@@ -235,13 +235,11 @@ test_scripts_init() {
         test "$(stat -c %u "${data}/postgresql")" = "${EUID}"
     t_check "Mosquitto data directory is private (700)" \
         test "$(stat -c %a "${data}/mosquitto/data")" = 700
-    t_check "Mosquitto certs directory is private (700)" \
-        test "$(stat -c %a "${data}/mosquitto/certs")" = 700
+    t_check "Mosquitto certs directory is not created" \
+        test ! -d "${data}/mosquitto/certs"
     if [[ "${EUID}" -eq 0 ]]; then
         t_check "Mosquitto data is owned by uid 1883 after root init" \
             test "$(stat -c %u:%g "${data}/mosquitto/data")" = 1883:1883
-        t_check "Mosquitto certs are owned by uid 1883 after root init" \
-            test "$(stat -c %u:%g "${data}/mosquitto/certs")" = 1883:1883
     else
         t_check "test-mode Mosquitto data stays owned by the init user" \
             test "$(stat -c %u "${data}/mosquitto/data")" = "${EUID}"

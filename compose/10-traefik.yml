@@ -1,7 +1,8 @@
 ###############################################################################
 #
 # Traefik. Ports 80 and 443 are the container listeners for a later HAProxy
-# path and for local tests. They are not a public DNAT.
+# path and for local tests. Port 8883 terminates public MQTT TLS and forwards
+# plain MQTT to sjv-mosquitto:1883. They are not a public DNAT by themselves.
 # No Docker provider and no access to the Docker socket.
 # The admin entrypoint is not published by this file.
 #
@@ -35,6 +36,7 @@ services:
     ports:
       - "80:80"
       - "443:443"
+      - "8883:8883"
     volumes:
       - ../runtime/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ../runtime/traefik/dynamic:/etc/traefik/dynamic:ro

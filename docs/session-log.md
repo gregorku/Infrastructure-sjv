@@ -5,7 +5,9 @@ Aktualizace: 2026-12-15.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | Ingress PG IT | Oprava FOR SHARE (bez OUTER JOIN); concurrency T1/T2; ACK DB testy; `isolated-schema-test` **sjv+sjv_repeat OK** (disposable Docker na sjv-monitoring `/tmp`, ne prod PG) | full IT PASS | necommitnuto | schválení commit |
+| 2026-12-15 | R40 domény | Audit verzovaných souborů: žádné produkční FQDN; `.env` v `.gitignore`; render jen z `RUNTIME_ENV`; `.env.example` = `example.com` / `mqtt.example.com` | `git grep`/rg 0 hitů; static pojistka v `test-static.sh` | necommitnuto | commit R40 až po souhlasu |
+| 2026-12-15 | R40 MQTT TLS | TLS terminace MQTT na Traefiku `:8883` (TCP `HostSNI`); Mosquitto jen 1883/`sjv-internal`; odstraněn PEM/cert-sync návrh; docs+R40 | offline `test.sh` **1003 passed** (R40 asserts OK); 3 fail = chybějící host venv psycopg/cryptography (nesouvisí); provozní TLS/MQTT **ne** | necommitnuto | dynsec+start brokeru; provozní ověření |
+| 2026-12-15 | Ingress PG IT | Oprava FOR SHARE (bez OUTER JOIN); concurrency T1/T2; ACK DB testy; `isolated-schema-test` **sjv+sjv_repeat OK** (disposable Docker na sjv-monitoring `/tmp`, ne prod PG) | full IT PASS | `f792256` | — |
 | 2026-12-15 | Centrální filtr B | Orchestrátor + TX1 `FOR SHARE`; REJECT→ACK `unknown_meter` bez TX1; `wmbus_crc` gate; auto allowlist z instalací; fail-closed | unit + PG IT | necommitnuto | schválení commit |
 | 2026-12-15 | Striktní filtr R7 | `meter_ingress_filter` (allow = active ∩ open install); unit + DB IT skripty; docs supersedují radio `unknown_meter_sightings` | unit OK; PG IT ne | necommitnuto | — |
 | 2026-12-15 | Identita měřidel | Přejmenování indexu → `uq_meters_wmbus_id`; politika: žádná auto-evidence; collector bez INSERT meters/external_ids; docs registrace+filtr | code + r31 test assertions; re-IT doporučen | necommitnuto | schválení + re-IT; import CLI |
@@ -19,7 +21,7 @@ Aktualizace: 2026-12-15.
 | 2026-12-03 | R39 M2 | `raw_telegram_daily`, soft provenience, IT nezávislosti na DELETE raw | kód + static; PG IT v prostředí bez Dockeru nespouštěn | `867b17a` | Kompletní izolovaný IT na 0010 |
 | 2026-11-20 | PostgreSQL / pgBackRest | Izolovaný test stanza-create, check, full backup + restore do jiného clusteru (PG 19.0, pgBackRest 2.60.1) | Test mimo `/docker-data` | (historie) | PITR, produkční restore.sh |
 | 2026-11–12 | Edge B1b→B2 | Traefik/CrowdSec, layout, env policy, `sjv-backup` plánovač, `scripts/backup.sh` přípravy | Offline `test.sh` | řada commitů | Provozní denní Restic |
-| 2026-12 | Mosquitto M1.2b | Compose `50-mosquitto.yml`, conf, dynsec bootstrap (seize/TOCTOU), offline testy | Dynsec + bootstrap v `test.sh`; root TOCTOU často SKIP | `a8b341b` a navazující | Start brokeru, PEM |
+| 2026-12 | Mosquitto M1.2b | Compose `50-mosquitto.yml`, conf, dynsec bootstrap (seize/TOCTOU), offline testy | Dynsec + bootstrap v `test.sh`; root TOCTOU často SKIP | `a8b341b` a navazující | Start brokeru (TLS později R40 na Traefik) |
 | 2026-12-02 | Dokumentace programů | Pravidlo runtime vs host/test; opravy B2, Mosquitto include, Python klasifikace | `test.sh --static` 998/0/6 | docs v pracovní větvi / `2ea5ddb` | — |
 | 2026-12-02 | VPS provoz (report) | Checkout `952da4e`; `sjv-backup` denní selhání 0 souborů; chybí `preparations/current`; WAL skip | Report operátora, ne re-audit VPS | `952da4e` | [troubleshooting](troubleshooting.md#restic-daily-zero-files) |
 | 2026-12-02 | Dokumentační audit | `project-state`, `implementation-status`, `troubleshooting`, `session-log`, `next-steps`; úpravy README/operations | `test.sh --static` (tento audit); `git diff --check` | (po commitu docs) | Stale zbytky v checks/data-ingestion |

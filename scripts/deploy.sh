@@ -65,9 +65,11 @@ if [[ "${RUNTIME_ENV[PROXY_PROTOCOL_MODE]}" == haproxy ]]; then
     info "Entrypoints web and websecure trust PROXY protocol only from ${RUNTIME_ENV[PROXY_PROTOCOL_TRUSTED_IPS]}. Confirm that address is the live HAProxy source during the operational test."
 fi
 if [[ "${RUNTIME_ENV[TRAEFIK_TLS_MODE]}" == letsencrypt ]]; then
-    info "Let's Encrypt will request a certificate for ${RUNTIME_ENV[SJV_DOMAIN]}."
+    info "Let's Encrypt will request a certificate for ${RUNTIME_ENV[SJV_DOMAIN]} (HTTPS)."
     if [[ "${RUNTIME_ENV[MQTT_HOSTNAME],,}" != "${RUNTIME_ENV[SJV_DOMAIN],,}" ]]; then
-        info "Let's Encrypt will request a separate certificate for ${RUNTIME_ENV[MQTT_HOSTNAME]}. It stays in acme.json for a later Mosquitto handoff."
+        info "Let's Encrypt will also request a certificate for ${RUNTIME_ENV[MQTT_HOSTNAME]} (MQTT TCP :8883 via Traefik)."
+    else
+        info "MQTT uses the same host name as the site; Traefik terminates MQTT TLS on :8883 with that certificate."
     fi
 fi
 layout_prepare_access_log

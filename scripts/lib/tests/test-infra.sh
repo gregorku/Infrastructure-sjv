@@ -237,8 +237,18 @@ test_infra_render() {
     t_check "the allowlist is rendered from the fixture" grep -q '10.66.0.2/32' "${dynamic}/ip-allowlist.yml"
     t_check "future API and web routes are present" grep -q 'http://sjv-backend:8000' "${dynamic}/app.yml"
     t_check "the site router uses the runtime domain" grep -q 'Host(`app.example.net`)' "${dynamic}/app.yml"
-    t_check "a distinct MQTT hostname gets a certificate router" \
-        grep -q 'Host(`mqtt.example.net`)' "${dynamic}/mqtt-cert.yml"
+    t_check "MQTT TCP router uses HostSNI for the MQTT hostname" \
+        grep -q 'HostSNI(`mqtt.example.net`)' "${dynamic}/mqtt.yml"
+    t_check "MQTT TCP router terminates TLS with Let's Encrypt" \
+        bash -c 'grep -q "certResolver: letsencrypt" "$1" && grep -q "entryPoints:" "$1" && grep -q "mqtt" "$1"' _ "${dynamic}/mqtt.yml"
+    t_check "MQTT TCP service targets Mosquitto on internal 1883" \
+        grep -q 'address: "sjv-mosquitto:1883"' "${dynamic}/mqtt.yml"
+    t_check "MQTT is not an HTTP router" \
+        bash -c '! grep -q "^http:" "$1" && grep -q "^tcp:" "$1"' _ "${dynamic}/mqtt.yml"
+    t_check "legacy MQTT HTTP certificate router is absent" \
+        test ! -e "${dynamic}/mqtt-cert.yml"
+    t_check "Traefik static config has the mqtt entrypoint on 8883" \
+        bash -c 'grep -A1 "^  mqtt:" "$1" | grep -q "address: \":8883\""' _ "${stack}/runtime/traefik/traefik.yml"
     t_check "the bouncer middleware waits for the key file" test ! -e "${dynamic}/crowdsec.yml"
     t_check "no dashboard router without a password file" test ! -e "${dynamic}/dashboard.yml"
     t_check "Traefik's proxy address is the gateway plus one" \
@@ -257,7 +267,10 @@ test_infra_render() {
     set_env_value "${env_file}" MQTT_HOSTNAME "app.example.net"
     run_script deploy.sh --render-only
     t_check "a shared site and MQTT name renders again" test "${T_RC}" -eq 0
-    t_check "a shared host name has no separate MQTT certificate" test ! -e "${dynamic}/mqtt-cert.yml"
+    t_check "shared host name still gets an MQTT TCP router" \
+        grep -q 'HostSNI(`app.example.net`)' "${dynamic}/mqtt.yml"
+    t_check "legacy MQTT HTTP certificate router stays absent" \
+        test ! -e "${dynamic}/mqtt-cert.yml"
 
     set_env_value "${env_file}" MQTT_HOSTNAME "mqtt.example.net"
     set_env_value "${env_file}" TRAEFIK_TLS_MODE "local"
@@ -265,7 +278,12 @@ test_infra_render() {
     set_env_value "${env_file}" PROXY_PROTOCOL_TRUSTED_IPS ""
     run_script deploy.sh --render-only
     t_check "local TLS mode renders again" test "${T_RC}" -eq 0
-    t_check "local TLS mode has no MQTT certificate router" test ! -e "${dynamic}/mqtt-cert.yml"
+    t_check "local TLS mode keeps MQTT TCP HostSNI" \
+        grep -q 'HostSNI(`mqtt.example.net`)' "${dynamic}/mqtt.yml"
+    t_check "local TLS mode MQTT router has no certResolver" \
+        bash -c '! grep -q certResolver "$1" && grep -q "options: default" "$1"' _ "${dynamic}/mqtt.yml"
+    t_check "local TLS mode has no legacy MQTT HTTP certificate router" \
+        test ! -e "${dynamic}/mqtt-cert.yml"
 }
 
 test_infra_key_and_compose() {
@@ -815,21 +833,16 @@ test_mosquitto_layout_and_sync() {
     run_script init.sh
     t_check "init.sh prepares Mosquitto directories" test "${T_RC}" -eq 0
     t_check "Mosquitto data directory exists" test -d "${data}/data"
-    t_check "Mosquitto certs directory exists" test -d "${data}/certs"
+    t_check "Mosquitto certs directory is not required" test ! -d "${data}/certs"
     t_check "Mosquitto data directory is mode 700" test "$(stat -c %a "${data}/data")" = 700
-    t_check "Mosquitto certs directory is mode 700" test "$(stat -c %a "${data}/certs")" = 700
     if [[ "${EUID}" -eq 0 ]]; then
         t_check "Mosquitto data is owned by uid 1883" test "$(stat -c %u "${data}/data")" = 1883
         t_check "Mosquitto data is owned by gid 1883" test "$(stat -c %g "${data}/data")" = 1883
-        t_check "Mosquitto certs are owned by uid 1883" test "$(stat -c %u "${data}/certs")" = 1883
-        t_check "Mosquitto certs are owned by gid 1883" test "$(stat -c %g "${data}/certs")" = 1883
     else
         t_check "layout transfers Mosquitto mounts to 1883:1883 when root" \
             grep -q 'chown 1883:1883' "${REPO_ROOT}/scripts/lib/deploy/layout.sh"
         t_check "test-mode Mosquitto data stays owned by the deploying user" \
             test "$(stat -c %u "${data}/data")" = "${EUID}"
-        t_check "test-mode Mosquitto certs stay owned by the deploying user" \
-            test "$(stat -c %u "${data}/certs")" = "${EUID}"
     fi
     t_check "init synchronizes mosquitto.conf into the stack" \
         t_contains "${T_OUT}" "Synchronized configs/mosquitto/mosquitto.conf"
@@ -851,16 +864,16 @@ test_mosquitto_service() {
     t_check "the service uses the pinned Mosquitto image variable" \
         grep -q 'image: ${MOSQUITTO_IMAGE:?MOSQUITTO_IMAGE}' "${compose}"
     t_check "Mosquitto runs as uid 1883" grep -qx '    user: "1883:1883"' "${compose}"
-    t_check "Mosquitto publishes only host port 8883" \
-        bash -c 'grep -qx "      - \"8883:8883\"" "$1" && ! grep -E "^[[:space:]]*-[[:space:]].*1883" "$1"' _ "${compose}"
-    t_check "Mosquitto joins sjv-mqtt and sjv-internal only" \
-        bash -c 'grep -qx "      - sjv-mqtt" "$1" && grep -qx "      - sjv-internal" "$1" && ! grep -Eq "sjv-proxy|sjv-egress|postgresql" "$1"' _ "${compose}"
+    t_check "Mosquitto publishes no host ports" \
+        bash -c '! grep -Eq "^[[:space:]]*ports:" "$1" && ! grep -Eq "^[[:space:]]*-[[:space:]]*[\"'\'']?[0-9]+:" "$1"' _ "${compose}"
+    t_check "Mosquitto joins sjv-internal only" \
+        bash -c 'grep -qx "      - sjv-internal" "$1" && ! grep -Eq "sjv-proxy|sjv-mqtt|sjv-egress|postgresql" "$1"' _ "${compose}"
     t_check "Mosquitto has no depends_on" \
         bash -c '! grep -q "depends_on:" "$1"' _ "${compose}"
     t_check "Mosquitto mounts the stack conf read-only" \
         grep -q '../configs/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro' "${compose}"
-    t_check "Mosquitto mounts data and certs under DATA_DIR" \
-        bash -c 'grep -q '\''${DATA_DIR}/mosquitto/data:/mosquitto/data'\'' "$1" && grep -q '\''${DATA_DIR}/mosquitto/certs:/mosquitto/certs:ro'\'' "$1"' _ "${compose}"
+    t_check "Mosquitto mounts data under DATA_DIR without certs" \
+        bash -c 'grep -q '\''${DATA_DIR}/mosquitto/data:/mosquitto/data'\'' "$1" && ! grep -q "mosquitto/certs" "$1"' _ "${compose}"
     t_check "healthcheck uses internal 1883 and \$SYS/broker/version" \
         bash -c 'grep -q "mosquitto_sub" "$1" && grep -q "127.0.0.1 -p 1883" "$1" && grep -qF '\''$$SYS/broker/version'\'' "$1"' _ "${compose}"
     t_check "healthcheck uses MQTT healthcheck credentials" \
@@ -871,8 +884,12 @@ test_mosquitto_service() {
         bash -c '! grep -Eq "^[[:space:]]*persistence[[:space:]]+true" "$1"' _ "${conf}"
     t_check "conf points dynsec at the data directory" \
         grep -qx 'plugin_opt_config_file /mosquitto/data/dynamic-security.json' "${conf}"
-    t_check "conf terminates TLS on listener 8883" \
-        bash -c 'grep -qx "listener 8883" "$1" && grep -qx "certfile /mosquitto/certs/fullchain.pem" "$1" && grep -qx "keyfile /mosquitto/certs/privkey.pem" "$1"' _ "${conf}"
+    t_check "conf has only the plain internal listener 1883" \
+        bash -c 'grep -qx "listener 1883" "$1" && ! grep -q "listener 8883" "$1" && ! grep -q "certfile" "$1" && ! grep -q "keyfile" "$1"' _ "${conf}"
+    t_check "conf keeps anonymous access disabled" \
+        grep -qx 'allow_anonymous false' "${conf}"
+    t_check "Traefik publishes MQTT TLS port 8883" \
+        bash -c 'grep -qx "      - \"8883:8883\"" "$1"' _ "${REPO_ROOT}/compose/10-traefik.yml"
     t_check "Git Mosquitto config has no dynsec JSON, SQLite or PEM files" \
         bash -c '[[ ! -e "$1/dynamic-security.json" && ! -e "$1/mosquitto.sqlite3" && ! -e "$1/fullchain.pem" && ! -e "$1/privkey.pem" ]] && [[ "$(find "$1" -type f -printf "%f\n" | sort | tr "\n" " ")" == "mosquitto.conf " ]]' \
         _ "${REPO_ROOT}/configs/mosquitto"

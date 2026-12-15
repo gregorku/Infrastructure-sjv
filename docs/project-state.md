@@ -176,7 +176,7 @@ Pořadí schválené zadáním 15. 12. 2026 (Etapy B→I); detaily: [next-steps.
 ## Závislosti a blokace
 
 - Domácí rest-server / WireGuard (E5–E6) — mimo repo.
-- PEM + dynsec JSON před startem Mosquitta.
+- Dynsec JSON před startem Mosquitta; veřejné MQTT TLS na Traefiku (R40), bez PEM v Mosquittu.
 - Běžící PostgreSQL před produkčními migracemi.
 - Docker CLI/daemon pro izolované schema IT.
 - Výrobní čísla / AES klíče: u správce, **ne** v Gitu — teprve po importním mechanismu.

@@ -164,19 +164,30 @@ ${tls_line}
 EOF
 }
 
-render_mqtt_certificate() {
-    local dynamic="$1" host="$2"
-    cat <<EOF | render_write "${dynamic}/mqtt-cert.yml" 644
-http:
+# TCP MQTT entry: Traefik terminates TLS for MQTT_HOSTNAME and forwards plain
+# MQTT to Mosquitto on the shared sjv-internal network. Not an HTTP router.
+render_mqtt_tcp() {
+    local dynamic="$1" host="$2" tls_mode="$3" tls_line
+    if [[ "${tls_mode}" == letsencrypt ]]; then
+        tls_line="        certResolver: letsencrypt"
+    else
+        tls_line="        options: default"
+    fi
+    cat <<EOF | render_write "${dynamic}/mqtt.yml" 644
+tcp:
   routers:
-    sjv-mqtt-certificate:
+    sjv-mqtt:
       entryPoints:
-        - websecure
-      rule: "Host(\`${host}\`)"
-      service: noop@internal
+        - mqtt
+      rule: "HostSNI(\`${host}\`)"
+      service: sjv-mosquitto
       tls:
-        certResolver: letsencrypt
-      priority: 1
+${tls_line}
+  services:
+    sjv-mosquitto:
+      loadBalancer:
+        servers:
+          - address: "sjv-mosquitto:1883"
 EOF
 }
 
@@ -231,7 +242,9 @@ ${proxy_web}    http:
           permanent: true
   websecure:
     address: ":443"
-${proxy_secure}  admin:
+${proxy_secure}  mqtt:
+    address: ":8883"
+  admin:
     address: ":${TRAEFIK_ADMIN_PORT}"
 providers:
   file:
@@ -326,12 +339,9 @@ deploy_render_runtime() {
     render_chains "${dynamic}" "${crowdsec}"
     [[ "${crowdsec}" == yes ]] && render_crowdsec_middleware "${dynamic}"
     render_app "${dynamic}" "${RUNTIME_ENV[SJV_DOMAIN]}" "${RUNTIME_ENV[TRAEFIK_TLS_MODE]}"
-    local mqtt_host="${RUNTIME_ENV[MQTT_HOSTNAME],,}" site_host="${RUNTIME_ENV[SJV_DOMAIN],,}"
-    if [[ "${RUNTIME_ENV[TRAEFIK_TLS_MODE]}" == letsencrypt && "${mqtt_host}" != "${site_host}" ]]; then
-        render_mqtt_certificate "${dynamic}" "${RUNTIME_ENV[MQTT_HOSTNAME]}"
-    else
-        rm -f -- "${dynamic}/mqtt-cert.yml"
-    fi
+    render_mqtt_tcp "${dynamic}" "${RUNTIME_ENV[MQTT_HOSTNAME]}" "${RUNTIME_ENV[TRAEFIK_TLS_MODE]}"
+    # Legacy HTTP noop ACME router from the Mosquitto-terminated TLS design.
+    rm -f -- "${dynamic}/mqtt-cert.yml"
     if [[ -f "${HTPASSWD_FILE}" && ! -L "${HTPASSWD_FILE}" ]]; then
         render_dashboard "${dynamic}"
     else

@@ -1,7 +1,21 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-15 (Etapa B R31) · kotva `d6b219b` + necommitnutý head `0018_close_meter_day_select`.
+Kontrola: 2026-12-15 (R40 MQTT TLS na Traefiku + R31 + audit domén) · HEAD base `f792256` + necommitnuté R40 změny.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
+
+## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
+
+| | |
+| --- | --- |
+| Stav | HOTOVO · OTESTOVÁNO (statická kontrola + `git grep`) |
+| Pravidlo | Produkční FQDN nesmí být ve verzovaných souborech. `SJV_DOMAIN` / `MQTT_HOSTNAME` jsou jen názvy proměnných; hodnoty jen v runtime `.env` |
+| `.env.example` | `example.com` / `mqtt.example.com` (dokumentační; `check-env` je v produkci odmítne) |
+| Runtime `.env` | Ignorován Gitem (`.gitignore`: `.env`, `.env.bak-*`, `.env.tmp.*`, `.env.lock`); sledovaný je jen `.env.example` |
+| Render Traefik | `render_app` / `render_mqtt_tcp` berou výhradně `RUNTIME_ENV[SJV_DOMAIN]` a `RUNTIME_ENV[MQTT_HOSTNAME]` |
+| Audit 2026-12-15 | `git grep` / ripgrep přes tracked tree: **0** výskytů produkční veřejné domény; testy a docs používají `example.com` / `*.example.net` / `example.org`. Výskyty `sjv-mqtt` = **Docker síť**, ne hostname |
+| Statická pojistka | `test-static.sh` kontroluje absenci známé veřejné domény v checkoutu (řetězec sestavený po částech, aby samotný test soubor nenašel) |
+| Chybí | — (náhrady v Gitu nebyly potřeba) |
+| Další krok | Před commitem R40 znovu spustit static check; runtime domény doplnit jen na VPS |
 
 ## 1. Základní infrastruktura
 
@@ -31,11 +45,11 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | | |
 | --- | --- |
 | Stav | HOTOVO · OTESTOVÁNO (offline) · VPS PROVOZOVÁNO: NEOVĚŘENO zde |
-| Implementováno | `compose/10-traefik.yml`, `20-crowdsec.yml`, render v `lib/deploy/render.sh`, `post-deploy.sh`, rotace `rotate-traefik-logs.sh` |
-| Otestováno | `test.sh` Traefik/CrowdSec sekce |
-| Chybí | Nasazený systemd timer rotace logů (jen návrh v `ops/systemd/`) |
-| Další krok | Provozní kontrola `cscli metrics` / ACME dle INSTALLATION |
-| Závislosti | DNS/HAProxy (E2–E3) |
+| Implementováno | `compose/10-traefik.yml` (vč. host `8883`), `20-crowdsec.yml`, render v `lib/deploy/render.sh` (HTTP app + TCP MQTT), `post-deploy.sh`, rotace `rotate-traefik-logs.sh` |
+| Otestováno | `test.sh` Traefik/CrowdSec/MQTT render sekce |
+| Chybí | Nasazený systemd timer rotace logů (jen návrh v `ops/systemd/`); provozní ACME + MQTT TLS |
+| Další krok | Provozní kontrola `cscli metrics` / ACME / MQTT SNI dle INSTALLATION |
+| Závislosti | DNS/HAProxy (E2–E3); DNAT 8883 na Traefik v kontejneru (E4 mimo repo) |
 
 ## 4. PostgreSQL
 
@@ -52,12 +66,13 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | PŘIPRAVENO · dynsec tooling HOTOVO/OTESTOVÁNO offline |
-| Implementováno | `compose/50-mosquitto.yml`, `configs/mosquitto/mosquitto.conf`, `init-mosquitto-dynsec.sh`, `check-mosquitto-dynsec.sh`, `lib/mosquitto/*` |
-| Otestováno | Dynsec contract + bootstrap v `test.sh` |
-| Chybí | PEM preflight, start brokeru, cert-sync skript v provozu |
-| Další krok | Po dynsec JSON + certs: ruční `compose up sjv-mosquitto` (ne přes současný deploy) |
-| Závislosti | `MOSQUITTO_IMAGE` pin; účty v `.env` |
+| Stav | PŘIPRAVENO (Compose/conf/render) · dynsec tooling HOTOVO/OTESTOVÁNO offline · provoz brokeru NEOVĚŘENO |
+| Implementováno | **R40:** Traefik entrypoint `mqtt` `:8883`, TCP `mqtt.yml` (`HostSNI` + TLS → `sjv-mosquitto:1883`); Mosquitto jen plain 1883 na `sjv-internal` (bez host portu, bez PEM); `init-mosquitto-dynsec.sh`, `check-mosquitto-dynsec.sh`, `lib/mosquitto/*` |
+| Otestováno | Offline `test.sh` 2026-12-15: MQTT render/compose/conf asserts PASS (souhrn 1003 passed; 3 fail = chybějící host `.venv` psycopg/cryptography, mimo R40). Provozní TLS/MQTT: NEOVĚŘENO |
+| Chybí | Provozní start `sjv-mosquitto`; ESP account provisioning tooling; provozní TLS/MQTT E2E |
+| Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM v `mosquitto/certs`, HTTP `mqtt-cert.yml` |
+| Další krok | Dynsec JSON + ruční `compose up sjv-mosquitto`; pak provozní ověření přes Traefik `:8883` |
+| Závislosti | Traefik s LE (nebo local); `MOSQUITTO_IMAGE` pin; účty v `.env` |
 
 ## 6. MQTT collector
 

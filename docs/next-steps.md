@@ -55,13 +55,13 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 - **Hotovo když:** Kontejner healthy, role z init skriptů, dokumentovaný start v operations.
 - **Ověření:** `pg_isready` / healthcheck Compose; záznam v session-log.
 
-### K2 — Mosquitto: PEM + dynsec + ruční start
+### K2 — Mosquitto: dynsec + ruční start (TLS už na Traefiku)
 
-- **Co:** Dokončit preflight certifikátů; ověřit dynsec JSON; `compose up` jen `sjv-mosquitto` (ne přes současný deploy).
-- **Proč:** Compose už je v `include:`; chybí provozní aktivace.
-- **Předem:** `init-mosquitto-dynsec.sh`; MQTT hesla v `.env`.
-- **Hotovo když:** Healthcheck `$SYS` projde; TLS 8883.
-- **Ověření:** `check-mosquitto-dynsec.sh`; mosquitto_sub health účtem.
+- **Co:** Ověřit dynsec JSON; `compose up` jen `sjv-mosquitto` (ne přes současný deploy). Traefik už publikuje `:8883` a renderuje TCP `mqtt.yml` (R40).
+- **Proč:** Compose Mosquitta je v `include:`; chybí provozní aktivace brokeru a ESP provisioning tooling.
+- **Předem:** Runtime `SJV_DOMAIN` / `MQTT_HOSTNAME`; Traefik s LE (nebo local); `init-mosquitto-dynsec.sh`; MQTT hesla v `.env`.
+- **Hotovo když:** Healthcheck `$SYS` na 1883 projde; klient přes Traefik `:8883` s SNI `MQTT_HOSTNAME` (provozní ověření až po startu).
+- **Ověření offline:** `check-mosquitto-dynsec.sh`; render `mqtt.yml`. **Provozní:** až po výslovném startu kontejnerů (mimo tuto etapu kódu).
 
 ## Dokončené (dokumentace)
 

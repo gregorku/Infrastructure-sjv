@@ -1,8 +1,8 @@
 ###############################################################################
 #
-# Eclipse Mosquitto 2.1.2. TLS ends in the broker on host port 8883 (R5).
-# Listener 1883 stays on Docker networks only. The service joins sjv-mqtt and
-# sjv-internal and has no link to PostgreSQL. deploy.sh does not start it.
+# Eclipse Mosquitto 2.1.2. Public MQTT TLS terminates at Traefik (:8883).
+# This service listens only on plain 1883 on sjv-internal (no host publish).
+# Traefik reaches the broker as sjv-mosquitto:1883. deploy.sh does not start it.
 #
 ###############################################################################
 
@@ -25,11 +25,7 @@ services:
     volumes:
       - ../configs/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
       - ${DATA_DIR}/mosquitto/data:/mosquitto/data
-      - ${DATA_DIR}/mosquitto/certs:/mosquitto/certs:ro
-    ports:
-      - "8883:8883"
     networks:
-      - sjv-mqtt
       - sjv-internal
     healthcheck:
       # $$ becomes $ inside the container. The topic must stay single-quoted so

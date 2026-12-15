@@ -148,8 +148,9 @@ layout_prepare_mosquitto_mount() {
 # Mode 2770 and, when init runs as root, group 999 let the official image
 # user (uid/gid 999) create its data directory inside the mount. The parent
 # backup directory stays mode 700, so a host process cannot walk in from
-# outside. Mosquitto data and certs are owned by uid/gid 1883 when init runs
-# as root. Traefik and CrowdSec directories hold no bouncer key yet.
+# outside. Mosquitto data is owned by uid/gid 1883 when init runs as root.
+# MQTT TLS PEMs are not stored under mosquitto/ (Traefik terminates TLS).
+# Traefik and CrowdSec directories hold no bouncer key yet.
 layout_prepare() {
     print_section "Directory layout"
     assert_layout_paths
@@ -169,7 +170,6 @@ layout_prepare() {
     layout_prepare_postgres_mount "${POSTGRES_DIR}"
     ensure_dir "${MOSQUITTO_DIR}" 755
     layout_prepare_mosquitto_mount "${MOSQUITTO_DIR}/data"
-    layout_prepare_mosquitto_mount "${MOSQUITTO_DIR}/certs"
     ensure_dir "${TRAEFIK_DIR}" 755
     ensure_dir "${TRAEFIK_DIR}/acme" 700
     ensure_dir "${TRAEFIK_DIR}/logs" 755

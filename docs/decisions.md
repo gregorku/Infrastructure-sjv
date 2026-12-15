@@ -10,7 +10,7 @@ Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11
 | 2 | Restic pro šifrované vzdálené zálohy | Snapshoty `daily` (celý repozitář pgBackRest, dumpy, soubory stacku) a `wal` (jen archiv WAL), viz [backup-strategy.md](backup-strategy.md) |
 | 3 | Push na append-only `rest-server` přes WireGuard | VPS zálohy zapisuje a čte, ale nemůže je mazat ani přepsat |
 | 4 | Další záložní kopie na domácím serveru je mimo rozsah projektu | Infrastructure-sjv ji nespravuje a její mechanismus není součástí projektové dokumentace |
-| 5 | MQTT TLS ukončené přímo v Mosquittu | Certifikát se exportuje z ACME Traefiku, viz [architecture.md](architecture.md) |
+| 5 | MQTT TLS ukončené přímo v Mosquittu (**historický návrh; nahrazeno R40**) | Původně PEM z Traefik ACME do Mosquitta. **Aktuálně:** TLS na Traefiku `:8883`, Mosquitto jen plain `1883` na `sjv-internal` |
 | 6 | Vlastní firmware ESP s frontou a aplikačním ACK | Zatím jen návrh v [firmware-design.md](firmware-design.md) |
 | 7 | Člen vidí historii jen za období svého členství v bytě | Přístup je oddělený od spotřeby, viz [database-design.md](database-design.md#historie-bytu-přístup-oddělený-od-spotřeby) |
 | 8 | Aktivní role `admin` a `member` | `board` a `technician` existují v datech jako nepřiřaditelné |
@@ -129,7 +129,7 @@ Další upřesnění bez samostatného čísla:
 - Každé doručení fragmentu je řádek `ingest_fragments` s vlastním payloadem. Agregovaný počet doručení evidenci jednotlivých řádků nenahrazuje.
 - Dva procesy, které současně nezaloží sadu, drží `pg_advisory_xact_lock` na rozsahu jedinečnosti. Konflikt unikátního indexu zopakuje vyhledání. Fragment se nezahodí a nepřipojí se k jiné sadě.
 - Ruční PUBACK v paho-mqtt 2.x (`manual_ack`), `SIGHUP` u Mosquitta, podpora PROXY protocolu v Mosquittu, volba `expire-auto` v pgBackRest, atomičnost zápisu WAL a názvy voleb `services.restic.server` v NixOS jsou označené jako „k ověření“.
-- **Mosquitto (technický návrh po auditu, ne nové číslované R):** Compose fragment `compose/50-mosquitto.yml` + include v `compose.yml`; image `eclipse-mosquitto:2.1.2-alpine` (manifest digest z Docker Hub API, produkční pin znovu ověřit); SQLite `global_plugin` místo `persistence true`; dynsec bootstrap variantou B (předpřipravený JSON); ACL a identity dle [architecture.md](architecture.md) / [data-ingestion.md](data-ingestion.md). R5 (TLS v Mosquittu) zůstává schválené.
+- **Mosquitto (technický návrh po auditu, ne nové číslované R):** Compose fragment `compose/50-mosquitto.yml` + include v `compose.yml`; image `eclipse-mosquitto:2.1.2-alpine` (manifest digest z Docker Hub API, produkční pin znovu ověřit); SQLite `global_plugin` místo `persistence true`; dynsec bootstrap variantou B (předpřipravený JSON); ACL a identity dle [architecture.md](architecture.md) / [data-ingestion.md](data-ingestion.md). Původní „TLS v Mosquittu“ (rozhodnutí 5) je **nahrazeno R40** (TLS v Traefiku). R5 ve smyslu **čtyř Docker sítí** zůstává.
 - Runbook úplné obnovy na novém VPS (kroky 0–13) je v [backup-strategy.md](backup-strategy.md#úplná-obnova-na-novém-vps).
 
 ## Doplnění 16. 11. 2026: výměny a metrologická historie
@@ -509,13 +509,30 @@ Pořadí C1–C5: sestavit blob do neaktivního slotu (id, from, to, gen+1, CRC)
 - Layout dual-slot committed blobu a wrap `generation`.
 - O3 **není** implementované, otestované na HW ani „uzavřené“ ve smyslu produkční důvěry bez těchto bodů. Serverová persistence/API/literály administrátorského schválení rotace jsou pod **O4**, ne pod tímto seznamem.
 
+## Doplnění 15. 12. 2026: MQTT TLS v Traefiku
+
+**R40 – Veřejné MQTT TLS ukončuje Traefik; Mosquitto jen interní plain 1883**
+
+Původní rozhodnutí 5 (TLS přímo v Mosquittu, export PEM z Traefik ACME, návrh `cert-sync.sh`) je **nahrazeno**, ne vymazáno z historie.
+
+Schválený tok:
+
+1. Klient → `MQTT_HOSTNAME:8883` (TLS).
+2. Traefik entrypoint `mqtt`, TCP router `HostSNI(<MQTT_HOSTNAME>)`, TLS terminace (Let's Encrypt v `acme.json`).
+3. Traefik předá plain MQTT na `sjv-mosquitto:1883` přes `sjv-internal`.
+4. Mosquitto: `allow_anonymous false`, dynsec, ACL beze změny; žádný veřejný TLS listener, žádný host publish `1883`/`8883`, žádný mount `mosquitto/certs`.
+
+Dopady: odpadá `cert-sync.sh`, PEM preflight Mosquitta a HTTP router `mqtt-cert.yml` / `noop@internal`. Wire contract, topic namespace a oddělení MQTT identity od W-MBus se nemění. R5 (čtyři Docker sítě) zůstává; síť `sjv-mqtt` po přesunu publikace `:8883` na Traefik nemá člena.
+
+Znění R1–R39 a rozhodnutí 1–4, 6+ se nemění; rozhodnutí 5 je historický záznam s odkazem na R40.
+
 ## Doplnění 2. 12. 2026: provozní dokumentace a plánovač záloh
 
 **R38 – `docs/project-state.md` je výchozí bod pro aktuální stav projektu**
 
 Každé pokračování práce (nový chat, nový vývojář) začíná v [project-state.md](project-state.md). Ten odděluje stavy HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO a odkazuje na [implementation-status.md](implementation-status.md), [next-steps.md](next-steps.md) a [troubleshooting.md](troubleshooting.md). Znění R1–R37 se nemění.
 
-**Upřesnění k rozhodnutí 11 (systemd timers):** V etapě B2 denní a WAL Restic řídí in-container `sjv-backup supervise` (`backup/sjv-backup.sh`, spouští `deploy.sh`). Host systemd timery a skripty `backup-remote.sh` / `backup-verify.sh` z původního návrhu **nejsou** v `scripts/`. Rozhodnutí 11 zůstává platné jako dlouhodobý směr pro hostitelské úlohy (cert-sync, maintenance, …), ale **nenahrazuje** současný kontejnerový plánovač Restic. Stav: platné s provozním upřesněním B2.
+**Upřesnění k rozhodnutí 11 (systemd timers):** V etapě B2 denní a WAL Restic řídí in-container `sjv-backup supervise` (`backup/sjv-backup.sh`, spouští `deploy.sh`). Host systemd timery a skripty `backup-remote.sh` / `backup-verify.sh` z původního návrhu **nejsou** v `scripts/`. Rozhodnutí 11 zůstává platné jako dlouhodobý směr pro hostitelské úlohy (maintenance, …), ale **nenahrazuje** současný kontejnerový plánovač Restic. MQTT `cert-sync` timer odpadá po R40 (TLS v Traefiku). Stav: platné s provozním upřesněním B2.
 
 **Připomenutí R33 / rozhodnutí 1:** Cílová major verze databáze je PostgreSQL **19** (R33). Řádek rozhodnutí 1 (18.x) je historický záznam; data na 18 nevznikla.
 
@@ -649,7 +666,7 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | Počet měřidel a intervaly vysílání | odhad objemu, fáze 4 |
 | Další doručení s prokázaným `message_ref`, když odpovídající sada je `complete` nebo `conflict` | Samostatné rozhodnutí. R32 se na tyto stavy nevztahuje. Fragment se k sadě nepřipojí. Jak se doručení dál eviduje, schválená pravidla neurčují |
 | Verze software a ověření bodů „k ověření“ | fáze 1–3 |
-| ~~Definitivní pin `MOSQUITTO_IMAGE`~~ — v `.env.example` je `eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`; Compose `50-mosquitto.yml` je v `include:` (deploy broker nespouští) | provozně: PEM + start |
+| ~~Definitivní pin `MOSQUITTO_IMAGE`~~ — v `.env.example` je `eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`; Compose `50-mosquitto.yml` je v `include:` (deploy broker nespouští) | provozně: dynsec JSON + ruční start brokeru (TLS je na Traefiku) |
 | MQTT protokol 3.1.1 vs 5 a případné `session_expiry_interval` | collector / firmware session; broker `persistent_client_expiration 14d` je oddělené |
 | `max_queued_messages` Mosquitto | kapacita brokeru |
 | Aplikační / DB validace `devices.code` (jedna MQTT úroveň, bez `/` `+` `#`) | do té doby ruční provisioning ESP |

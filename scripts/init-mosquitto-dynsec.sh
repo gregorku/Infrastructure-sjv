@@ -54,7 +54,7 @@ dynsec_load_operational_secrets
 export PYTHONPATH="${DYNSEC_LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 
 if dynsec_bootstrap_run; then
-    print_footer "Dynamic Security bootstrap finished. PEM preflight and broker start are separate steps."
-    exit 0
+        print_footer "Dynamic Security bootstrap finished. Broker start is a separate step (TLS is on Traefik :8883)."
+        exit 0
 fi
 fail "Dynamic Security bootstrap failed."

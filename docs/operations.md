@@ -1,6 +1,6 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (PEM preflight a start brokeru jsou další krok). Zdroj `app/backend` existuje; produkční aplikační služby v Compose a `restore.sh` zatím nejsou.
+Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje; produkční aplikační služby v Compose a `restore.sh` zatím nejsou.
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -62,8 +62,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 | `/docker-data/infrastructure-sjv/traefik/crowdsec` | 700 | `BOUNCER_KEY_sjv-traefik`, práva 600, mimo Git i `.env` |
 | `/docker-data/infrastructure-sjv/crowdsec/data` | 700 | data CrowdSec |
 | `/docker-data/infrastructure-sjv/postgresql` | 2770, vlastník root, skupina 999 při instalaci rootem | mount `/var/lib/postgresql`. Data jsou v `19/docker` podle oficiálního image |
-| `/docker-data/infrastructure-sjv/mosquitto/data` | 700, vlastník 1883:1883 při instalaci rootem | `dynamic-security.json` (0640 root:1883) a SQLite persistence; JSON zakládá `init-mosquitto-dynsec.sh`, není v Gitu |
-| `/docker-data/infrastructure-sjv/mosquitto/certs` | 700, vlastník 1883:1883 při instalaci rootem | TLS PEM (cert-sync / preflight mimo M1.2b) |
+| `/docker-data/infrastructure-sjv/mosquitto/data` | 700, vlastník 1883:1883 při instalaci rootem | `dynamic-security.json` (0640 root:1883) a SQLite persistence; JSON zakládá `init-mosquitto-dynsec.sh`, není v Gitu. Adresář `mosquitto/certs` se nezakládá (MQTT TLS v Traefiku) |
 | `/docker-data/backups/infrastructure-sjv` | 700 | lokální zálohy: `pgbackrest/`, `preparations/`; `init.sh` zakládá i `dumps/` a `files/` (nejsou mountem `sjv-backup`) |
 | `/docker-data/backups/infrastructure-sjv/preparations` | 700 | immutable přípravy, marker `current` a manifesty |
 | `/docker-data/backups/infrastructure-sjv/pgbackrest` | 2770, vlastník root, skupina 999 při instalaci rootem | repozitář pgBackRest. Rodičovský adresář záloh zůstává 700 |
@@ -83,7 +82,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí čtyři sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
 7. `sudo ./scripts/init-backup.sh` založí současný vzdálený repozitář, když je v `.env` vyplněný a ještě neexistuje (`compose run --build --rm --no-deps sjv-backup init-repository`). Prázdný `RESTIC_REPOSITORY` skončí úspěchem a Docker nespustí. Neúplné heslo, klíč nebo certifikát jsou chyba a Docker se nespustí. Chyba připojení, TLS, HTTP 401 nebo hesla klíče repozitář nezaloží a skript skončí chybou. Jednorázový kontejner se smaže. **Není to start plánovače** — trvalý `sjv-backup` už běží z kroku 6 a tímto se nerestartuje. Inicializace repozitáře nepatří do `init.sh` ani `post-deploy.sh`.
 8. `sudo ./scripts/post-deploy.sh` zaregistruje bouncer klíč u CrowdSec, znovu vykreslí middleware a v případě potřeby restartuje Traefik. Klíč se nevypisuje.
-9. Až bude Mosquitto připraven ke startu: `sudo ./scripts/init-mosquitto-dynsec.sh` jednou vytvoří `dynamic-security.json` z runtime MQTT účtů (hashe přes připnutý `MOSQUITTO_IMAGE`). Existující validní soubor nepřepisuje. PEM preflight a `docker compose up -d sjv-mosquitto` jsou samostatné kroky; `deploy.sh` broker nespouští.
+9. Až bude Mosquitto připraven ke startu: `sudo ./scripts/init-mosquitto-dynsec.sh` jednou vytvoří `dynamic-security.json` z runtime MQTT účtů (hashe přes připnutý `MOSQUITTO_IMAGE`). Existující validní soubor nepřepisuje. Poté `docker compose up -d sjv-mosquitto` (mimo současný `deploy.sh`). Traefik už musí mít vykreslený TCP router `mqtt.yml` a publikovaný port 8883.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 
@@ -134,7 +133,7 @@ Proměnné, které v `.env` jsou, ale politika je nezná, se nemažou. Přesunou
 
 ## Sítě a bouncer
 
-`deploy.sh` před vytvořením sítě zkontroluje, že nekoliduje s už existující sítí Dockeru. Síť, kterou projekt nezaložil, se nepřepisuje. `sjv-internal` je interní. Ostatní tři sítě interní nejsou, protože Traefik potřebuje ACME a stažení pluginu, CrowdSec hub a později publikaci portu 8883.
+`deploy.sh` před vytvořením sítě zkontroluje, že nekoliduje s už existující sítí Dockeru. Síť, kterou projekt nezaložil, se nepřepisuje. `sjv-internal` je interní. Ostatní tři sítě interní nejsou, protože Traefik potřebuje ACME, stažení pluginu a publikaci portů včetně MQTT `:8883`, a CrowdSec hub potřebuje egress. Síť `sjv-mqtt` zůstává v layoutu R5, po R40 bez člena.
 
 Bouncer klíč není v `.env` ani v Gitu. Vznikne až v běžícím CrowdSec a uloží se do `/docker-data/infrastructure-sjv/traefik/crowdsec/BOUNCER_KEY_sjv-traefik`. Do prvního `post-deploy.sh` Traefik middleware bounceru nemá. `post-deploy.sh` maže jen bouncer jména `sjv-traefik`.
 

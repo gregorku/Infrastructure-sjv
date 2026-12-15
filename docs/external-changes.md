@@ -71,12 +71,12 @@ backend sjv_https
 ```
 
 - Traefik v kontejneru `sjv-monitoring` přijme PROXY protocol jen od zdrojové adresy HAProxy jako `/32`. V `.env` je očekávaná adresa `10.10.10.1/32`. Před spolehnutím se na ni se potvrdí skutečným provozem.
-- Volitelně později: záložní MQTT přes 443 podle SNI `<MQTT_HOSTNAME>` pro sítě, které blokují 8883. Vyžaduje ověřit podporu PROXY protocolu v Mosquittu, jinak broker uvidí jako klienta jen HAProxy.
+- Volitelně později: záložní MQTT přes 443 podle SNI `<MQTT_HOSTNAME>` pro sítě, které blokují 8883 (TCP router v Traefiku). Mimo aktuální R40 scope.
 - Rollback: odebrat řádky a `nixos-rebuild switch`.
 
 ## E4: DNAT 8883 (`modules/server/firewall/dnat-netcupVPSServer.nix`)
 
-Do seznamu `public`:
+Do seznamu `public` (cíl uvnitř Incus kontejneru je Traefik, ne Mosquitto — R40):
 
 ```nix
 {
@@ -86,8 +86,9 @@ Do seznamu `public`:
 ```
 
 - Generátor vytvoří `iifname "ens3" tcp dport 8883 dnat ip to 10.10.10.20:8883`. Forward chain už má `oifname "incusbr0" accept`, input chain se nemění.
-- DNAT zachová skutečnou IP klienta. Mosquitto ji vidí a loguje.
+- DNAT zachová skutečnou IP klienta směrem k Traefiku. Mosquitto po TLS terminaci typicky vidí IP Traefiku (bez PROXY protocolu na MQTT entrypointu).
 - Rollback: odebrat položku a `nixos-rebuild switch`.
+- Změny NixOS/nftables jsou mimo tento checkout; zde jen popis očekávaného cíle.
 
 ## E5: MikroTik doma
 
