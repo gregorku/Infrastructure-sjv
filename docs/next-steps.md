@@ -1,9 +1,9 @@
 # Další kroky
 
-Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG ještě bez provozního startu, Mosquitto interně healthy / veřejný MQTT neověřen, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
+Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG ještě bez provozního startu, Mosquitto + veřejný MQTT/TLS healthcheck K4 hotové, ESP/collector/E2E telegramy neověřeny, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
 Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](session-log.md) · datový kontrakt: [data-contract.md](data-contract.md).
 
-**Etapy:** A audit (hotovo) → **B** zálohy + R31 DB model → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2 tooling + K3 interní runtime 16. 12.; veřejný MQTT/TLS stále otevřené) → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
+**Etapy:** A audit (hotovo) → **B** zálohy + R31 DB model → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2–K4 hotové: interní broker + veřejný TLS/Dynsec healthcheck; ESP/E2E telegramy otevřené) → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
 Bez schválení: produkční migrace, commit/push, import CLI.
 
 Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](data-contract.md) (R39).
@@ -18,14 +18,6 @@ Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](da
 Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 ## Nejbližší úkoly
-
-### MQTT — Runtime `MQTT_HOSTNAME` na VPS
-
-- **Co:** V runtime `.env` nastavit `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (oficiální jméno; ne `mqtt.sjv.serveftp.org`). Pak `sudo ./scripts/check-env.sh` a `sudo ./scripts/reload.sh` (nebo `deploy.sh`) pro nový Traefik `HostSNI` + LE.
-- **Proč:** DynDNS nepodporuje vnořený hostname; DNS A nového jména už míří na stejnou veřejnou IP jako `sjv.serveftp.org`.
-- **Předem:** Výslovné zadání zásahu do runtime `.env` / renderu na VPS (tato dokumentační etapa runtime **nemění**).
-- **Hotovo když:** Runtime hodnota sedí; vykreslený `runtime/traefik/dynamic/mqtt.yml` obsahuje HostSNI pro `sjv-mqtt.serveftp.org`; LE žádost o cert.
-- **Ověření:** veřejné MQTT/TLS E2E je samostatný krok (zatím neověřeno).
 
 ### N1 — Diagnostika denní Restic zálohy na VPS
 
@@ -71,23 +63,26 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 | Offline validace provedena | ano (viz session-log) |
 | Commit | `8a0eb58` |
 
-### K3 — Mosquitto runtime bootstrap + start — **runtime HOTOVÉ / veřejný provoz NE** (2026-12-16 VPS)
+### K3 — Mosquitto runtime bootstrap + start — **HOTOVÉ** (2026-12-16 VPS)
 
-Stavy **neslučovat** s veřejným MQTT E2E:
-
-| Stav | K3 (2026-12-16, VPS `sjv-monitoring`) |
+| Stav | K3 |
 | --- | --- |
-| Runtime JSON vytvořen | **ano** (640, exclusive create) |
-| `check-mosquitto-dynsec.sh` | **PASS** (argv v provozním hlášení nedoloženy; doporučeno `--expect-from-env`) |
-| Mosquitto spuštěno | **ano** (2.1.2, `healthy`) |
-| Interní listener / healthcheck účet | **ano** (`1883`, opakované přihlášení) |
-| Pluginy Dynsec + SQLite persistence | **načteny** |
-| Veřejné MQTT/TLS, DNS/cert, ESP, collector | **neověřeno** |
-| Preflight na ntbLenovo tentýž den | FAIL (bez Dockeru/`/docker-data`) — historický záznam |
+| Runtime JSON / check / Mosquitto healthy | **ano** |
+| Veřejný MQTT/TLS | dokončeno v **K4** (níže) |
 
-- **Instalační poznatek:** holý `docker compose up -d sjv-mosquitto` vyžaduje `export TRAEFIK_PROXY_ADDRESS` z `runtime/traefik-proxy-address` (hodnota není v `.env`). Zdokumentováno v INSTALLATION / operations.
-- **ESP:** jeden účet na `devices.code`; tooling add/disable zatím chybí.
-- **Další:** veřejný MQTT přes Traefik `:8883` + DNS/cert; Etapa F collector; K1 PostgreSQL zůstává otevřené.
+### K4 — Veřejný MQTT/TLS + Dynsec healthcheck — **HOTOVÉ** (2026-12-16)
+
+| Krok | Výsledek |
+| --- | --- |
+| K4.1 DNS | `sjv-mqtt.serveftp.org` → `45.83.105.123`; staré `mqtt.sjv.serveftp.org` se nepřekládá |
+| K4.2 Git | `b55db97` docs; `5866387` static bez exclude `test-static.sh` (žádné slepé místo; FQDN parametrizovaný) |
+| K4.3 Runtime VPS | jen `MQTT_HOSTNAME`; záloha `.env.bak.20261216-184718`; `--render-only` → HostSNI nového jména; Docker nespouštěn |
+| K4.4 Traefik | restart jen `sjv-traefik` → healthy; Mosquitto nerestartováno; OpenSSL TLS 1.3, CN OK, Verification OK (`testovaci`) |
+| K4.5 MQTT | `sjv-healthcheck` CONNECT/SUBSCRIBE `$SYS` PASS; neg. MQTT 5 SUB/PUB → `0x87` PASS (`testovaci`) |
+
+**Neověřeno K4:** ESP32, ESP ACL v provozu, ingest telegramů, collector/ACK, E2E rádio→DB.
+
+- **Další:** K1 PostgreSQL; N1/N2 zálohy; Etapa F collector; ESP provisioning.
 
 ## Dokončené (dokumentace)
 

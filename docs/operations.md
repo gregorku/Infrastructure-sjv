@@ -97,7 +97,13 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 
       Healthcheck Compose: odběr `$SYS/broker/version` na interním `1883` účtem healthcheck. Ověřený běh 16. 12. 2026 na VPS: kontejner `healthy`, Mosquitto 2.1.2, pluginy Dynamic Security + SQLite persistence načteny, účet healthcheck se opakovaně přihlásil, listener jen `1883` na `sjv-internal`.
    6. ESP účty: později po jednom (`devices.code`); ne hromadně. Provisioning tooling zatím chybí.
-   7. Veřejné MQTT/TLS přes Traefik `:8883`, DNS/certifikát pro `MQTT_HOSTNAME`, připojení ESP a provoz collectoru jsou **samostatná ověření** — k 16. 12. 2026 **neověřeno**.
+   7. **Veřejný MQTT/TLS (K4, 16. 12. 2026) — ověřeno v uvedeném rozsahu:**
+      1. Runtime: změnit jen `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (záloha `.env` před zápisem; obsah do docs nepatří; práva 600 root:root).
+      2. `sudo ./scripts/deploy.sh --render-only` — Docker nespouští; `mqtt.yml` musí mít HostSNI nového jména; backend `sjv-mosquitto:1883`; entrypoint TCP `:8883`.
+      3. Restart **jen** `sjv-traefik` (mount runtime `dynamic`); Mosquitto nerestartovat, pokud už je healthy.
+      4. Externí stroj `testovaci`: OpenSSL na `sjv-mqtt.serveftp.org:8883` (TLS 1.3, CN shoda, Verification OK).
+      5. MQTT účtem healthcheck: CONNECT + SUBSCRIBE `$SYS/broker/version` → verze brokeru; negativní MQTT 5 SUB/PUB mimo ACL → reason `0x87` (Not authorized).
+      6. **Neověřeno:** ESP32, ESP ACL v provozu, ingest telegramů, collector/ACK, E2E rádio→DB.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 
@@ -106,7 +112,7 @@ Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepře
 | Proměnná | Kdy | Poznámka |
 | --- | --- | --- |
 | `SJV_DOMAIN` | před nasazením | uživatelská hodnota, platné DNS jméno. V šabloně je `example.com`. `check-env.sh` ho odmítne |
-| `MQTT_HOSTNAME` | před nasazením | **Oficiální produkční hodnota:** `sjv-mqtt.serveftp.org` (jediný konfigurační zdroj veřejného MQTT jména; Traefik `HostSNI` + LE). Šablona má `mqtt.example.com`. Dříve plánované `mqtt.sjv.serveftp.org` DynDNS účet nepodporuje (vnořený hostname). DNS A záznam nového jména ověřen z notebooku na stejnou veřejnou IP jako `sjv.serveftp.org`. Runtime `.env` na VPS tato etapa **nemění** — hodnotu doplní správce a znovu vykreslí Traefik (`deploy.sh` / `reload.sh`) |
+| `MQTT_HOSTNAME` | před nasazením / K4.3 | **Oficiální hodnota:** `sjv-mqtt.serveftp.org` → `45.83.105.123` (jediný konfigurační zdroj; Traefik HostSNI + LE). Šablona: `mqtt.example.com`. Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo a již se nepřekládá. VPS 16. 12. 2026: hodnota nastavena; záloha `.env.bak.20261216-184718`; `--render-only` + restart Traefik; veřejný healthcheck OTESTOVÁNO (viz krok 9.7) |
 | `DOCKER_*_SUBNET`, `DOCKER_*_GATEWAY` | v šabloně, kategorie `user` | `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24`, `172.23.0.0/24`, brány `.1`. Bez překryvu navzájem ani s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`. Existující hodnotu sync ponechá |
 | `ADMIN_IP_ALLOWLIST` | před nasazením | privátní CIDR oddělené mezerou, nikdy `0.0.0.0/0` |
 | `TRAEFIK_ACME_EMAIL` | před `TRAEFIK_TLS_MODE=letsencrypt` | v režimu `local` může zůstat placeholder |

@@ -1,23 +1,22 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-16 (MQTT hostname `sjv-mqtt.serveftp.org`) · Git HEAD `97be8de` (K3 docs) + necommitnutá změna hostname.
+Kontrola: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · Git HEAD `5866387` (`b55db97` docs hostname + `5866387` static pojistka) na `origin/main`.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
 
 | | |
 | --- | --- |
-| Stav | HOTOVO · oficiální MQTT hostname zdokumentován 16. 12. 2026 |
-| Pravidlo | V **šablonách / Compose / skriptech / app** nesmí být produkční FQDN. Jediný konfigurační zdroj: `SJV_DOMAIN` / `MQTT_HOSTNAME` v runtime `.env`. Provozní dokumentace smí uvádět oficiální hodnoty |
-| Oficiální `MQTT_HOSTNAME` | `sjv-mqtt.serveftp.org` (nahrazuje plánované `mqtt.sjv.serveftp.org` — DynDNS nepodporuje vnořený hostname; DNS A ověřeno z notebooku na stejnou IP jako `sjv.serveftp.org`) |
-| `.env.example` | `example.com` / `mqtt.example.com` (dokumentační; `check-env` je v produkci odmítne) — **beze změny** |
-| Runtime `.env` | Ignorován Gitem; tuto etapu **neměníme** (správce doplní novou hodnotu na VPS + render Traefik) |
-| Render Traefik | `render_app` / `render_mqtt_tcp` berou výhradně `RUNTIME_ENV[SJV_DOMAIN]` a `RUNTIME_ENV[MQTT_HOSTNAME]` → `HostSNI` + LE |
-| Audit 2026-12-15 | `git grep` 0 hitů produkční zóny v celém tree (tehdy) |
-| Audit 2026-12-16 | `mqtt.sjv.serveftp.org` v Gitu **0** výskytů (nikdy nebylo v tracked souborech); nový FQDN jen v docs/INSTALLATION |
-| Statická pojistka | `test-static.sh`: produkční zóna zakázána v config/code; docs/INSTALLATION/README výjimka |
-| Chybí | Aktualizace runtime `.env` na VPS + `deploy.sh`/`reload.sh` (render `mqtt.yml`); veřejné MQTT/TLS E2E |
-| Další krok | Správce: `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` v runtime `.env` → render Traefik |
+| Stav | HOTOVO · K4.1–K4.3 OTESTOVÁNO (DNS + Git + runtime render) |
+| Pravidlo | V **šablonách / Compose / skriptech / app** nesmí být produkční FQDN natvrdo. Jediný konfigurační zdroj: `SJV_DOMAIN` / `MQTT_HOSTNAME` v runtime `.env`. Provozní dokumentace smí uvádět oficiální hodnoty |
+| Oficiální `MQTT_HOSTNAME` | `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123`. Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá** |
+| `.env.example` | `example.com` / `mqtt.example.com` — **beze změny** |
+| Runtime `.env` (VPS) | K4.3: změněna **jen** `MQTT_HOSTNAME`; záloha `.env.bak.20261216-184718`; práva 600 `root:root` (obsah do docs nepatří) |
+| Render Traefik | `deploy.sh --render-only` → HostSNI pro `sjv-mqtt.serveftp.org`; entrypoint TCP `:8883`; backend `sjv-mosquitto:1883` |
+| Git | `b55db97` dokumentace hostname; `5866387` odstranění `--exclude='test-static.sh'` — test nesmí mít slepé místo; produkční hostname musí zůstat parametrizovaný |
+| Statická pojistka | produkční zóna zakázána v config/code; výjimka docs/INSTALLATION/README; vlastní `test-static.sh` se **také** prohledává |
+| Chybí | — (pro hostname/DNS/render) |
+| Další krok | ESP / collector / E2E telegramy (ne součást K4 healthcheck) |
 
 ## 1. Základní infrastruktura
 
@@ -46,12 +45,12 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | HOTOVO · OTESTOVÁNO (offline) · VPS PROVOZOVÁNO: NEOVĚŘENO zde |
+| Stav | HOTOVO · offline OTESTOVÁNO · VPS: Traefik **healthy** po K4.4 (restart jen `sjv-traefik`); MQTT TLS **OTESTOVÁNO** z `testovaci` |
 | Implementováno | `compose/10-traefik.yml` (vč. host `8883`), `20-crowdsec.yml`, render v `lib/deploy/render.sh` (HTTP app + TCP MQTT), `post-deploy.sh`, rotace `rotate-traefik-logs.sh` |
-| Otestováno | `test.sh` Traefik/CrowdSec/MQTT render sekce |
-| Chybí | Nasazený systemd timer rotace logů (jen návrh v `ops/systemd/`); provozní ACME + MQTT TLS |
-| Další krok | Provozní kontrola `cscli metrics` / ACME / MQTT SNI dle INSTALLATION |
-| Závislosti | DNS/HAProxy (E2–E3); DNAT 8883 na Traefik v kontejneru (E4 mimo repo) |
+| Ověřeno K4.4 | mount runtime `dynamic`; restart `sjv-traefik` → healthy; Mosquitto **nerestartováno**, zůstalo healthy; OpenSSL `sjv-mqtt.serveftp.org:8883` → TLS 1.3, CN `sjv-mqtt.serveftp.org`, Verification OK |
+| Chybí | Nasazený systemd timer rotace logů (návrh v `ops/systemd/`) |
+| Další krok | ESP / collector; provozní `cscli metrics` dle potřeby |
+| Závislosti | DNS/HAProxy (E2–E3); DNAT 8883 na Traefik (E4 mimo repo) |
 
 ## 4. PostgreSQL
 
@@ -68,17 +67,18 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | R40 Compose/render HOTOVO · Dynsec tooling HOTOVO / offline OTESTOVÁNO · **runtime JSON ANO** (16. 12. 2026 VPS) · **broker start ANO** (`healthy`) · **veřejný MQTT/TLS / ESP / collector** NEOVĚŘENO · historický K3 preflight na ntbLenovo FAIL (bez Dockeru) |
-| Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal` (bez PEM). **Dynsec:** `init-mosquitto-dynsec.sh` (exclusive create 640; SKIP při validním JSON), `check-mosquitto-dynsec.sh`, `lib/mosquitto/{dynsec_bootstrap,assemble,validate}` |
-| Bootstrap klienti | Pouze admin / collector / healthcheck z runtime `.env` (hashe `$7$` přes pinned image). Role `esp-device` s `%u` ACL **bez** ESP klientů |
-| ESP účty | Model: 1 účet = `devices.code`, individuální disable/remove; **tooling chybí**; bootstrap je **nevytváří** |
-| Ověřeno 16. 12. 2026 (VPS) | init → JSON 640 exclusive create; `check-mosquitto-dynsec.sh` PASS (v provozním hlášení bez doložených argv; doporučený postup viz operations); Mosquitto 2.1.2; `sjv-mosquitto` healthy; Dynsec + SQLite persistence pluginy načteny; healthcheck účet opakovaně OK; listener `1883`; IPs v `sjv-internal`: Mosquitto `172.21.0.4`, Traefik `172.21.0.3`, CrowdSec `172.21.0.2` (pozorování, ne pevný kontrakt) |
-| Neověřeno | Veřejné MQTT/TLS; DNS a certifikát pro MQTT hostname; ESP připojení; collector |
-| Instalace | Holý `docker compose up -d sjv-mosquitto` vyžaduje `export TRAEFIK_PROXY_ADDRESS` z `runtime/traefik-proxy-address` (viz [INSTALLATION.md](../INSTALLATION.md), [operations.md](operations.md)) |
-| Chybí | ESP provisioning skript/API; provozní E2E přes Traefik `:8883`; wrapper startu Mosquitta v `scripts/` (zatím dokumentovaný ruční export) |
-| Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM v `mosquitto/certs`, HTTP `mqtt-cert.yml` |
-| Další krok | Veřejný MQTT/TLS + DNS/cert; ESP účty; collector (Etapa F) |
-| Závislosti | Traefik s LE (nebo local); `MOSQUITTO_IMAGE` pin; MQTT účty v runtime `.env`; existující `runtime/traefik-proxy-address` po `deploy.sh` |
+| Stav | R40 HOTOVO · K3 interní runtime HOTOVO · **K4.1–K4.5 veřejný MQTT/TLS + Dynsec (healthcheck) OTESTOVÁNO** · ESP / collector / E2E telegramy **NEOVĚŘENO** |
+| Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal`. **Dynsec:** init/check tooling; runtime JSON z K3 |
+| Bootstrap klienti | admin / collector / healthcheck; role `esp-device` bez ESP klientů |
+| ESP účty | Model: 1 účet = `devices.code`; **tooling chybí**; K4 je **neověřilo** |
+| Ověřeno K3 (VPS) | Dynsec JSON 640; Mosquitto 2.1.2 healthy; interní `1883`; pluginy OK |
+| Ověřeno K4.5 (`testovaci` → veřejný endpoint) | Účet `sjv-healthcheck`: CONNECT accepted; SUBSCRIBE `$SYS/broker/version` accepted; zpráva `mosquitto version 2.1.2`; PASS. Negativní MQTT 5: SUBSCRIBE `sjv/v1/dev/+/telegrams` → SUBACK `0x87`; PUBLISH `sjv/security-test/healthcheck-deny-probe` → PUBACK `0x87`; obojí Not authorized / PASS |
+| Neověřeno | ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; collector + ACK; E2E rádio → DB |
+| Instalace | Holý compose start Mosquitta vyžaduje export `TRAEFIK_PROXY_ADDRESS` (viz operations) |
+| Chybí | ESP provisioning; collector Compose; E2E |
+| Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM, HTTP `mqtt-cert.yml` |
+| Další krok | Etapa F collector / ESP provisioning / E2E (po PG dle priority) |
+| Závislosti | Traefik LE; `MQTT_HOSTNAME`; Dynsec runtime; DNAT `:8883` |
 
 ## 6. MQTT collector
 

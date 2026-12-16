@@ -255,9 +255,21 @@ export TRAEFIK_PROXY_ADDRESS="$(cat runtime/traefik-proxy-address)"
 docker compose up -d sjv-mosquitto
 ```
 
-**Ověřeno 16. 12. 2026 na VPS (`sjv-monitoring`):** init vytvořil JSON (640, exclusive create); `check-mosquitto-dynsec.sh` PASS (v hlášení bez doložených argv — neprohlašovat konkrétní flag jako ověřený); Mosquitto 2.1.2 spuštěno samostatně; kontejner `sjv-mosquitto` `healthy`; pluginy Dynamic Security a SQLite persistence načteny; účet healthcheck se opakovaně přihlásil; listener na interním `1883`; v `sjv-internal` IP `172.21.0.4` (Traefik `172.21.0.3`, CrowdSec `172.21.0.2` — pozorování z daného běhu, ne kontrakt pevných IP).
+**Ověřeno 16. 12. 2026 — K3 (VPS `sjv-monitoring`):** init JSON (640, exclusive create); check PASS (argv v hlášení nedoloženy); Mosquitto 2.1.2 `healthy`; pluginy Dynsec + SQLite persistence; healthcheck na interním `1883`; IPs v `sjv-internal` (pozorování): Mosquitto `172.21.0.4`, Traefik `172.21.0.3`, CrowdSec `172.21.0.2`.
 
-**Neověřeno k tomuto datu:** veřejné MQTT/TLS spojení, DNS a certifikát pro MQTT hostname, připojení ESP, provoz collector služby.
+**Ověřeno 16. 12. 2026 — K4 (veřejný MQTT/TLS):**
+
+| Krok | Kde | Výsledek |
+| --- | --- | --- |
+| K4.1 DNS | notebook / DNS | `sjv-mqtt.serveftp.org` → `45.83.105.123`; staré `mqtt.sjv.serveftp.org` se nepřekládá |
+| K4.2 Git | `origin/main` | `b55db97` docs; `5866387` static bez exclude vlastního testu (žádné slepé místo; FQDN parametrizovaný) |
+| K4.3 Runtime | VPS | jen `MQTT_HOSTNAME`; záloha `.env.bak.20261216-184718`; 600 root:root; `deploy.sh --render-only` → HostSNI nového jména; Docker nespouštěn |
+| K4.4 Traefik | VPS + `testovaci` | restart jen `sjv-traefik` → healthy; Mosquitto nerestartováno; OpenSSL TLS 1.3, CN `sjv-mqtt.serveftp.org`, Verification OK |
+| K4.5 MQTT | `testovaci` | `sjv-healthcheck`: CONNECT + SUB `$SYS/broker/version` → `mosquitto version 2.1.2` PASS; MQTT 5 SUB `sjv/v1/dev/+/telegrams` → SUBACK `0x87`; PUBLISH deny-probe → PUBACK `0x87` PASS |
+
+Testovací skripty byly jen v `/tmp` na `testovaci` (ne v Gitu). Hesla do dokumentace nepatří.
+
+**Neověřeno:** připojení ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; collector + ACK; E2E rádio → DB.
 
 ### `reload.sh`
 
@@ -334,7 +346,7 @@ Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako 
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); po úspěšném startu 16. 12. 2026 na VPS běží `healthy` na interním `1883`, veřejné MQTT/TLS tím **není** ověřeno.
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/collector/E2E telegramy ne).
 
 Kontroly, které projekt sám popisuje:
 

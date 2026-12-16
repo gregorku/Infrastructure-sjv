@@ -45,9 +45,9 @@ Rollback: `incus stop sjv-monitoring && incus delete sjv-monitoring` po ověřen
 
 Konfigurace jmen patří do runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). Oficiální provozní hodnoty smí být v dokumentaci; šablony a kód zůstávají u `example.com` / `mqtt.example.com`.
 
-- `SJV_DOMAIN` A → veřejná IPv4 VPS (oficiálně `sjv.serveftp.org`).
-- `MQTT_HOSTNAME` A → stejná IP. **Oficiálně `sjv-mqtt.serveftp.org`** (16. 12. 2026). Plánované `mqtt.sjv.serveftp.org` DynDNS účet nepodporuje (vnořený hostname). DNS A nového jména ověřeno z notebooku.
-- Ověřit u DNS účtu obnovu DynDNS záznamů.
+- `SJV_DOMAIN` A → veřejná IPv4 VPS (oficiálně `sjv.serveftp.org` → `45.83.105.123`).
+- `MQTT_HOSTNAME` A → **`sjv-mqtt.serveftp.org` → `45.83.105.123`** (K4.1, 16. 12. 2026). Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**.
+- Obnovu DynDNS záznamů držet u DNS účtu.
 
 ## E3: HAProxy na VPS (`modules/server/haproxy-netcupVPSServer.nix`)
 
