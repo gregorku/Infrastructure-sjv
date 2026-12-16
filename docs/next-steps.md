@@ -1,9 +1,9 @@
 # Další kroky
 
-Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG/Mosquitto nepřipravené k provozu, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
+Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG ještě bez provozního startu, Mosquitto interně healthy / veřejný MQTT neověřen, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
 Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](session-log.md) · datový kontrakt: [data-contract.md](data-contract.md).
 
-**Etapy 15. 12. 2026:** A audit (hotovo) → **B** zálohy + R31 DB model (kód 0012–0017, čeká schválení) → **C** PG start runbook → **D** import výrobních čísel/AES (až po schválení modelu) → **E** Mosquitto → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
+**Etapy:** A audit (hotovo) → **B** zálohy + R31 DB model → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2 tooling + K3 interní runtime 16. 12.; veřejný MQTT/TLS stále otevřené) → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
 Bez schválení: produkční migrace, commit/push, import CLI.
 
 Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](data-contract.md) (R39).
@@ -55,26 +55,35 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 - **Hotovo když:** Kontejner healthy, role z init skriptů, dokumentovaný start v operations.
 - **Ověření:** `pg_isready` / healthcheck Compose; záznam v session-log.
 
-### K2 — Mosquitto Dynsec tooling a příprava po R40
-
-Stavy **neslučovat** do jednoho „hotovo“:
+### K2 — Mosquitto Dynsec tooling a příprava po R40 — **HOTOVÉ** (repo)
 
 | Stav | K2 (2026-12-16) |
 | --- | --- |
 | Dynsec tooling implementováno | ano (`init` / `check` / `lib/mosquitto/*`) |
 | Offline validace provedena | ano (viz session-log) |
-| Runtime JSON vytvořen | **ne** |
-| Mosquitto spuštěno | **ne** |
-| Provozní funkčnost ověřena | **ne** |
-| K3 preflight (2026-12-16) | **FAIL** na `ntbLenovo`: chybí Docker CLI, `/docker-data`, síť k `10.10.10.20`; Incus bez `sjv-monitoring` |
+| Commit | `8a0eb58` |
 
-- **Co v K2 (repo):** Audit + sjednocení docs s R40; bootstrap **nevytváří** ESP účty (jen admin/collector/healthcheck + role `esp-device`); žádné PEM/cert-sync. Commit `8a0eb58`.
-- **K3 další pokus:** spustit na hostiteli `sjv-monitoring` (VPS Incus) s Dockerem a mountem `/docker-data`: preflight → `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh --expect-from-env` → `compose up -d sjv-mosquitto` → healthcheck. Traefik + `mqtt.yml`/`:8883` musí už běžet.
-- **ESP:** jeden účet na `devices.code`; tooling add/disable zatím chybí (ne součást bootstrapu).
+### K3 — Mosquitto runtime bootstrap + start — **runtime HOTOVÉ / veřejný provoz NE** (2026-12-16 VPS)
+
+Stavy **neslučovat** s veřejným MQTT E2E:
+
+| Stav | K3 (2026-12-16, VPS `sjv-monitoring`) |
+| --- | --- |
+| Runtime JSON vytvořen | **ano** (640, exclusive create) |
+| `check-mosquitto-dynsec.sh` | **PASS** (argv v provozním hlášení nedoloženy; doporučeno `--expect-from-env`) |
+| Mosquitto spuštěno | **ano** (2.1.2, `healthy`) |
+| Interní listener / healthcheck účet | **ano** (`1883`, opakované přihlášení) |
+| Pluginy Dynsec + SQLite persistence | **načteny** |
+| Veřejné MQTT/TLS, DNS/cert, ESP, collector | **neověřeno** |
+| Preflight na ntbLenovo tentýž den | FAIL (bez Dockeru/`/docker-data`) — historický záznam |
+
+- **Instalační poznatek:** holý `docker compose up -d sjv-mosquitto` vyžaduje `export TRAEFIK_PROXY_ADDRESS` z `runtime/traefik-proxy-address` (hodnota není v `.env`). Zdokumentováno v INSTALLATION / operations.
+- **ESP:** jeden účet na `devices.code`; tooling add/disable zatím chybí.
+- **Další:** veřejný MQTT přes Traefik `:8883` + DNS/cert; Etapa F collector; K1 PostgreSQL zůstává otevřené.
 
 ## Dokončené (dokumentace)
 
-### K3 — Srovnat Alembic head / PG verzi v dokumentaci — **HOTOVÉ** (2026-12-02; head od té doby posunut)
+### K3 (historické jméno) — Srovnat Alembic head / PG verzi v dokumentaci — **HOTOVÉ** (2026-12-02; head od té doby posunut)
 
 - Historicky sjednoceno na head `0007_source_time_uint` + PostgreSQL 19.0 (R33).
 - **Aktuální head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (R31); kotva main bez R31: `d6b219b` / `0011`.

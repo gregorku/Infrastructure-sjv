@@ -10,7 +10,7 @@ Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt:
 | --- | --- | --- |
 | Git checkout | `/incus-dir/git/Infrastructure-sjv` (konvence) | Zdroje, skripty, šablony Compose; **ne** runtime `.env` |
 | Runtime stack | `/docker-data/stacks/infrastructure-sjv` | Kopie Compose/configs/build contextů, runtime `.env` |
-| Persistentní data | `/docker-data/infrastructure-sjv` | Traefik, CrowdSec, PGDATA, Mosquitto data/certs, state, secrets |
+| Persistentní data | `/docker-data/infrastructure-sjv` | Traefik, CrowdSec, PGDATA, Mosquitto data (bez PEM), state, secrets |
 | Lokální zálohy (umístění A) | `/docker-data/backups/infrastructure-sjv` | `pgbackrest/`, `preparations/`, layout `dumps/`, `files/` (`BACKUP_LOCAL_DIR`) |
 
 `init.sh` synchronizuje stack **ze** checkoutu **do** `/docker-data/stacks/...`. Skripty se spouští z checkoutu a pracují s cestami z `config.sh` / runtime `.env` (`DATA_DIR`, `BACKUP_LOCAL_DIR`).
@@ -83,13 +83,21 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 7. `sudo ./scripts/init-backup.sh` založí současný vzdálený repozitář, když je v `.env` vyplněný a ještě neexistuje (`compose run --build --rm --no-deps sjv-backup init-repository`). Prázdný `RESTIC_REPOSITORY` skončí úspěchem a Docker nespustí. Neúplné heslo, klíč nebo certifikát jsou chyba a Docker se nespustí. Chyba připojení, TLS, HTTP 401 nebo hesla klíče repozitář nezaloží a skript skončí chybou. Jednorázový kontejner se smaže. **Není to start plánovače** — trvalý `sjv-backup` už běží z kroku 6 a tímto se nerestartuje. Inicializace repozitáře nepatří do `init.sh` ani `post-deploy.sh`.
 8. `sudo ./scripts/post-deploy.sh` zaregistruje bouncer klíč u CrowdSec, znovu vykreslí middleware a v případě potřeby restartuje Traefik. Klíč se nevypisuje.
 9. **Mosquitto / Dynsec (po R40; stavy odděleně):**
-   1. Traefik už běží s renderem `mqtt.yml` a host portem `8883` (TLS). Mosquitto PEM **nepoužívá**.
+   1. Traefik už běží s renderem `mqtt.yml` a host portem `8883` (TLS). Mosquitto PEM **nepoužívá**. Předpoklad: úspěšný `deploy.sh` (soubor `runtime/traefik-proxy-address` a sítě projektu existují).
    2. Runtime `.env` má vyplněné `MQTT_*_USER` / `MQTT_*_PASSWORD` a pin `MOSQUITTO_IMAGE` (ne vypisovat hesla).
-   3. `sudo ./scripts/init-mosquitto-dynsec.sh` — **jednorázový** bootstrap: vytvoří `${DATA_DIR}/mosquitto/data/dynamic-security.json` (mode 640, root:1883) jen s účty admin/collector/healthcheck + role včetně `esp-device` ACL. **Nevytváří** ESP klienty. Existující validní JSON → SKIP; nevalidní/prázdný/symlink → odmítnutí (nepřepisuje).
-   4. Offline kontrola (bez běžícího brokeru): `sudo ./scripts/check-mosquitto-dynsec.sh --expect-from-env`.
-   5. Start brokeru **až po výslovném souhlasu:** z adresáře stacku `docker compose up -d sjv-mosquitto` (mimo současný `deploy.sh`). Healthcheck: `$SYS/broker/version` na interním `1883`.
+   3. `sudo ./scripts/init-mosquitto-dynsec.sh` — **jednorázový** bootstrap: vytvoří `${DATA_DIR}/mosquitto/data/dynamic-security.json` (mode 640, root:1883, exclusive create) jen s účty admin/collector/healthcheck + role včetně `esp-device` ACL. **Nevytváří** ESP klienty. Existující validní JSON → SKIP; nevalidní/prázdný/symlink → odmítnutí (nepřepisuje).
+   4. Offline kontrola (bez běžícího brokeru): `sudo ./scripts/check-mosquitto-dynsec.sh` — volitelně `--expect-from-env` (porovná usernames admin/collector/healthcheck z runtime `.env` s JSON; hesla nečte). Doporučeno: `sudo ./scripts/check-mosquitto-dynsec.sh --expect-from-env`. Provozní hlášení 16. 12. 2026: skript skončil PASS (argv v hlášení **nedoloženy**).
+   5. Start brokeru **mimo** `deploy.sh`. Compose projekt vždy načítá i `compose/10-traefik.yml`, které vyžaduje `${TRAEFIK_PROXY_ADDRESS:?}` — hodnota **není** v `.env` a sem se **nezapisuje**. `deploy.sh` / `docker_compose` ji čtou z `runtime/traefik-proxy-address`; holý `docker compose` bez exportu selže. Reprodukovatelný postup ze stacku:
+
+      ```bash
+      cd /docker-data/stacks/infrastructure-sjv
+      export TRAEFIK_PROXY_ADDRESS="$(cat runtime/traefik-proxy-address)"
+      docker compose up -d sjv-mosquitto
+      ```
+
+      Healthcheck Compose: odběr `$SYS/broker/version` na interním `1883` účtem healthcheck. Ověřený běh 16. 12. 2026 na VPS: kontejner `healthy`, Mosquitto 2.1.2, pluginy Dynamic Security + SQLite persistence načteny, účet healthcheck se opakovaně přihlásil, listener jen `1883` na `sjv-internal`.
    6. ESP účty: později po jednom (`devices.code`); ne hromadně. Provisioning tooling zatím chybí.
-   7. Provozní MQTT přes Traefik `:8883` + SNI `MQTT_HOSTNAME` je samostatné ověření po startu.
+   7. Veřejné MQTT/TLS přes Traefik `:8883`, DNS/certifikát pro `MQTT_HOSTNAME`, připojení ESP a provoz collectoru jsou **samostatná ověření** — k 16. 12. 2026 **neověřeno**.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 

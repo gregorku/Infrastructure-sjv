@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-16 (K2 Dynsec po R40) · HEAD R40 `2cb40a2` + necommitnuté K2 docs/help.
+Kontrola: 2026-12-16 (K3 uzavření Mosquitto/Dynsec runtime + audit instalace) · Git HEAD (commitnutý základ na VPS) `5c1d13b` (docs po K2; následuje po funkčním K2 `8a0eb58`); dokumentace K3 v pracovním stromu **necommitnuta**.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
@@ -66,15 +66,17 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | R40 Compose/render HOTOVO · **Dynsec tooling** HOTOVO / offline OTESTOVÁNO · **runtime JSON** NE · **broker start** NE · **provoz** NEOVĚŘENO · **K3 preflight 2026-12-16 FAIL** (tento host nemá Docker/`/docker-data`/`sjv-monitoring`) |
-| Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal` (bez PEM). **Dynsec:** `init-mosquitto-dynsec.sh` (jednorázový exclusive create; SKIP při validním JSON; odmítne nevalidní), `check-mosquitto-dynsec.sh`, `lib/mosquitto/{dynsec_bootstrap,assemble,validate}` |
+| Stav | R40 Compose/render HOTOVO · Dynsec tooling HOTOVO / offline OTESTOVÁNO · **runtime JSON ANO** (16. 12. 2026 VPS) · **broker start ANO** (`healthy`) · **veřejný MQTT/TLS / ESP / collector** NEOVĚŘENO · historický K3 preflight na ntbLenovo FAIL (bez Dockeru) |
+| Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal` (bez PEM). **Dynsec:** `init-mosquitto-dynsec.sh` (exclusive create 640; SKIP při validním JSON), `check-mosquitto-dynsec.sh`, `lib/mosquitto/{dynsec_bootstrap,assemble,validate}` |
 | Bootstrap klienti | Pouze admin / collector / healthcheck z runtime `.env` (hashe `$7$` přes pinned image). Role `esp-device` s `%u` ACL **bez** ESP klientů |
 | ESP účty | Model: 1 účet = `devices.code`, individuální disable/remove; **tooling chybí**; bootstrap je **nevytváří** |
-| Otestováno | Offline dynsec contract + bootstrap testy (viz session-log K2); R40 render asserts. Provozní TLS/MQTT: NEOVĚŘENO |
-| Chybí | Runtime bootstrap JSON; start `sjv-mosquitto`; ESP provisioning skript/API; provozní E2E |
+| Ověřeno 16. 12. 2026 (VPS) | init → JSON 640 exclusive create; `check-mosquitto-dynsec.sh` PASS (v provozním hlášení bez doložených argv; doporučený postup viz operations); Mosquitto 2.1.2; `sjv-mosquitto` healthy; Dynsec + SQLite persistence pluginy načteny; healthcheck účet opakovaně OK; listener `1883`; IPs v `sjv-internal`: Mosquitto `172.21.0.4`, Traefik `172.21.0.3`, CrowdSec `172.21.0.2` (pozorování, ne pevný kontrakt) |
+| Neověřeno | Veřejné MQTT/TLS; DNS a certifikát pro MQTT hostname; ESP připojení; collector |
+| Instalace | Holý `docker compose up -d sjv-mosquitto` vyžaduje `export TRAEFIK_PROXY_ADDRESS` z `runtime/traefik-proxy-address` (viz [INSTALLATION.md](../INSTALLATION.md), [operations.md](operations.md)) |
+| Chybí | ESP provisioning skript/API; provozní E2E přes Traefik `:8883`; wrapper startu Mosquitta v `scripts/` (zatím dokumentovaný ruční export) |
 | Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM v `mosquitto/certs`, HTTP `mqtt-cert.yml` |
-| Další krok | Po souhlasu: runtime init → check → `compose up sjv-mosquitto` (viz [operations.md](operations.md)) |
-| Závislosti | Traefik s LE (nebo local); `MOSQUITTO_IMAGE` pin; MQTT účty v runtime `.env` |
+| Další krok | Veřejný MQTT/TLS + DNS/cert; ESP účty; collector (Etapa F) |
+| Závislosti | Traefik s LE (nebo local); `MOSQUITTO_IMAGE` pin; MQTT účty v runtime `.env`; existující `runtime/traefik-proxy-address` po `deploy.sh` |
 
 ## 6. MQTT collector
 

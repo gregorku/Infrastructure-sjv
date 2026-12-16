@@ -64,7 +64,7 @@ Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto 
 - Čtyři Docker sítě: `sjv-proxy`, `sjv-internal`, `sjv-mqtt`, `sjv-egress`.
 - Edge: Traefik (file provider, bez `docker.sock`) + CrowdSec.
 - Data: PostgreSQL 19.0 + pgBackRest 2.60.1 — Compose ano; **`deploy.sh` nespouští**.
-- MQTT: Mosquitto 2.1.2 Alpine — Compose + conf + dynsec tooling; **`deploy.sh` nespouští**.
+- MQTT: Mosquitto 2.1.2 Alpine — Compose + conf + dynsec tooling; **`deploy.sh` nespouští**; VPS 16. 12. 2026: runtime Dynsec + `sjv-mosquitto` healthy (interní); veřejný MQTT/TLS neověřen.
 - Záloha A (VPS): `/docker-data/backups/infrastructure-sjv` — příprava + pgBackRest.
   Záloha B (PC): Restic → `rest-server` na `domaPcServer` (návrh E5/E6).
   **Snapshot ≠ úspěšná záloha; obnova na VPS/PC neověřena.**
@@ -107,7 +107,7 @@ Detail: [architecture.md](architecture.md).
 | `scripts/backup.sh` příprava (kód) | HOTOVO | Offline OTESTOVÁNO; VPS `current` chyběl dle reportu 2. 12. |
 | `init-backup.sh` | HOTOVO | Oddělené od deploy; offline pokrytí |
 | PostgreSQL Compose + Dockerfile | PŘIPRAVENO | Deploy nespouští; VPS report 15. 12.: neběží |
-| Mosquitto Compose + dynsec tooling | PŘIPRAVENO | R40 TLS na Traefiku; dynsec tooling offline OK; runtime JSON/start/provoz: ne |
+| Mosquitto Compose + dynsec tooling | NASAZENO (interní) · veřejný provoz NEOVĚŘENO | R40; dynsec tooling OK; VPS 16. 12.: JSON + healthy broker na 1883; MQTT/TLS/ESP/collector ne |
 | Alembic 0001–0018 + `sjv_ingest` / `sjv_keys` | HOTOVO · R31 v `f792256` | Head `0018_close_meter_day_select` |
 | Ingest unit testy | OTESTOVÁNO | `test.sh` (static) 2026-12-03 |
 | Izolovaný schema IT (head 0011) | NEOVĚŘENO | Harness + M3 suite připraveny; Docker chybí v tomto checkoutu |
@@ -143,7 +143,8 @@ Historické (není tento audit): izolovaná pgBackRest záloha/obnova 20. 11. 20
 | --- | --- | --- |
 | Checkout | — (tento audit nečetl VPS Git) | `/incus-dir/git/Infrastructure-sjv` @ `952da4e` |
 | `docker ps` healthy | `sjv-backup`, `sjv-traefik`, `sjv-crowdsec`, `dockge` | `sjv-backup` běžel |
-| PostgreSQL / Mosquitto | **neběží** | očekávané (deploy nespouští) |
+| PostgreSQL | **neběží** (report 15. 12.; očekávané — deploy nespouští) | — |
+| Mosquitto | **běží healthy** (report 16. 12. K3 na VPS; interní 1883) | veřejné MQTT/TLS / ESP / collector **neověřeno** |
 | Denní Restic | bez nového důkazu úspěchu | snapshot + 0 souborů → selhání |
 | `preparations/current` | bez nového důkazu | neexistoval |
 | Poznámka Dockge | běží (report) | Rozhodnutí 9: deploy Dockge **nespravuje**; existence ≠ součást Infrastructure-sjv deploy |
@@ -154,7 +155,7 @@ Historické (není tento audit): izolovaná pgBackRest záloha/obnova 20. 11. 20
 | --- | --- | --- | --- |
 | 1 | Denní Restic 0 souborů / nečitelný zdroj | [troubleshooting](troubleshooting.md#restic-daily-zero-files) → **N1** (Etapa B) | Známá příčina zapsaná; teprve potom N2 → Restic >0 |
 | 2 | Chybí `preparations/current` (report 2. 12.) | Po N1: **N2** (`backup.sh run`) | Marker `current` → validní `<id>`; marker ≠ úspěšná záloha |
-| 3 | PG/Mosquitto neběží z deploy | Očekávané; K1/K2 až po zálohách (Etapa C/E) | Explicitní runbook startu + healthy |
+| 3 | PG neběží z deploy; Mosquitto start mimo deploy | K1 PG runbook; Mosquitto K3 interně hotové | PG healthy + runbook; veřejný MQTT E2E zvlášť |
 | 4 | Drift dokumentace vs. Alembic/PG | Trvalé pravidlo po K3 | Text = `alembic/versions` a R33 (PG 19); head **0011** @ `d6b219b` |
 | 5 | R39 vs SQL retence `raw_telegrams` (36m keeper vs 24m unikátů) | M4 po IT M3 | Schema/SQL a docs shodné u keepra |
 | 6 | Izolované PG IT na head 0011 | Spustit harness s Dockerem (Etapa C) | Exit 0 včetně `meter_daily_close_tests` |

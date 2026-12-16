@@ -22,8 +22,9 @@ Pořadí první instalace, jak ho skripty samy vypisují:
 6. `sudo ./scripts/deploy.sh`
 7. `sudo ./scripts/init-backup.sh`
 8. `sudo ./scripts/post-deploy.sh`
+9. Mosquitto / Dynsec (samostatně, mimo `deploy.sh`): `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh` (doporučeno `--expect-from-env`) → ruční start `sjv-mosquitto` s exportem `TRAEFIK_PROXY_ADDRESS` (viz část D a [docs/operations.md](docs/operations.md))
 
-Aktualizace konfigurace a znovuspuštění stejných služeb je jiný postup a je v části G. Databázové migrace do tohoto pořadí nepatří, protože je žádný instalační skript nespouští.
+Aktualizace konfigurace a znovuspuštění Traefiku / CrowdSec / `sjv-backup` je jiný postup a je v části G. Databázové migrace do tohoto pořadí nepatří, protože je žádný instalační skript nespouští. PostgreSQL se stejně jako Mosquitto spouští až samostatným krokem (mimo `deploy.sh`).
 
 Související dokumenty:
 
@@ -196,7 +197,7 @@ Když soubor hesel už existuje, aktualizuje jen zadaný účet a ostatní nech�
 
 ### `deploy.sh`
 
-Až po úspěšném `check-env.sh` a po souboru hesel dashboardu, pokud se má dashboard publikovat. Načte runtime `.env`, připraví layout, vykreslí Traefik a založí čtyři sítě projektu, pokud nekolidují s cizí sítí. Těsně před startem kontejnerů založí prázdný `/docker-data/infrastructure-sjv/traefik/logs/access.log`, když soubor chybí. Nový soubor má práva 640 a vlastníka uživatele, který skript spouští. V provozu je to root. Existující běžný soubor se nenačte znovu a jeho obsah, inode ani práva se nemění. Symlink se odmítne a cíl se neotevře. Teprve potom skript spustí služby `traefik`, `crowdsec` a `sjv-backup` příkazem `docker compose up -d traefik crowdsec sjv-backup` bez `--build`. Traefik a CrowdSec používají připravené obrazy. Služba `sjv-backup` má v Compose `build` i `image`; chybějící image Compose sestaví z build contextu. Tento krok spouští plánovač (`supervise`), ne `init-repository`. CrowdSec má akviziční soubor `/logs/access.log` k dispozici už při prvním startu, takže kvůli chybějícímu logu není potřeba kontejner `sjv-crowdsec` restartovat. PostgreSQL, MQTT ani aplikaci nespouští. Jejich Compose definice zůstávají. Cizí kontejnery a sítě nemaže.
+Až po úspěšném `check-env.sh` a po souboru hesel dashboardu, pokud se má dashboard publikovat. Načte runtime `.env`, připraví layout, vykreslí Traefik (včetně `runtime/traefik/dynamic/mqtt.yml`) a založí čtyři sítě projektu, pokud nekolidují s cizí sítí. Při renderu spočítá pevnou IP Traefiku na `sjv-proxy` a zapíše ji do `/docker-data/stacks/infrastructure-sjv/runtime/traefik-proxy-address`. Tuto hodnotu předá Compose jako `TRAEFIK_PROXY_ADDRESS`; **do runtime `.env` ji nezapisuje**. Těsně před startem kontejnerů založí prázdný `/docker-data/infrastructure-sjv/traefik/logs/access.log`, když soubor chybí. Nový soubor má práva 640 a vlastníka uživatele, který skript spouští. V provozu je to root. Existující běžný soubor se nenačte znovu a jeho obsah, inode ani práva se nemění. Symlink se odmítne a cíl se neotevře. Teprve potom skript spustí služby `traefik`, `crowdsec` a `sjv-backup` přes obalené `docker compose` (soubor `traefik-proxy-address` načte automaticky) bez `--build`. Traefik a CrowdSec používají připravené obrazy. Služba `sjv-backup` má v Compose `build` i `image`; chybějící image Compose sestaví z build contextu. Tento krok spouští plánovač (`supervise`), ne `init-repository`. CrowdSec má akviziční soubor `/logs/access.log` k dispozici už při prvním startu, takže kvůli chybějícímu logu není potřeba kontejner `sjv-crowdsec` restartovat. PostgreSQL, MQTT broker ani aplikaci nespouští. Jejich Compose definice zůstávají. Cizí kontejnery a sítě nemaže.
 
 ```bash
 sudo ./scripts/deploy.sh
@@ -239,6 +240,24 @@ sudo ./scripts/post-deploy.sh
 ```
 
 Úspěch je `Post-deploy completed. The bouncer key was not printed.` V testovacím režimu skript selže, protože bouncer registrovat neumí. Opakování je součást návrhu: do prvního běhu middleware klíč nemá, další běh stejný klíč znovu použije.
+
+### Mosquitto / Dynsec (po `post-deploy.sh`, mimo `deploy.sh`)
+
+Po úspěšném `deploy.sh` (běží Traefik s `mqtt.yml` a `:8883`, existuje `runtime/traefik-proxy-address`) a vyplněných `MQTT_*` v runtime `.env`:
+
+1. `sudo ./scripts/init-mosquitto-dynsec.sh` — jednorázový exclusive create `${DATA_DIR}/mosquitto/data/dynamic-security.json` (mode 640, root:1883); jen admin / collector / healthcheck + role včetně `esp-device` ACL; **ESP klienty nevytváří**. Validní existující JSON → SKIP.
+2. Offline kontrola (broker nesmí běžet kvůli této kontrole): `sudo ./scripts/check-mosquitto-dynsec.sh` ověří kontrakt JSON. Volitelně `--expect-from-env` načte z runtime `.env` jen usernames `MQTT_ADMIN_USER` / `MQTT_COLLECTOR_USER` / `MQTT_HEALTHCHECK_USER` a porovná je s klienty v JSON (hesla nečte ani netiskne). Doporučený provozní příkaz: `sudo ./scripts/check-mosquitto-dynsec.sh --expect-from-env`.
+3. Start brokeru **ručně**. Holý `docker compose up -d sjv-mosquitto` bez `TRAEFIK_PROXY_ADDRESS` **selže**, protože `compose.yml` vždy načítá Traefik soubor s `${TRAEFIK_PROXY_ADDRESS:?}`. Obalené `deploy.sh` hodnotu dodá samo; pro Mosquitto samostatný wrapper v `scripts/` zatím **není**. Reprodukovatelný postup (proměnnou **nezapisovat** do `.env`):
+
+```bash
+cd /docker-data/stacks/infrastructure-sjv
+export TRAEFIK_PROXY_ADDRESS="$(cat runtime/traefik-proxy-address)"
+docker compose up -d sjv-mosquitto
+```
+
+**Ověřeno 16. 12. 2026 na VPS (`sjv-monitoring`):** init vytvořil JSON (640, exclusive create); `check-mosquitto-dynsec.sh` PASS (v hlášení bez doložených argv — neprohlašovat konkrétní flag jako ověřený); Mosquitto 2.1.2 spuštěno samostatně; kontejner `sjv-mosquitto` `healthy`; pluginy Dynamic Security a SQLite persistence načteny; účet healthcheck se opakovaně přihlásil; listener na interním `1883`; v `sjv-internal` IP `172.21.0.4` (Traefik `172.21.0.3`, CrowdSec `172.21.0.2` — pozorování z daného běhu, ne kontrakt pevných IP).
+
+**Neověřeno k tomuto datu:** veřejné MQTT/TLS spojení, DNS a certifikát pro MQTT hostname, připojení ESP, provoz collector služby.
 
 ### `reload.sh`
 
@@ -315,7 +334,7 @@ Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako 
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose a tento postup je nespouští.
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); po úspěšném startu 16. 12. 2026 na VPS běží `healthy` na interním `1883`, veřejné MQTT/TLS tím **není** ověřeno.
 
 Kontroly, které projekt sám popisuje:
 
@@ -417,7 +436,27 @@ Denní `maintenance.sh` a systemd timer nejsou. Automatické pravidelné spoušt
 
 Pořadí mazání, odklady a cizí klíče jsou v [docs/database-design.md](docs/database-design.md) a v [docs/checks.md](docs/checks.md).
 
-## J. Řešení problémů
+## J. Reprodukovatelnost a známé mezery instalace
+
+Audit z prázdného VPS kontejneru (dokumentace vs kód, 16. 12. 2026):
+
+| Krok | Závislost | Poznámka |
+| --- | --- | --- |
+| `init.sh` | mount `/docker-data`, checkout mimo něj | zakládá stack + data adresáře; `.env` nevytváří |
+| `update-env.sh` | stack s kopií `.env.example` | generuje hesla včetně `MQTT_*` |
+| ruční úprava `.env` | dokumentační hostname / zbylé `set_*` | bez ní `check-env` selže |
+| `check-env.sh` | runtime `.env` | nic nezapisuje |
+| `create-dashboard-user.sh` | adresář Traefik users z `init.sh` | bez něj se dashboard nepublikuje |
+| `deploy.sh` | Docker, validní `.env` | sítě, render Traefik + `runtime/traefik-proxy-address`, start Traefik/CrowdSec/backup; **ne** PG/Mosquitto |
+| `init-backup.sh` | po `deploy.sh` | jednorázový Restic repo; plánovač nerestartuje |
+| `post-deploy.sh` | běžící CrowdSec | bouncer klíč |
+| Dynsec init/check | Docker, `python3`, MQTT hesla v `.env`, data dir Mosquitta | broker nespouští; doporučeno `check … --expect-from-env` |
+| `docker compose up -d sjv-mosquitto` | **soubor** `runtime/traefik-proxy-address` + export proměnné | holý compose **ne** načte soubor sám; hodnotu **nezapisovat** do `.env` |
+| PostgreSQL | samostatný runbook (K1) | mimo tento Mosquitto řetězec; `deploy.sh` nespouští |
+
+Samostatný skript „start Mosquitto“ v `scripts/` zatím **není** (návrh: tenký wrapper přes existující `docker_compose`, nebo dokumentovaný export — zvolen dokumentovaný export, dokud nebude schválen nový skript).
+
+## K. Řešení problémů
 
 | Projev | Kam se dívat |
 | --- | --- |
@@ -435,7 +474,9 @@ Pořadí mazání, odklady a cizí klíče jsou v [docs/database-design.md](docs
 | `post-deploy.sh` v testu | bouncer se v testovacím režimu neregistruje |
 | CrowdSec bouncer | do prvního `post-deploy.sh` middleware klíč nemá. Logy kontejneru `sjv-crowdsec` a soukromý soubor klíče |
 | `sjv-backup` po `deploy.sh` neběží | ověřit `docker compose ps` a sestavení image z `/docker-data/stacks/infrastructure-sjv/backup` |
+| `docker compose …` hlásí chybějící `TRAEFIK_PROXY_ADDRESS` | hodnota není v `.env`; vzniká při `deploy.sh` do `runtime/traefik-proxy-address`. Obalené skripty ji načtou; holý compose (včetně `up -d sjv-mosquitto`) vyžaduje `export TRAEFIK_PROXY_ADDRESS="$(cat runtime/traefik-proxy-address)"` ze stacku |
 | PostgreSQL na VPS neběží | `deploy.sh` ho nespouští. Chybějící kontejner není chyba aktuálního instalačního pořadí |
+| Mosquitto po `deploy.sh` neběží | očekávané; nejdřív `init-mosquitto-dynsec.sh` + check, pak start s exportem `TRAEFIK_PROXY_ADDRESS` |
 | Migrace | downgrade je odmítnutý. Produkční příkaz nasazení migrace není. Jednorázový izolovaný test je `app/backend/tests/isolated-schema-test.sh` (dočasný Python image + dočasné PostgreSQL) |
 | Retence drží zámek | `COMMIT` po zámku procedura nezachytí a řádek protokolu neponechá. Na téže session `sjv_retention_release_lock` |
 | Retence skončí uprostřed měsíce | hláška `retention step <krok> failed`. Řádek `failed` vznikne až voláním `sjv_retention_record_failure` |
@@ -455,6 +496,8 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | `scripts/deploy.sh --render-only` | jen vykreslení, bez Dockeru | kontrola vykreslení, testovací režim | ano |
 | `scripts/init-backup.sh` | prvotní založení současného vzdáleného repozitáře | po `deploy.sh`, před `post-deploy.sh` | ano, existující repozitář znovu nezakládá a plánovač nespouští |
 | `scripts/post-deploy.sh` | registrace bouncer klíče | po `init-backup.sh`, když běží CrowdSec | ano, klíč netiskne |
+| `scripts/init-mosquitto-dynsec.sh` | jednorázový Dynsec JSON (admin/collector/healthcheck) | po `deploy.sh`, před startem Mosquitta | ano (SKIP při validním JSON) |
+| `scripts/check-mosquitto-dynsec.sh` | offline kontrola Dynsec JSON; `--expect-from-env` = usernames z `.env` | po init, před nebo bez brokeru | ano |
 | `scripts/reload.sh` | totéž co `deploy.sh` | místo dalšího `deploy.sh` | ano |
 | `scripts/rotate-traefik-logs.sh` | copytruncate `access.log` | ručně, dokud timer není nasazený | ano, prázdný soubor nerotuje |
 | `scripts/test.sh` | offline testy | vývoj, před změnou, bez VPS | ano, hostitele nemění. Debian 13: `python3` a `shellcheck` |

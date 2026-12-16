@@ -1,11 +1,12 @@
 # Session log
 
 Chronologie významných milníků. Ne každá drobná úprava.  
-Aktualizace: 2026-12-15.
+Aktualizace: 2026-12-16.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | K3 preflight | Runtime bootstrap/start Mosquitta **zastaven** — checkout K2 na `ntbLenovo` bez Dockeru a bez `/docker-data`; `10.10.10.20` nedostupné; lokální Incus nemá `sjv-monitoring` | Git HEAD `8a0eb58` clean; Docker CLI chybí; runtime `.env`/stack chybí | necommitnuto | K3 na `sjv-monitoring` (VPS) s Dockerem + `/docker-data` |
+| 2026-12-16 | K3 uzavření + install audit | Docs: runtime Mosquitto/Dynsec dle VPS postupu; reprodukovatelnost `TRAEFIK_PROXY_ADDRESS` u holého `compose up sjv-mosquitto`; INSTALLATION/operations/architecture/status/next-steps | Základ Git HEAD `5c1d13b` (po K2 `8a0eb58`); VPS: JSON 640 exclusive create; `check-mosquitto-dynsec.sh` PASS (argv nedoloženy); Mosquitto 2.1.2 healthy; pluginy OK; healthcheck účet OK; `1883`; IPs 172.21.0.4/.3/.2. **Ne:** veřejné MQTT/TLS, DNS/cert, ESP, collector | necommitnuto | veřejný MQTT E2E; ESP tooling; collector; K1 PG |
+| 2026-12-16 | K3 preflight | Runtime bootstrap/start Mosquitta **zastaven** na `ntbLenovo` (bez Dockeru/`/docker-data`); později úspěch na VPS tentýž den (řádek výše) | tehdejší checkout K2 `8a0eb58`; Docker CLI chybí na ntb | necommitnuto | — (vyřešeno na VPS; základ docs `5c1d13b`) |
 | 2026-12-16 | K2 Dynsec | Audit bootstrap po R40; help init (bez ESP klientů); docs stavy odděleny (tooling/offline ≠ runtime JSON ≠ start ≠ provoz) | `test.sh` **1003 passed** / 6 skip / 3 fail = host `.venv` psycopg/cryptography; dynsec contract+bootstrap offline PASS; runtime bootstrap/start **ne** | `8a0eb58` | K3 runtime na VPS |
 | 2026-12-15 | R40 domény | Audit verzovaných souborů: žádné produkční FQDN; `.env` v `.gitignore`; render jen z `RUNTIME_ENV`; `.env.example` = `example.com` / `mqtt.example.com` | `git grep`/rg 0 hitů; static pojistka v `test-static.sh` | `2cb40a2` | — |
 | 2026-12-15 | R40 MQTT TLS | TLS terminace MQTT na Traefiku `:8883` (TCP `HostSNI`); Mosquitto jen 1883/`sjv-internal`; odstraněn PEM/cert-sync návrh; docs+R40 | offline `test.sh` **1003 passed** (R40 asserts OK); 3 fail = chybějící host venv | `2cb40a2` | K2 runtime bootstrap + start |
