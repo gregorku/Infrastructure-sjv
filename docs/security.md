@@ -66,9 +66,9 @@
 ## Zařízení
 
 - **Založení:** administrátor zařízení založí v UI. Backend vygeneruje údaje a založí účet v Mosquitto Dynamic Security (jméno = client ID = kód zařízení) nebo API token pro HTTPS. Údaje se zobrazí jednou a v DB zůstane jen hash. Do doby backend CRUD a aplikační validace `devices.code` je první ESP ruční provisioning: jedna MQTT topic úroveň, bez `/`, `+`, `#`.
-- **ACL:** zařízení smí jen do vlastních topiců přes společnou roli s `%u` (viz [data-ingestion.md](data-ingestion.md#acl)). Výchozí politika je zakázat. Dynsec soubor je předpřipravený (návrh B); bez `democlient` a bez širokých výchozích ACL ([architecture.md](architecture.md#konfigurace-mosquitta-návrh-pro-implementaci)).
-- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet přes veřejný MQTT vstup (Traefik `:8883`) jako běžnou praxi. Bootstrap JSON: ruční `scripts/init-mosquitto-dynsec.sh` (mimo deploy). Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh`.
-- **Odvolání:** `POST /admin/devices/{id}/revoke`
+- **ACL:** zařízení smí jen do vlastních topiců přes společnou roli `esp-device` s `%u` (viz [data-ingestion.md](data-ingestion.md#acl)). Výchozí politika je zakázat (deny-all `defaultACLAccess`). Bootstrap (`init-mosquitto-dynsec.sh`) založí jen provozní klienty admin/collector/healthcheck a roli `esp-device` **bez** ESP klientů. Každý přijímač má vlastní účet (`username` = `devices.code`); hromadný ani sdílený ESP účet není. MQTT identita ≠ W-MBus; příslušnost měřidla ověřuje serverový ingress filtr.
+- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet přes veřejný MQTT vstup (Traefik `:8883`) jako běžnou praxi. Bootstrap JSON: ruční `scripts/init-mosquitto-dynsec.sh` (mimo deploy; jednorázový exclusive create; existující validní JSON se nepřepisuje). Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh`. Tooling pro add/disable/remove ESP klienta zatím **chybí** (ruční `$CONTROL` / budoucí admin API).
+- **Odvolání:** `POST /admin/devices/{id}/revoke` (aplikační API zatím PLÁNOVÁNO)
   1. vypne klienta v dynsec, broker ho odpojí,
   2. nastaví `revoked_at` na údajích a stav `revoked`,
   3. zapíše audit.

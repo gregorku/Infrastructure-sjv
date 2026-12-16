@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-15 (R40 MQTT TLS na Traefiku + R31 + audit domén) · HEAD base `f792256` + necommitnuté R40 změny.
+Kontrola: 2026-12-16 (K2 Dynsec po R40) · HEAD R40 `2cb40a2` + necommitnuté K2 docs/help.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
@@ -66,13 +66,15 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | PŘIPRAVENO (Compose/conf/render) · dynsec tooling HOTOVO/OTESTOVÁNO offline · provoz brokeru NEOVĚŘENO |
-| Implementováno | **R40:** Traefik entrypoint `mqtt` `:8883`, TCP `mqtt.yml` (`HostSNI` + TLS → `sjv-mosquitto:1883`); Mosquitto jen plain 1883 na `sjv-internal` (bez host portu, bez PEM); `init-mosquitto-dynsec.sh`, `check-mosquitto-dynsec.sh`, `lib/mosquitto/*` |
-| Otestováno | Offline `test.sh` 2026-12-15: MQTT render/compose/conf asserts PASS (souhrn 1003 passed; 3 fail = chybějící host `.venv` psycopg/cryptography, mimo R40). Provozní TLS/MQTT: NEOVĚŘENO |
-| Chybí | Provozní start `sjv-mosquitto`; ESP account provisioning tooling; provozní TLS/MQTT E2E |
+| Stav | R40 Compose/render HOTOVO · **Dynsec tooling** HOTOVO / offline OTESTOVÁNO · **runtime JSON** NE · **broker start** NE · **provoz** NEOVĚŘENO |
+| Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal` (bez PEM). **Dynsec:** `init-mosquitto-dynsec.sh` (jednorázový exclusive create; SKIP při validním JSON; odmítne nevalidní), `check-mosquitto-dynsec.sh`, `lib/mosquitto/{dynsec_bootstrap,assemble,validate}` |
+| Bootstrap klienti | Pouze admin / collector / healthcheck z runtime `.env` (hashe `$7$` přes pinned image). Role `esp-device` s `%u` ACL **bez** ESP klientů |
+| ESP účty | Model: 1 účet = `devices.code`, individuální disable/remove; **tooling chybí**; bootstrap je **nevytváří** |
+| Otestováno | Offline dynsec contract + bootstrap testy (viz session-log K2); R40 render asserts. Provozní TLS/MQTT: NEOVĚŘENO |
+| Chybí | Runtime bootstrap JSON; start `sjv-mosquitto`; ESP provisioning skript/API; provozní E2E |
 | Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM v `mosquitto/certs`, HTTP `mqtt-cert.yml` |
-| Další krok | Dynsec JSON + ruční `compose up sjv-mosquitto`; pak provozní ověření přes Traefik `:8883` |
-| Závislosti | Traefik s LE (nebo local); `MOSQUITTO_IMAGE` pin; účty v `.env` |
+| Další krok | Po souhlasu: runtime init → check → `compose up sjv-mosquitto` (viz [operations.md](operations.md)) |
+| Závislosti | Traefik s LE (nebo local); `MOSQUITTO_IMAGE` pin; MQTT účty v runtime `.env` |
 
 ## 6. MQTT collector
 

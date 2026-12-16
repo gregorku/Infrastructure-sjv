@@ -82,7 +82,14 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí čtyři sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
 7. `sudo ./scripts/init-backup.sh` založí současný vzdálený repozitář, když je v `.env` vyplněný a ještě neexistuje (`compose run --build --rm --no-deps sjv-backup init-repository`). Prázdný `RESTIC_REPOSITORY` skončí úspěchem a Docker nespustí. Neúplné heslo, klíč nebo certifikát jsou chyba a Docker se nespustí. Chyba připojení, TLS, HTTP 401 nebo hesla klíče repozitář nezaloží a skript skončí chybou. Jednorázový kontejner se smaže. **Není to start plánovače** — trvalý `sjv-backup` už běží z kroku 6 a tímto se nerestartuje. Inicializace repozitáře nepatří do `init.sh` ani `post-deploy.sh`.
 8. `sudo ./scripts/post-deploy.sh` zaregistruje bouncer klíč u CrowdSec, znovu vykreslí middleware a v případě potřeby restartuje Traefik. Klíč se nevypisuje.
-9. Až bude Mosquitto připraven ke startu: `sudo ./scripts/init-mosquitto-dynsec.sh` jednou vytvoří `dynamic-security.json` z runtime MQTT účtů (hashe přes připnutý `MOSQUITTO_IMAGE`). Existující validní soubor nepřepisuje. Poté `docker compose up -d sjv-mosquitto` (mimo současný `deploy.sh`). Traefik už musí mít vykreslený TCP router `mqtt.yml` a publikovaný port 8883.
+9. **Mosquitto / Dynsec (po R40; stavy odděleně):**
+   1. Traefik už běží s renderem `mqtt.yml` a host portem `8883` (TLS). Mosquitto PEM **nepoužívá**.
+   2. Runtime `.env` má vyplněné `MQTT_*_USER` / `MQTT_*_PASSWORD` a pin `MOSQUITTO_IMAGE` (ne vypisovat hesla).
+   3. `sudo ./scripts/init-mosquitto-dynsec.sh` — **jednorázový** bootstrap: vytvoří `${DATA_DIR}/mosquitto/data/dynamic-security.json` (mode 640, root:1883) jen s účty admin/collector/healthcheck + role včetně `esp-device` ACL. **Nevytváří** ESP klienty. Existující validní JSON → SKIP; nevalidní/prázdný/symlink → odmítnutí (nepřepisuje).
+   4. Offline kontrola (bez běžícího brokeru): `sudo ./scripts/check-mosquitto-dynsec.sh --expect-from-env`.
+   5. Start brokeru **až po výslovném souhlasu:** z adresáře stacku `docker compose up -d sjv-mosquitto` (mimo současný `deploy.sh`). Healthcheck: `$SYS/broker/version` na interním `1883`.
+   6. ESP účty: později po jednom (`devices.code`); ne hromadně. Provisioning tooling zatím chybí.
+   7. Provozní MQTT přes Traefik `:8883` + SNI `MQTT_HOSTNAME` je samostatné ověření po startu.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 

@@ -55,13 +55,22 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 - **Hotovo když:** Kontejner healthy, role z init skriptů, dokumentovaný start v operations.
 - **Ověření:** `pg_isready` / healthcheck Compose; záznam v session-log.
 
-### K2 — Mosquitto: dynsec + ruční start (TLS už na Traefiku)
+### K2 — Mosquitto Dynsec tooling a příprava po R40
 
-- **Co:** Ověřit dynsec JSON; `compose up` jen `sjv-mosquitto` (ne přes současný deploy). Traefik už publikuje `:8883` a renderuje TCP `mqtt.yml` (R40).
-- **Proč:** Compose Mosquitta je v `include:`; chybí provozní aktivace brokeru a ESP provisioning tooling.
-- **Předem:** Runtime `SJV_DOMAIN` / `MQTT_HOSTNAME`; Traefik s LE (nebo local); `init-mosquitto-dynsec.sh`; MQTT hesla v `.env`.
-- **Hotovo když:** Healthcheck `$SYS` na 1883 projde; klient přes Traefik `:8883` s SNI `MQTT_HOSTNAME` (provozní ověření až po startu).
-- **Ověření offline:** `check-mosquitto-dynsec.sh`; render `mqtt.yml`. **Provozní:** až po výslovném startu kontejnerů (mimo tuto etapu kódu).
+Stavy **neslučovat** do jednoho „hotovo“:
+
+| Stav | K2 (2026-12-16) |
+| --- | --- |
+| Dynsec tooling implementováno | ano (`init` / `check` / `lib/mosquitto/*`) |
+| Offline validace provedena | ano (viz session-log) |
+| Runtime JSON vytvořen | **ne** (bez souhlasu) |
+| Mosquitto spuštěno | **ne** |
+| Provozní funkčnost ověřena | **ne** |
+
+- **Co v K2 (repo):** Audit + sjednocení docs s R40; bootstrap **nevytváří** ESP účty (jen admin/collector/healthcheck + role `esp-device`); žádné PEM/cert-sync.
+- **Další fáze (souhlas):** runtime `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh --expect-from-env` → `compose up -d sjv-mosquitto` → healthcheck → později ESP provisioning + MQTT E2E přes Traefik.
+- **Předem runtime:** Traefik s `mqtt.yml`/`:8883`; MQTT hesla v runtime `.env`; `MOSQUITTO_IMAGE` pin.
+- **ESP:** jeden účet na `devices.code`; tooling add/disable zatím chybí (ne součást bootstrapu).
 
 ## Dokončené (dokumentace)
 

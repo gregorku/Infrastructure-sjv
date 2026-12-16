@@ -5,8 +5,9 @@ Aktualizace: 2026-12-15.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-15 | R40 domény | Audit verzovaných souborů: žádné produkční FQDN; `.env` v `.gitignore`; render jen z `RUNTIME_ENV`; `.env.example` = `example.com` / `mqtt.example.com` | `git grep`/rg 0 hitů; static pojistka v `test-static.sh` | necommitnuto | commit R40 až po souhlasu |
-| 2026-12-15 | R40 MQTT TLS | TLS terminace MQTT na Traefiku `:8883` (TCP `HostSNI`); Mosquitto jen 1883/`sjv-internal`; odstraněn PEM/cert-sync návrh; docs+R40 | offline `test.sh` **1003 passed** (R40 asserts OK); 3 fail = chybějící host venv psycopg/cryptography (nesouvisí); provozní TLS/MQTT **ne** | necommitnuto | dynsec+start brokeru; provozní ověření |
+| 2026-12-16 | K2 Dynsec | Audit bootstrap po R40; help init (bez ESP klientů); docs stavy odděleny (tooling/offline ≠ runtime JSON ≠ start ≠ provoz) | `test.sh` **1003 passed** / 6 skip / 3 fail = host `.venv` psycopg/cryptography; dynsec contract+bootstrap offline PASS; runtime bootstrap/start **ne** | necommitnuto | souhlas runtime init + `compose up sjv-mosquitto` |
+| 2026-12-15 | R40 domény | Audit verzovaných souborů: žádné produkční FQDN; `.env` v `.gitignore`; render jen z `RUNTIME_ENV`; `.env.example` = `example.com` / `mqtt.example.com` | `git grep`/rg 0 hitů; static pojistka v `test-static.sh` | `2cb40a2` | — |
+| 2026-12-15 | R40 MQTT TLS | TLS terminace MQTT na Traefiku `:8883` (TCP `HostSNI`); Mosquitto jen 1883/`sjv-internal`; odstraněn PEM/cert-sync návrh; docs+R40 | offline `test.sh` **1003 passed** (R40 asserts OK); 3 fail = chybějící host venv | `2cb40a2` | K2 runtime bootstrap + start |
 | 2026-12-15 | Ingress PG IT | Oprava FOR SHARE (bez OUTER JOIN); concurrency T1/T2; ACK DB testy; `isolated-schema-test` **sjv+sjv_repeat OK** (disposable Docker na sjv-monitoring `/tmp`, ne prod PG) | full IT PASS | `f792256` | — |
 | 2026-12-15 | Centrální filtr B | Orchestrátor + TX1 `FOR SHARE`; REJECT→ACK `unknown_meter` bez TX1; `wmbus_crc` gate; auto allowlist z instalací; fail-closed | unit + PG IT | necommitnuto | schválení commit |
 | 2026-12-15 | Striktní filtr R7 | `meter_ingress_filter` (allow = active ∩ open install); unit + DB IT skripty; docs supersedují radio `unknown_meter_sightings` | unit OK; PG IT ne | necommitnuto | — |

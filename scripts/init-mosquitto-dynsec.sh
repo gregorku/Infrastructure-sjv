@@ -33,9 +33,13 @@ case "${1:-}" in
             "Passwords are hashed by docker_mosquitto_passwd_u: one-shot --rm," \
             "--network none, --read-only, pinned MOSQUITTO_IMAGE, mosquitto_passwd -U." \
             "Not the running sjv-mosquitto container; do not install Mosquitto on the host." \
+            "Installs only operational clients: admin, collector, healthcheck." \
+            "Role esp-device ACL is included; ESP device accounts are NOT created here." \
+            "Provision each receiver later (username = devices.code), one account per device." \
             "An existing valid JSON is left unchanged (SKIP)." \
             "An existing invalid or empty file is refused." \
-            "Does not start sjv-mosquitto and is not part of deploy.sh."
+            "Does not start sjv-mosquitto and is not part of deploy.sh." \
+            "Public MQTT TLS terminates at Traefik :8883 (R40); no Mosquitto PEM."
         exit 0
         ;;
     *)
@@ -54,7 +58,7 @@ dynsec_load_operational_secrets
 export PYTHONPATH="${DYNSEC_LIB_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 
 if dynsec_bootstrap_run; then
-        print_footer "Dynamic Security bootstrap finished. Broker start is a separate step (TLS is on Traefik :8883)."
-        exit 0
+    print_footer "Dynamic Security bootstrap finished. Broker start is a separate step (TLS is on Traefik :8883)."
+    exit 0
 fi
 fail "Dynamic Security bootstrap failed."

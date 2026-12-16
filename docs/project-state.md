@@ -1,7 +1,7 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Datum kontroly: 2026-12-15 (Etapa B – R31 DB model v pracovním stromu).
-Git kotva main: `d6b219b` (`cursor M3`). **Pracovní strom má necommitnuté R31 migrace 0012–0017** (+ backup oprava C / docs).
+**Výchozí bod pro každou novou práci.** Datum kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii).
+Git `main`: `2cb40a2` (R40). R31 migrace `0012`–`0018` jsou v commit `f792256` (předek R40).
 VPS provoz: produkční PG/migrace **neběží**; izolované IT jen v disposable cestě.
 
 Související: [data-contract.md](data-contract.md) · [implementation-status.md](implementation-status.md) · [next-steps.md](next-steps.md) · [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md) · [operations.md](operations.md) · [troubleshooting.md](troubleshooting.md) · [session-log.md](session-log.md) · [INSTALLATION.md](../INSTALLATION.md) · [decisions.md](decisions.md)
@@ -21,7 +21,7 @@ To **neznamená** provozně dokončené zálohování:
 **B1b** = historický Traefik/CrowdSec základ (jen historie, ne popis „teď“).
 
 Cílová databáze: **PostgreSQL 19.0** (R33). Rozhodnutí č. 1 (PostgreSQL 18.x) je historický záznam; data na 18 nevznikla.
-Alembic head v pracovním stromu: **`0018_close_meter_day_select`** (řetěz `0001`…`0018`; R39 M1–M3 + R31 B1–B4 + M3 SELECT grant). Kotva main bez R31 zůstává `d6b219b` / `0011`.
+Alembic head: **`0018_close_meter_day_select`** (řetěz `0001`…`0018`; R39 M1–M3 + R31 B1–B4 + M3 SELECT grant). Historická kotva před R31: `d6b219b` / `0011`.
 
 **R39 (závazné):** data jsou nejcennější aktivum; PostgreSQL = dlouhodobý zdroj pravdy nezávislý na transportu/UI; denní historie pro web (poslední platná / převzatá, bez hodin); **schválená** retence wM-Bus telegramů = **poslední za kalendářní den / 36 měsíců** (keeper); odečty, denní historie a R31 instalace/výměny/ověření = **trvale**. SQL zatím drží starší 24m větev unikátů v `raw_telegrams` — to je **nesoulad kódu**, ne schválená politika (sladění = M4). Dvě záložní umístění (VPS + PC rest-server).
 Trvalá reference: [data-contract.md](data-contract.md) · rozhodnutí: [decisions.md](decisions.md) · implementační plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md) · R31 návrh: [database-design.md](database-design.md).
@@ -35,8 +35,8 @@ Trvalá reference: [data-contract.md](data-contract.md) · rozhodnutí: [decisio
 | **M2** `raw_telegram_daily` (0010) | HOTOVO v kódu · commit `867b17a` | migrace + IT v repo |
 | **Q11** COMMIT per meter (varianta A) | **schváleno** 2026-12-03 | [decisions.md](decisions.md) |
 | **M3** `sjv_close_meter_day` + queue consumer (0011) | **HOTOVO v kódu** · commit `d6b219b` | migrace + `meter_daily_close_tests.py` |
-| **R31** buildings…registry (`0012`–`0017`) | **HOTOVO v kódu** (necommitnuto) | migrace + `r31_meter_registry_tests.py` |
-| **M3 SELECT grant** (`0018`) | **HOTOVO v kódu** (necommitnuto) | `sjv_maintenance` SELECT pro `sjv_close_meter_day` |
+| **R31** buildings…registry (`0012`–`0017`) | **HOTOVO** · commit `f792256` | migrace + `r31_meter_registry_tests.py` |
+| **M3 SELECT grant** (`0018`) | **HOTOVO** · commit `f792256` | `sjv_maintenance` SELECT pro `sjv_close_meter_day` |
 | **Kompletní izolované PG IT** (head 0018) | běží / viz session-log | Disposable Docker na `sjv-monitoring` (`/tmp/sjv-r31-itest`); produkční PG nedotčen |
 | Writer reading→enqueue | **nezačato** (mimo M3) | — |
 | **M4** 36m retence keepra | nezačata | — |
@@ -107,8 +107,8 @@ Detail: [architecture.md](architecture.md).
 | `scripts/backup.sh` příprava (kód) | HOTOVO | Offline OTESTOVÁNO; VPS `current` chyběl dle reportu 2. 12. |
 | `init-backup.sh` | HOTOVO | Oddělené od deploy; offline pokrytí |
 | PostgreSQL Compose + Dockerfile | PŘIPRAVENO | Deploy nespouští; VPS report 15. 12.: neběží |
-| Mosquitto Compose + dynsec tooling | PŘIPRAVENO | Dynsec offline OTESTOVÁNO; broker start ne; VPS: neběží |
-| Alembic 0001–0018 + `sjv_ingest` / `sjv_keys` | HOTOVO v kódu (R31 necommitnuto) | Head `0018_close_meter_day_select` |
+| Mosquitto Compose + dynsec tooling | PŘIPRAVENO | R40 TLS na Traefiku; dynsec tooling offline OK; runtime JSON/start/provoz: ne |
+| Alembic 0001–0018 + `sjv_ingest` / `sjv_keys` | HOTOVO · R31 v `f792256` | Head `0018_close_meter_day_select` |
 | Ingest unit testy | OTESTOVÁNO | `test.sh` (static) 2026-12-03 |
 | Izolovaný schema IT (head 0011) | NEOVĚŘENO | Harness + M3 suite připraveny; Docker chybí v tomto checkoutu |
 | Registr měřidel / import AES | ČÁSTEČNĚ | Schema + `meter_key.py` + `create-app-kek.sh`; **chybí** importní CLI/formát |
