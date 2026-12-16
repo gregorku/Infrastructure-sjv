@@ -5,7 +5,8 @@ Aktualizace: 2026-12-15.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-16 | K2 Dynsec | Audit bootstrap po R40; help init (bez ESP klientů); docs stavy odděleny (tooling/offline ≠ runtime JSON ≠ start ≠ provoz) | `test.sh` **1003 passed** / 6 skip / 3 fail = host `.venv` psycopg/cryptography; dynsec contract+bootstrap offline PASS; runtime bootstrap/start **ne** | necommitnuto | souhlas runtime init + `compose up sjv-mosquitto` |
+| 2026-12-16 | K3 preflight | Runtime bootstrap/start Mosquitta **zastaven** — checkout K2 na `ntbLenovo` bez Dockeru a bez `/docker-data`; `10.10.10.20` nedostupné; lokální Incus nemá `sjv-monitoring` | Git HEAD `8a0eb58` clean; Docker CLI chybí; runtime `.env`/stack chybí | necommitnuto | K3 na `sjv-monitoring` (VPS) s Dockerem + `/docker-data` |
+| 2026-12-16 | K2 Dynsec | Audit bootstrap po R40; help init (bez ESP klientů); docs stavy odděleny (tooling/offline ≠ runtime JSON ≠ start ≠ provoz) | `test.sh` **1003 passed** / 6 skip / 3 fail = host `.venv` psycopg/cryptography; dynsec contract+bootstrap offline PASS; runtime bootstrap/start **ne** | `8a0eb58` | K3 runtime na VPS |
 | 2026-12-15 | R40 domény | Audit verzovaných souborů: žádné produkční FQDN; `.env` v `.gitignore`; render jen z `RUNTIME_ENV`; `.env.example` = `example.com` / `mqtt.example.com` | `git grep`/rg 0 hitů; static pojistka v `test-static.sh` | `2cb40a2` | — |
 | 2026-12-15 | R40 MQTT TLS | TLS terminace MQTT na Traefiku `:8883` (TCP `HostSNI`); Mosquitto jen 1883/`sjv-internal`; odstraněn PEM/cert-sync návrh; docs+R40 | offline `test.sh` **1003 passed** (R40 asserts OK); 3 fail = chybějící host venv | `2cb40a2` | K2 runtime bootstrap + start |
 | 2026-12-15 | Ingress PG IT | Oprava FOR SHARE (bez OUTER JOIN); concurrency T1/T2; ACK DB testy; `isolated-schema-test` **sjv+sjv_repeat OK** (disposable Docker na sjv-monitoring `/tmp`, ne prod PG) | full IT PASS | `f792256` | — |

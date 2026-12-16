@@ -63,13 +63,13 @@ Stavy **neslučovat** do jednoho „hotovo“:
 | --- | --- |
 | Dynsec tooling implementováno | ano (`init` / `check` / `lib/mosquitto/*`) |
 | Offline validace provedena | ano (viz session-log) |
-| Runtime JSON vytvořen | **ne** (bez souhlasu) |
+| Runtime JSON vytvořen | **ne** |
 | Mosquitto spuštěno | **ne** |
 | Provozní funkčnost ověřena | **ne** |
+| K3 preflight (2026-12-16) | **FAIL** na `ntbLenovo`: chybí Docker CLI, `/docker-data`, síť k `10.10.10.20`; Incus bez `sjv-monitoring` |
 
-- **Co v K2 (repo):** Audit + sjednocení docs s R40; bootstrap **nevytváří** ESP účty (jen admin/collector/healthcheck + role `esp-device`); žádné PEM/cert-sync.
-- **Další fáze (souhlas):** runtime `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh --expect-from-env` → `compose up -d sjv-mosquitto` → healthcheck → později ESP provisioning + MQTT E2E přes Traefik.
-- **Předem runtime:** Traefik s `mqtt.yml`/`:8883`; MQTT hesla v runtime `.env`; `MOSQUITTO_IMAGE` pin.
+- **Co v K2 (repo):** Audit + sjednocení docs s R40; bootstrap **nevytváří** ESP účty (jen admin/collector/healthcheck + role `esp-device`); žádné PEM/cert-sync. Commit `8a0eb58`.
+- **K3 další pokus:** spustit na hostiteli `sjv-monitoring` (VPS Incus) s Dockerem a mountem `/docker-data`: preflight → `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh --expect-from-env` → `compose up -d sjv-mosquitto` → healthcheck. Traefik + `mqtt.yml`/`:8883` musí už běžet.
 - **ESP:** jeden účet na `devices.code`; tooling add/disable zatím chybí (ne součást bootstrapu).
 
 ## Dokončené (dokumentace)

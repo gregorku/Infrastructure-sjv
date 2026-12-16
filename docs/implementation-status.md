@@ -66,7 +66,7 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | R40 Compose/render HOTOVO · **Dynsec tooling** HOTOVO / offline OTESTOVÁNO · **runtime JSON** NE · **broker start** NE · **provoz** NEOVĚŘENO |
+| Stav | R40 Compose/render HOTOVO · **Dynsec tooling** HOTOVO / offline OTESTOVÁNO · **runtime JSON** NE · **broker start** NE · **provoz** NEOVĚŘENO · **K3 preflight 2026-12-16 FAIL** (tento host nemá Docker/`/docker-data`/`sjv-monitoring`) |
 | Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal` (bez PEM). **Dynsec:** `init-mosquitto-dynsec.sh` (jednorázový exclusive create; SKIP při validním JSON; odmítne nevalidní), `check-mosquitto-dynsec.sh`, `lib/mosquitto/{dynsec_bootstrap,assemble,validate}` |
 | Bootstrap klienti | Pouze admin / collector / healthcheck z runtime `.env` (hashe `$7$` přes pinned image). Role `esp-device` s `%u` ACL **bez** ESP klientů |
 | ESP účty | Model: 1 účet = `devices.code`, individuální disable/remove; **tooling chybí**; bootstrap je **nevytváří** |
