@@ -452,7 +452,6 @@ static_test_repository() {
             --exclude-dir=docs \
             --exclude='INSTALLATION.md' \
             --exclude='README.md' \
-            --exclude='test-static.sh' \
             -- "${public_domain}" "${REPO_ROOT}" 2>/dev/null || true
     )
     found="${found%"$'\n'"}"
