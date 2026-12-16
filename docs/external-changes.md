@@ -43,11 +43,11 @@ Rollback: `incus stop sjv-monitoring && incus delete sjv-monitoring` po ověřen
 
 ## E2: DNS
 
-Jména se do tohoto repozitáře nezapisují. Patří do runtime `.env`.
+Konfigurace jmen patří do runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). Oficiální provozní hodnoty smí být v dokumentaci; šablony a kód zůstávají u `example.com` / `mqtt.example.com`.
 
-- `SJV_DOMAIN` A → veřejná IPv4 VPS.
-- Volitelně jiné `MQTT_HOSTNAME` A → stejná IP. Doporučené kvůli oddělení MQTT, viz [architecture.md](architecture.md).
-- Ověřit u DNS účtu, zda lze založit druhé jméno a zda ho je nutné pravidelně obnovovat.
+- `SJV_DOMAIN` A → veřejná IPv4 VPS (oficiálně `sjv.serveftp.org`).
+- `MQTT_HOSTNAME` A → stejná IP. **Oficiálně `sjv-mqtt.serveftp.org`** (16. 12. 2026). Plánované `mqtt.sjv.serveftp.org` DynDNS účet nepodporuje (vnořený hostname). DNS A nového jména ověřeno z notebooku.
+- Ověřit u DNS účtu obnovu DynDNS záznamů.
 
 ## E3: HAProxy na VPS (`modules/server/haproxy-netcupVPSServer.nix`)
 

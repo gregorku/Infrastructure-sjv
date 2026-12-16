@@ -121,11 +121,11 @@ Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/2
 | Proměnná | Účel |
 | --- | --- |
 | `SJV_DOMAIN` | web, API, HTTPS ingest |
-| `MQTT_HOSTNAME` | jméno brokeru. Stejná hodnota jako `SJV_DOMAIN` znamená MQTT na jménu webu. Jiné platné DNS jméno dostane vlastní certifikát |
+| `MQTT_HOSTNAME` | jméno brokeru. **Oficiální produkční hodnota:** `sjv-mqtt.serveftp.org`. Stejná hodnota jako `SJV_DOMAIN` by znamenala MQTT na jménu webu; zde je záměrně jiné jméno (vlastní LE certifikát, Traefik `HostSNI`) |
 
-Obě proměnné jsou uživatelské. Šablona v Gitu má `example.com` a `mqtt.example.com`. `check-env.sh` tato dokumentační jména odmítne. `update-env.sh` existující hodnotu v runtime `.env` ponechá a ze šablony ji nepřepíše.
+Obě proměnné jsou uživatelské. Šablona v Gitu má `example.com` a `mqtt.example.com`. `check-env.sh` tato dokumentační jména odmítne. `update-env.sh` existující hodnotu v runtime `.env` ponechá a ze šablony ji nepřepíše. Jediný konfigurační zdroj veřejného MQTT hostname je `MQTT_HOSTNAME` (žádná paralelní proměnná).
 
-Samostatné MQTT jméno drží adresu brokeru stabilní i při přesunu a oddělí certifikát MQTT od webu. Když druhé jméno není k dispozici, `MQTT_HOSTNAME` se nastaví na stejnou hodnotu jako `SJV_DOMAIN` a klienti se připojují na `<SJV_DOMAIN>:8883` (Traefik).
+**Změna 16. 12. 2026:** dříve plánované `mqtt.sjv.serveftp.org` DynDNS nepodporuje (vnořený hostname). Oficiální jméno je `sjv-mqtt.serveftp.org` (DNS A ověřeno z notebooku na stejnou veřejnou IP jako `sjv.serveftp.org`). R40 beze změny: TLS na Traefiku `:8883` → `sjv-mosquitto:1883`.
 
 ### Obnova certifikátů
 

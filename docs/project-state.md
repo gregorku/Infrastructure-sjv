@@ -65,6 +65,7 @@ Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto 
 - Edge: Traefik (file provider, bez `docker.sock`) + CrowdSec.
 - Data: PostgreSQL 19.0 + pgBackRest 2.60.1 — Compose ano; **`deploy.sh` nespouští**.
 - MQTT: Mosquitto 2.1.2 Alpine — Compose + conf + dynsec tooling; **`deploy.sh` nespouští**; VPS 16. 12. 2026: runtime Dynsec + `sjv-mosquitto` healthy (interní); veřejný MQTT/TLS neověřen.
+- Oficiální veřejné MQTT jméno: `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (ne `mqtt.sjv.serveftp.org`; DynDNS). Runtime `.env` na VPS k 16. 12. dokumentační etapou **nezměněn**.
 - Záloha A (VPS): `/docker-data/backups/infrastructure-sjv` — příprava + pgBackRest.
   Záloha B (PC): Restic → `rest-server` na `domaPcServer` (návrh E5/E6).
   **Snapshot ≠ úspěšná záloha; obnova na VPS/PC neověřena.**

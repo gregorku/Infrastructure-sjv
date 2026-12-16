@@ -1,21 +1,23 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-16 (K3 uzavření Mosquitto/Dynsec runtime + audit instalace) · Git HEAD (commitnutý základ na VPS) `5c1d13b` (docs po K2; následuje po funkčním K2 `8a0eb58`); dokumentace K3 v pracovním stromu **necommitnuta**.
+Kontrola: 2026-12-16 (MQTT hostname `sjv-mqtt.serveftp.org`) · Git HEAD `97be8de` (K3 docs) + necommitnutá změna hostname.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
 
 | | |
 | --- | --- |
-| Stav | HOTOVO · OTESTOVÁNO (statická kontrola + `git grep`) |
-| Pravidlo | Produkční FQDN nesmí být ve verzovaných souborech. `SJV_DOMAIN` / `MQTT_HOSTNAME` jsou jen názvy proměnných; hodnoty jen v runtime `.env` |
-| `.env.example` | `example.com` / `mqtt.example.com` (dokumentační; `check-env` je v produkci odmítne) |
-| Runtime `.env` | Ignorován Gitem (`.gitignore`: `.env`, `.env.bak-*`, `.env.tmp.*`, `.env.lock`); sledovaný je jen `.env.example` |
-| Render Traefik | `render_app` / `render_mqtt_tcp` berou výhradně `RUNTIME_ENV[SJV_DOMAIN]` a `RUNTIME_ENV[MQTT_HOSTNAME]` |
-| Audit 2026-12-15 | `git grep` / ripgrep přes tracked tree: **0** výskytů produkční veřejné domény; testy a docs používají `example.com` / `*.example.net` / `example.org`. Výskyty `sjv-mqtt` = **Docker síť**, ne hostname |
-| Statická pojistka | `test-static.sh` kontroluje absenci známé veřejné domény v checkoutu (řetězec sestavený po částech, aby samotný test soubor nenašel) |
-| Chybí | — (náhrady v Gitu nebyly potřeba) |
-| Další krok | Před commitem R40 znovu spustit static check; runtime domény doplnit jen na VPS |
+| Stav | HOTOVO · oficiální MQTT hostname zdokumentován 16. 12. 2026 |
+| Pravidlo | V **šablonách / Compose / skriptech / app** nesmí být produkční FQDN. Jediný konfigurační zdroj: `SJV_DOMAIN` / `MQTT_HOSTNAME` v runtime `.env`. Provozní dokumentace smí uvádět oficiální hodnoty |
+| Oficiální `MQTT_HOSTNAME` | `sjv-mqtt.serveftp.org` (nahrazuje plánované `mqtt.sjv.serveftp.org` — DynDNS nepodporuje vnořený hostname; DNS A ověřeno z notebooku na stejnou IP jako `sjv.serveftp.org`) |
+| `.env.example` | `example.com` / `mqtt.example.com` (dokumentační; `check-env` je v produkci odmítne) — **beze změny** |
+| Runtime `.env` | Ignorován Gitem; tuto etapu **neměníme** (správce doplní novou hodnotu na VPS + render Traefik) |
+| Render Traefik | `render_app` / `render_mqtt_tcp` berou výhradně `RUNTIME_ENV[SJV_DOMAIN]` a `RUNTIME_ENV[MQTT_HOSTNAME]` → `HostSNI` + LE |
+| Audit 2026-12-15 | `git grep` 0 hitů produkční zóny v celém tree (tehdy) |
+| Audit 2026-12-16 | `mqtt.sjv.serveftp.org` v Gitu **0** výskytů (nikdy nebylo v tracked souborech); nový FQDN jen v docs/INSTALLATION |
+| Statická pojistka | `test-static.sh`: produkční zóna zakázána v config/code; docs/INSTALLATION/README výjimka |
+| Chybí | Aktualizace runtime `.env` na VPS + `deploy.sh`/`reload.sh` (render `mqtt.yml`); veřejné MQTT/TLS E2E |
+| Další krok | Správce: `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` v runtime `.env` → render Traefik |
 
 ## 1. Základní infrastruktura
 

@@ -129,7 +129,7 @@ Skupiny v `.env.example`:
 | Skupina | Proměnné | Poznámka |
 | --- | --- | --- |
 | Identita stacku | `TZ`, `COMPOSE_PROJECT_NAME`, `DATA_DIR`, `BACKUP_LOCAL_DIR` | cesty dat a záloh |
-| Jména | `SJV_DOMAIN`, `MQTT_HOSTNAME` | v šabloně `example.com` a `mqtt.example.com`. V provozu se nahradí. Další `update-env.sh` existující jména nepřepíše |
+| Jména | `SJV_DOMAIN`, `MQTT_HOSTNAME` | v šabloně `example.com` a `mqtt.example.com`. **Oficiální MQTT:** `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (ne `mqtt.sjv.serveftp.org` — DynDNS nepodporuje vnořený hostname). Další `update-env.sh` existující jména nepřepíše |
 | Sítě | `DOCKER_*_SUBNET`, `DOCKER_*_GATEWAY` | čtyři rozsahy `172.20.0.0/24` až `172.23.0.0/24`, brány `.1` |
 | Proxy | `PROXY_PROTOCOL_MODE`, `PROXY_PROTOCOL_TRUSTED_IPS` | šablona má `haproxy` a `10.10.10.1/32`. Adresu je před spoléháním se na ni ověřit z provozu |
 | Traefik | `TRAEFIK_TLS_MODE`, `TRAEFIK_ACME_EMAIL`, `TRAEFIK_ADMIN_PUBLISH`, `ADMIN_IP_ALLOWLIST` | e-mail je `set_acme_email`, dokud není režim `local` |
@@ -173,7 +173,7 @@ Patička říká, že zbývá nahradit dokumentační hostname a zbylé `set_*` 
 
 ### Úprava `.env`
 
-Mezi `update-env.sh` a `check-env.sh` se v runtime souboru nahradí `example.com` a `mqtt.example.com` a doplní hodnoty, které skript nevygeneroval. `TRAEFIK_ACME_EMAIL` musí být skutečný kontakt, dokud `TRAEFIK_TLS_MODE` není `local`. `ADMIN_IP_ALLOWLIST` jsou privátní CIDR oddělené mezerou.
+Mezi `update-env.sh` a `check-env.sh` se v runtime souboru nahradí `example.com` a `mqtt.example.com` a doplní hodnoty, které skript nevygeneroval. Pro MQTT nastav `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (oficiální veřejné jméno; Traefik `HostSNI` + Let's Encrypt berou jen tuto proměnnou). `TRAEFIK_ACME_EMAIL` musí být skutečný kontakt, dokud `TRAEFIK_TLS_MODE` není `local`. `ADMIN_IP_ALLOWLIST` jsou privátní CIDR oddělené mezerou.
 
 ### `check-env.sh`
 

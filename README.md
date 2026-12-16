@@ -46,7 +46,7 @@ sudo ./scripts/rotate-traefik-logs.sh   # copytruncate access.log, bez Dockeru
 ## Pravidla repozitáře
 
 - Runtime `.env`, klíče, certifikáty ani data nepatří do Gitu. Hlídá to `.gitignore` a `test.sh`.
-- Veřejné domény jsou jen v runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). V Gitu zůstávají dokumentační hodnoty `example.com` a `mqtt.example.com`.
+- Konfigurační zdroj veřejných jmen je jen runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). Šablona má `example.com` / `mqtt.example.com`. Oficiální MQTT hostname a důvod změny: [docs/operations.md](docs/operations.md) / [docs/architecture.md](docs/architecture.md).
 - Do produkčního kontejneru patří jen runtime programy služby. Testovací a vývojové nástroje zůstávají na hostiteli nebo v `Dockerfile.test`. Matice je v [INSTALLATION.md](INSTALLATION.md#důležité-programy).
 - PostgreSQL je dlouhodobý zdroj pravdy; uchovávají se původní telegramy. ESP nešifruje AES klíče měřidel.
 - Dokumentace je česky, kód a komentáře anglicky, názvy souborů v `docs/` malými písmeny.

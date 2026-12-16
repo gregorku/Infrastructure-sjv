@@ -76,7 +76,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 
 1. `sudo ./scripts/init.sh` vytvoří adresáře a zkopíruje soubory stacku bez tajemství: `.env.example`, Compose, `configs/`, `postgresql/` a `backup/`. `.env` nevytváří. Shodný soubor při dalším běhu nepřepíše. Build context PostgreSQL je `/docker-data/stacks/infrastructure-sjv/postgresql`. Compose v `compose/40-postgresql.yml` má `context: ../postgresql`, takže po synchronizaci míří sem. Build context zálohy je `/docker-data/stacks/infrastructure-sjv/backup` a `compose/30-backup.yml` má `context: ../backup`. Datový adresář `/docker-data/infrastructure-sjv/postgresql` zůstává zvlášť a skript do něj tyto soubory nekopíruje.
 2. `sudo ./scripts/update-env.sh` vytvoří `.env` (práva 600), vygeneruje hesla a vypíše jména proměnných, které ještě obsahují `set_*` nebo dokumentační hostname.
-3. V `/docker-data/stacks/infrastructure-sjv/.env` nahraď `example.com` a `mqtt.example.com` skutečnými jmény a doplň zbylé `set_*`. Hodnoty piš bez uvozovek. Existující domény další běh `update-env.sh` nepřepíše.
+3. V `/docker-data/stacks/infrastructure-sjv/.env` nahraď `example.com` a `mqtt.example.com` skutečnými jmény a doplň zbylé `set_*`. Pro MQTT použij `MQTT_HOSTNAME=sjv-mqtt.serveftp.org`. Hodnoty piš bez uvozovek. Existující domény další běh `update-env.sh` nepřepíše.
 4. `sudo ./scripts/check-env.sh` musí skončit bez chyb. Varování (například chybějící vzdálená záloha) je třeba vědomě přijmout.
 5. `sudo ./scripts/create-dashboard-user.sh` uloží heslo dashboardu. Bez tohoto kroku se dashboard nepublikuje.
 6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí čtyři sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
@@ -106,7 +106,7 @@ Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepře
 | Proměnná | Kdy | Poznámka |
 | --- | --- | --- |
 | `SJV_DOMAIN` | před nasazením | uživatelská hodnota, platné DNS jméno. V šabloně je `example.com`. `check-env.sh` ho odmítne |
-| `MQTT_HOSTNAME` | před nasazením | uživatelská hodnota, platné DNS jméno. V šabloně je `mqtt.example.com`. Stejné jméno jako `SJV_DOMAIN`, nebo jiné jméno pro samostatný certifikát |
+| `MQTT_HOSTNAME` | před nasazením | **Oficiální produkční hodnota:** `sjv-mqtt.serveftp.org` (jediný konfigurační zdroj veřejného MQTT jména; Traefik `HostSNI` + LE). Šablona má `mqtt.example.com`. Dříve plánované `mqtt.sjv.serveftp.org` DynDNS účet nepodporuje (vnořený hostname). DNS A záznam nového jména ověřen z notebooku na stejnou veřejnou IP jako `sjv.serveftp.org`. Runtime `.env` na VPS tato etapa **nemění** — hodnotu doplní správce a znovu vykreslí Traefik (`deploy.sh` / `reload.sh`) |
 | `DOCKER_*_SUBNET`, `DOCKER_*_GATEWAY` | v šabloně, kategorie `user` | `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24`, `172.23.0.0/24`, brány `.1`. Bez překryvu navzájem ani s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`. Existující hodnotu sync ponechá |
 | `ADMIN_IP_ALLOWLIST` | před nasazením | privátní CIDR oddělené mezerou, nikdy `0.0.0.0/0` |
 | `TRAEFIK_ACME_EMAIL` | před `TRAEFIK_TLS_MODE=letsencrypt` | v režimu `local` může zůstat placeholder |

@@ -19,6 +19,14 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 ## Nejbližší úkoly
 
+### MQTT — Runtime `MQTT_HOSTNAME` na VPS
+
+- **Co:** V runtime `.env` nastavit `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (oficiální jméno; ne `mqtt.sjv.serveftp.org`). Pak `sudo ./scripts/check-env.sh` a `sudo ./scripts/reload.sh` (nebo `deploy.sh`) pro nový Traefik `HostSNI` + LE.
+- **Proč:** DynDNS nepodporuje vnořený hostname; DNS A nového jména už míří na stejnou veřejnou IP jako `sjv.serveftp.org`.
+- **Předem:** Výslovné zadání zásahu do runtime `.env` / renderu na VPS (tato dokumentační etapa runtime **nemění**).
+- **Hotovo když:** Runtime hodnota sedí; vykreslený `runtime/traefik/dynamic/mqtt.yml` obsahuje HostSNI pro `sjv-mqtt.serveftp.org`; LE žádost o cert.
+- **Ověření:** veřejné MQTT/TLS E2E je samostatný krok (zatím neověřeno).
+
 ### N1 — Diagnostika denní Restic zálohy na VPS
 
 - **Co:** Zjistit konkrétní příčinu selhání: chybějící `preparations/current`, obsah/práva přípravy, čitelnost `pgbackrest`/`preparations` v kontejneru, logy `sjv-backup`, stavové JSON.

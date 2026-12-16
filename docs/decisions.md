@@ -643,7 +643,7 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | **R37-O4** Persistence / API / ověření admin schválení rotace A→B; wire literály a technická idempotence | produkční serverová strana rotace (model „jen admin“ je v O3 §3a) |
 | **R37-O4** (implementace) Idempotentní `sjv_esp_instance_register_free` při již aktivní stejné vazbě D–V (U3 CHECK/`collector`, DEFINER registrace, P4 assert a BEFORE INSERT trigger jsou v migraci `0006`) | edge case první registrace / opakovaný uplink |
 | Kapacita VPS (`<CPU>`, `<RAM>`, disk). Kontejner `sjv-monitoring` má adresu `10.10.10.20` | E1, měření zátěže |
-| Zda DNS účet dovolí druhé veřejné jméno (`MQTT_HOSTNAME` jiné než `SJV_DOMAIN`) a jak se to jméno udržuje | E2, MQTT hostname |
+| ~~Zda DNS účet dovolí druhé veřejné jméno~~ | E2: ano jako **`sjv-mqtt.serveftp.org`** (ne vnořené `mqtt.sjv…`); DynDNS 16. 12. 2026 |
 | Upload domácí linky | odhad RTO před DR testem ve fázi 13 |
 | WireGuard rozhraní MikroTiku, LAN IP `domaPcServer`, porty `<P>` a `<P2>` | E5 |
 | SMTP účet | E7, notifikace |

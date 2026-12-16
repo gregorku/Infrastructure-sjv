@@ -438,10 +438,25 @@ static_test_repository() {
     t_check "no latest tag in .env.example or config.sh" test -z "${found}"
     [[ -z "${found}" ]] || printf '    %s\n' "${found}"
 
+    # Production DNS zone must not appear in templates, Compose, scripts, or app
+    # code. Operational docs may name the official SJV_DOMAIN / MQTT_HOSTNAME
+    # values; the only config source remains runtime .env (MQTT_HOSTNAME).
     local public_domain="serve"
     public_domain+="ftp.org"
-    found="$(grep -RInFi --exclude-dir=.git --exclude-dir=.test-tmp -- "${public_domain}" "${REPO_ROOT}" || true)"
-    t_check "the checkout contains no real public domain" test -z "${found}"
+    local path
+    found=""
+    while IFS= read -r path; do
+        found+="${path}"$'\n'
+    done < <(
+        grep -RInFi --exclude-dir=.git --exclude-dir=.test-tmp \
+            --exclude-dir=docs \
+            --exclude='INSTALLATION.md' \
+            --exclude='README.md' \
+            --exclude='test-static.sh' \
+            -- "${public_domain}" "${REPO_ROOT}" 2>/dev/null || true
+    )
+    found="${found%"$'\n'"}"
+    t_check "config and code contain no real public domain" test -z "${found}"
     [[ -z "${found}" ]] || printf '    %s\n' "${found}"
 }
 
