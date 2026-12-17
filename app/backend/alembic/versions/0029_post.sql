@@ -289,7 +289,10 @@ GRANT EXECUTE ON FUNCTION public.sjv_meter_daily_close_meter(bigint, date, text)
 
 -- Reading writers per the role table: the worker decodes radio telegrams and
 -- the API stores manual readings and corrections. No UPDATE or DELETE.
+-- SELECT (id) only: INSERT ... RETURNING id (to attach reading_provenance).
+-- No table-level SELECT on meter_readings for these roles.
 GRANT INSERT ON TABLE public.meter_readings TO sjv_worker, sjv_api;
+GRANT SELECT (id) ON TABLE public.meter_readings TO sjv_worker, sjv_api;
 GRANT INSERT ON TABLE public.reading_provenance TO sjv_worker, sjv_api;
 
 RESET ROLE;

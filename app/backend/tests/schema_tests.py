@@ -483,6 +483,28 @@ def main():
         )
         print("PASS collector denials")
 
+        reading_privs = conn.execute(
+            """
+            SELECT
+                has_table_privilege('sjv_worker', 'meter_readings', 'INSERT'),
+                has_table_privilege('sjv_worker', 'meter_readings', 'SELECT'),
+                has_column_privilege('sjv_worker', 'meter_readings', 'id', 'SELECT'),
+                has_column_privilege('sjv_worker', 'meter_readings', 'primary_value', 'SELECT'),
+                has_column_privilege('sjv_worker', 'meter_readings', 'measured_at', 'SELECT'),
+                has_column_privilege('sjv_worker', 'meter_readings', 'source_key', 'SELECT'),
+                has_column_privilege('sjv_worker', 'meter_readings', 'frame_hash', 'SELECT'),
+                has_table_privilege('sjv_worker', 'reading_provenance', 'INSERT'),
+                has_table_privilege('sjv_api', 'meter_readings', 'INSERT'),
+                has_column_privilege('sjv_api', 'meter_readings', 'id', 'SELECT'),
+                has_table_privilege('sjv_api', 'meter_readings', 'SELECT')
+            """
+        ).fetchone()
+        if reading_privs != (
+            True, False, True, False, False, False, False,
+            True,
+            True, True, False,
+        ):
+            fail(f"meter_readings writer privileges are {reading_privs}")
         meter_id, stream_id, ingest_source_id = conn.execute(
             """
             SELECT meters.id, source_streams.id, ingest_sources.id
@@ -518,6 +540,12 @@ def main():
                 """,
                 (reading_id, ingest_source_id),
             )
+        expect_sqlstate(
+            conn,
+            "sjv_worker",
+            "SELECT primary_value FROM meter_readings WHERE source_key = 'radio:worker-insert'",
+            "42501",
+        )
         print("PASS worker may insert meter_readings and reading_provenance")
 
         conn.execute("INSERT INTO devices (code, kind, status) VALUES ('ESP-SJV-002', 'esp32', 'active')")
