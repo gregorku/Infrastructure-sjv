@@ -1,4 +1,4 @@
-"""Device events index and collector heartbeat columns on devices.
+"""Device events lookup index (collector devices UPDATE stays last_seen_at only).
 
 Revision ID: 0023_device_events
 Revises: 0022_device_telemetry
