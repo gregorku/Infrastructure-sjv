@@ -26,7 +26,7 @@ from sqlalchemy import (
     Text,
     text,
 )
-from sqlalchemy.dialects.postgresql import CHAR, CITEXT, ExcludeConstraint, JSONB, TSTZRANGE
+from sqlalchemy.dialects.postgresql import CHAR, CITEXT, ExcludeConstraint, INET, JSONB, TSTZRANGE
 
 NAMING_CONVENTION = {
     "ix": "ix_%(table_name)s_%(column_0_name)s",
@@ -601,7 +601,7 @@ ingest_receipts = Table(
         name="tx_uptime_ms",
     ),
     _enum("device_attribution", ("authenticated", "mapped", "unattributed")),
-    _enum("message_kind", ("raw_wmbus", "decoded", "event", "heartbeat", "import_row")),
+    _enum("message_kind", ("raw_wmbus", "decoded", "event", "heartbeat", "telemetry", "import_row")),
     _enum("transport", ("mqtt", "https", "udp_dtls", "platform_api", "file_import")),
     _enum("time_source", ("boot_epoch", "device_clock", "server_only")),
     _enum(
@@ -643,7 +643,7 @@ ingest_message_keys = Table(
     Column("outcome", Text),
     Column("receipt_id", BigInteger),
     Column("receipt_partition_month", Date),
-    _enum("message_kind", ("telegram", "decoded", "event", "heartbeat", "import_row")),
+    _enum("message_kind", ("telegram", "decoded", "event", "heartbeat", "telemetry", "import_row")),
     _enum(
         "outcome",
         (
@@ -992,6 +992,9 @@ meter_daily_values = Table(
 # Keeper row: known meter only (meter_id). No meter_key identity (Q2).
 # source_raw_telegram_id / source_partition_month are soft provenance: hard FK
 # would block 24m raw retention while keepers live 36m with a copied frame.
+# Revision 0020 (D1): original_frame holds the received bytes including CRC
+# blocks; only CRC-valid format A/B frames are kept. day is the Prague calendar
+# day of anchor_at.
 raw_telegram_daily = Table(
     "raw_telegram_daily",
     metadata,
@@ -1006,7 +1009,14 @@ raw_telegram_daily = Table(
     Column("source_raw_telegram_id", BigInteger, nullable=False),
     Column("source_partition_month", Date, nullable=False),
     Column("capture_device_ids", ARRAY(BigInteger)),
+    Column("original_frame", LargeBinary, nullable=False),
+    Column("frame_format", Text, nullable=False),
+    Column("crc_included", Boolean, nullable=False),
     _enum("time_source", ("boot_epoch", "device_clock")),
+    _enum("frame_format", ("A", "B")),
+    CheckConstraint("crc_included", name="crc_included"),
+    CheckConstraint("octet_length(original_frame) > 0", name="original_frame"),
+    CheckConstraint("day = (anchor_at AT TIME ZONE 'Europe/Prague')::date", name="prague_day"),
     Index("ix_raw_telegram_daily_day", "day"),
     Index("ix_raw_telegram_daily_source_raw_telegram_id", "source_raw_telegram_id"),
 )
@@ -1081,6 +1091,7 @@ device_events = Table(
     Column("received_at", TZ, nullable=False),
     Column("payload", JSONB),
     CheckConstraint(_month.format(column="received_at"), name="partition_month"),
+    Index("ix_device_events_device_received", "device_id", "received_at"),
     postgresql_partition_by="RANGE (partition_month)",
 )
 
@@ -1096,4 +1107,534 @@ retention_log = Table(
     Column("row_count", BigInteger),
     CheckConstraint("result IN ('completed', 'deferred', 'failed')", name="result"),
     CheckConstraint("btrim(step) <> ''", name="step"),
+)
+
+# Revision 0022 (R41/M4): receiver telemetry samples, message_kind telemetry.
+# Full ingest identity is mandatory. receipt_id / receipt_partition_month are a
+# nullable soft reference: receipts and telemetry detach independently (36m).
+device_telemetry = Table(
+    "device_telemetry",
+    metadata,
+    Column("id", BigInteger, Identity(always=False), primary_key=True),
+    Column("partition_month", Date, primary_key=True),
+    Column("device_id", BigInteger, ForeignKey("devices.id", ondelete="RESTRICT"), nullable=False),
+    Column("ingest_source_id", BigInteger, ForeignKey("ingest_sources.id"), nullable=False),
+    Column("msg_key_namespace", Text, nullable=False),
+    Column("msg_key", Text, nullable=False),
+    Column("item_index", Integer, nullable=False),
+    Column("measured_at", TZ, nullable=False),
+    Column("received_at", TZ, nullable=False),
+    Column("instance_id", Text),
+    Column("boot_counter", BigInteger),
+    Column("uptime_ms", Numeric(20, 0)),
+    Column("time_source", Text, nullable=False),
+    Column("time_uncertainty_ms", Integer),
+    Column("payload", JSONB, nullable=False),
+    Column("receipt_id", BigInteger),
+    Column("receipt_partition_month", Date),
+    CheckConstraint(_month.format(column="received_at"), name="partition_month"),
+    CheckConstraint("btrim(msg_key_namespace) <> '' AND btrim(msg_key) <> ''", name="msg_key"),
+    CheckConstraint("item_index >= 0", name="item_index"),
+    CheckConstraint(
+        "boot_counter IS NULL OR (boot_counter >= 0 AND boot_counter <= 4294967295)",
+        name="boot_counter",
+    ),
+    CheckConstraint(
+        "uptime_ms IS NULL OR (uptime_ms >= 0 AND uptime_ms <= 18446744073709551615)",
+        name="uptime_ms",
+    ),
+    CheckConstraint(
+        "time_uncertainty_ms IS NULL OR time_uncertainty_ms >= 0",
+        name="time_uncertainty_ms",
+    ),
+    CheckConstraint("jsonb_typeof(payload) = 'object'", name="payload"),
+    CheckConstraint(
+        "(receipt_id IS NULL) = (receipt_partition_month IS NULL)",
+        name="receipt_pair",
+    ),
+    _enum("time_source", ("boot_epoch", "device_clock", "server_only")),
+    Index("ix_device_telemetry_device_measured", "device_id", "measured_at"),
+    Index(
+        "ix_device_telemetry_msg_key",
+        "ingest_source_id",
+        "msg_key_namespace",
+        "msg_key",
+        "item_index",
+    ),
+    Index("ix_device_telemetry_received_at_brin", "received_at", postgresql_using="brin"),
+    postgresql_partition_by="RANGE (partition_month)",
+)
+
+# Revision 0024 (D4): application RBAC. Roles are seeded by the migration;
+# permissions stay empty until the API defines its codes.
+roles = Table(
+    "roles",
+    metadata,
+    Column("code", Text, primary_key=True),
+    Column("description", Text),
+    Column("is_assignable", Boolean, nullable=False, server_default=text("false")),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    CheckConstraint("code ~ '^[a-z][a-z0-9_]*$'", name="code"),
+)
+
+permissions = Table(
+    "permissions",
+    metadata,
+    Column("code", Text, primary_key=True),
+    Column("description", Text),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    CheckConstraint("code ~ '^[a-z][a-z0-9_.:]*$'", name="code"),
+)
+
+role_permissions = Table(
+    "role_permissions",
+    metadata,
+    Column(
+        "role_code",
+        Text,
+        ForeignKey("roles.code", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column(
+        "permission_code",
+        Text,
+        ForeignKey("permissions.code", ondelete="RESTRICT"),
+        primary_key=True,
+    ),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Index("ix_role_permissions_permission_code", "permission_code"),
+)
+
+# Only roles with is_assignable = true may be granted (trigger in 0024).
+user_roles = Table(
+    "user_roles",
+    metadata,
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), primary_key=True),
+    Column("role_code", Text, ForeignKey("roles.code", ondelete="RESTRICT"), primary_key=True),
+    Column("granted_by", BigInteger, ForeignKey("users.id")),
+    Column("granted_at", TZ, nullable=False, server_default=text("now()")),
+    Index("ix_user_roles_role_code", "role_code"),
+)
+
+apartment_members = Table(
+    "apartment_members",
+    metadata,
+    _id(),
+    Column(
+        "apartment_id",
+        BigInteger,
+        ForeignKey("apartments.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+    Column("relation", Text, nullable=False),
+    Column("valid_from", Date, nullable=False),
+    Column("valid_to", Date),
+    Column("created_by", BigInteger, ForeignKey("users.id"), nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("ended_by", BigInteger, ForeignKey("users.id")),
+    Column("ended_at", TZ),
+    _enum("relation", ("owner", "co_owner", "representative")),
+    CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="valid_range"),
+    CheckConstraint("ended_by IS NULL OR ended_at IS NOT NULL", name="ended_by"),
+    ExcludeConstraint(
+        ("apartment_id", "="),
+        ("user_id", "="),
+        (text("daterange(valid_from, valid_to, '[)')"), "&&"),
+        using="gist",
+        name="ex_apartment_members_span",
+    ),
+    Index("ix_apartment_members_user_id", "user_id"),
+)
+
+# Append-only hash chain. Entity references carry no foreign keys so the audit
+# survives user anonymization and device retirement. prev_hash / row_hash and
+# occurred_at are set by the BEFORE INSERT trigger from revision 0024.
+audit_logs = Table(
+    "audit_logs",
+    metadata,
+    Column("id", BigInteger, Identity(always=True), primary_key=True),
+    Column("occurred_at", TZ, nullable=False, server_default=text("now()")),
+    Column("actor_kind", Text, nullable=False),
+    Column("actor_id", BigInteger),
+    Column("action", Text, nullable=False),
+    Column("entity_type", Text, nullable=False),
+    Column("entity_id", Text, nullable=False),
+    Column("before", JSONB),
+    Column("after", JSONB),
+    Column("reason", Text),
+    Column("ip", INET),
+    Column("request_id", Text),
+    Column("prev_hash", LargeBinary, nullable=False),
+    Column("row_hash", LargeBinary, nullable=False),
+    _enum("actor_kind", ("user", "device", "system")),
+    CheckConstraint("btrim(action) <> ''", name="action"),
+    CheckConstraint("btrim(entity_type) <> ''", name="entity_type"),
+    CheckConstraint(
+        "octet_length(prev_hash) = 32 AND octet_length(row_hash) = 32",
+        name="hash_length",
+    ),
+    Index("ix_audit_logs_entity", "entity_type", "entity_id"),
+    Index("ix_audit_logs_occurred_at", "occurred_at"),
+)
+
+# id is the SHA-256 of the session token; the token itself is never stored.
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("id", LargeBinary, primary_key=True),
+    Column("user_id", BigInteger, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("last_seen_at", TZ, nullable=False, server_default=text("now()")),
+    Column("expires_at", TZ, nullable=False),
+    Column("revoked_at", TZ),
+    Column("ip", INET),
+    Column("user_agent", Text),
+    CheckConstraint("octet_length(id) = 32", name="id"),
+    CheckConstraint("expires_at > created_at", name="expires_at"),
+    Index("ix_sessions_user_id", "user_id"),
+    Index("ix_sessions_expires_at", "expires_at"),
+)
+
+# D2: no automatic deletion.
+login_attempts = Table(
+    "login_attempts",
+    metadata,
+    _id(),
+    Column("attempted_at", TZ, nullable=False, server_default=text("now()")),
+    Column("email", CITEXT),
+    Column("user_id", BigInteger, ForeignKey("users.id")),
+    Column("ip", INET),
+    Column("success", Boolean, nullable=False),
+    Column("failure_reason", Text),
+    CheckConstraint("success = (failure_reason IS NULL)", name="failure_reason"),
+    Index("ix_login_attempts_email_attempted", "email", "attempted_at"),
+    Index("ix_login_attempts_ip_attempted", "ip", "attempted_at"),
+    Index("ix_login_attempts_user_id", "user_id"),
+)
+
+# D3: coverage groups inside a building.
+zones = Table(
+    "zones",
+    metadata,
+    _id(),
+    Column("building_id", BigInteger, ForeignKey("buildings.id", ondelete="RESTRICT"), nullable=False),
+    Column("name", Text, nullable=False),
+    Column("deleted_at", TZ),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    CheckConstraint("btrim(name) <> ''", name="name"),
+    Index(
+        "uq_zones_building_name",
+        "building_id",
+        "name",
+        unique=True,
+        postgresql_where=text("deleted_at IS NULL"),
+    ),
+)
+
+# Revision 0025: which source stream is authoritative for a meter over time.
+meter_source_assignments = Table(
+    "meter_source_assignments",
+    metadata,
+    _id(),
+    Column("meter_id", BigInteger, ForeignKey("meters.id", ondelete="RESTRICT"), nullable=False),
+    Column(
+        "source_stream_id",
+        BigInteger,
+        ForeignKey("source_streams.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("valid_from", TZ, nullable=False),
+    Column("valid_to", TZ),
+    Column(
+        "handover_from_reading_id",
+        BigInteger,
+        ForeignKey(
+            "meter_readings.id",
+            ondelete="RESTRICT",
+            name="fk_meter_source_assignments_handover_from",
+        ),
+    ),
+    Column(
+        "handover_to_reading_id",
+        BigInteger,
+        ForeignKey(
+            "meter_readings.id",
+            ondelete="RESTRICT",
+            name="fk_meter_source_assignments_handover_to",
+        ),
+    ),
+    Column("handover_status", Text, nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("created_by", BigInteger, ForeignKey("users.id"), nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    _enum("handover_status", ("initial", "pending", "verified", "admin_confirmed")),
+    CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="valid_range"),
+    CheckConstraint("btrim(reason) <> ''", name="reason"),
+    CheckConstraint(
+        "handover_status <> 'initial' OR handover_from_reading_id IS NULL",
+        name="initial_handover",
+    ),
+    CheckConstraint(
+        "handover_status <> 'verified' OR ("
+        "handover_from_reading_id IS NOT NULL AND handover_to_reading_id IS NOT NULL)",
+        name="verified_handover",
+    ),
+    ExcludeConstraint(
+        ("meter_id", "="),
+        (text("tstzrange(valid_from, valid_to, '[)')"), "&&"),
+        using="gist",
+        name="ex_meter_source_assignments_meter_span",
+    ),
+    Index("ix_meter_source_assignments_source_stream_id", "source_stream_id"),
+)
+
+# Revision 0026 (R41/M17, M18, N3). The current state row is never removed by
+# history retention. Raw provenance is soft (raw is kept 24m only).
+meter_diagnostic_state = Table(
+    "meter_diagnostic_state",
+    metadata,
+    Column("meter_id", BigInteger, ForeignKey("meters.id", ondelete="RESTRICT"), primary_key=True),
+    Column("last_received_at", TZ),
+    Column("last_crc_valid_at", TZ),
+    Column("last_decrypted_at", TZ),
+    Column("recognition_status", Text, nullable=False),
+    Column("measured_at", TZ),
+    Column("diagnostics", JSONB),
+    Column("extras", JSONB),
+    Column("source_raw_telegram_id", BigInteger),
+    Column("source_partition_month", Date),
+    Column(
+        "source_reading_id",
+        BigInteger,
+        ForeignKey("meter_readings.id", ondelete="RESTRICT"),
+    ),
+    Column("decoder_version", Text),
+    Column("updated_at", TZ, nullable=False, server_default=text("now()")),
+    _enum("recognition_status", ("decoded", "raw_uninterpreted", "unsupported", "invalid")),
+    CheckConstraint(
+        "(source_raw_telegram_id IS NULL) = (source_partition_month IS NULL)",
+        name="source_raw_pair",
+    ),
+    CheckConstraint(
+        "last_crc_valid_at IS NULL OR ("
+        "last_received_at IS NOT NULL AND last_crc_valid_at <= last_received_at)",
+        name="crc_anchor",
+    ),
+    CheckConstraint(
+        "last_decrypted_at IS NULL OR ("
+        "last_crc_valid_at IS NOT NULL AND last_decrypted_at <= last_crc_valid_at)",
+        name="decrypted_anchor",
+    ),
+    CheckConstraint(
+        "diagnostics IS NULL OR jsonb_typeof(diagnostics) = 'object'",
+        name="diagnostics",
+    ),
+    CheckConstraint("extras IS NULL OR jsonb_typeof(extras) = 'object'", name="extras"),
+)
+
+meter_diagnostic_history = Table(
+    "meter_diagnostic_history",
+    metadata,
+    _id(),
+    Column("meter_id", BigInteger, ForeignKey("meters.id", ondelete="RESTRICT"), nullable=False),
+    Column("measured_at", TZ, nullable=False),
+    Column("recorded_at", TZ, nullable=False, server_default=text("now()")),
+    Column("recognition_status", Text, nullable=False),
+    Column("diagnostics", JSONB),
+    Column("extras", JSONB),
+    Column("source_raw_telegram_id", BigInteger),
+    Column("source_partition_month", Date),
+    Column(
+        "source_reading_id",
+        BigInteger,
+        ForeignKey("meter_readings.id", ondelete="RESTRICT"),
+    ),
+    Column("decoder_version", Text),
+    _enum("recognition_status", ("decoded", "raw_uninterpreted", "unsupported", "invalid")),
+    CheckConstraint(
+        "(source_raw_telegram_id IS NULL) = (source_partition_month IS NULL)",
+        name="source_raw_pair",
+    ),
+    CheckConstraint(
+        "source_raw_telegram_id IS NOT NULL OR source_reading_id IS NOT NULL",
+        name="provenance",
+    ),
+    CheckConstraint(
+        "diagnostics IS NULL OR jsonb_typeof(diagnostics) = 'object'",
+        name="diagnostics",
+    ),
+    CheckConstraint("extras IS NULL OR jsonb_typeof(extras) = 'object'", name="extras"),
+    Index("ix_meter_diagnostic_history_meter_measured", "meter_id", "measured_at"),
+    Index("ix_meter_diagnostic_history_measured_at", "measured_at"),
+)
+
+# Revision 0027 (D3, R41/N1). Expected radio coverage of meters by receivers.
+# Precedence: a meter_device row for (meter_id, device_id) valid at time t
+# overrides any zone or building row for the same device at t, including
+# expected = false. Without an individual row, a zone row for a zone that
+# contains the meter applies, then a building row for the meter's building.
+# Rows of one subject (scope target + device) never overlap in time.
+meter_coverage_expectations = Table(
+    "meter_coverage_expectations",
+    metadata,
+    _id(),
+    Column("scope", Text, nullable=False),
+    Column("building_id", BigInteger, ForeignKey("buildings.id", ondelete="RESTRICT")),
+    Column("zone_id", BigInteger, ForeignKey("zones.id", ondelete="RESTRICT")),
+    Column("meter_id", BigInteger, ForeignKey("meters.id", ondelete="RESTRICT")),
+    Column("device_id", BigInteger, ForeignKey("devices.id", ondelete="RESTRICT"), nullable=False),
+    Column("expected", Boolean, nullable=False, server_default=text("true")),
+    Column("valid_from", TZ, nullable=False),
+    Column("valid_to", TZ),
+    Column("reason", Text),
+    Column("created_by", BigInteger, ForeignKey("users.id"), nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    _enum("scope", ("building", "zone", "meter_device")),
+    CheckConstraint(
+        "(scope = 'building' AND building_id IS NOT NULL AND zone_id IS NULL AND meter_id IS NULL) "
+        "OR (scope = 'zone' AND zone_id IS NOT NULL AND building_id IS NULL AND meter_id IS NULL) "
+        "OR (scope = 'meter_device' AND meter_id IS NOT NULL "
+        "AND building_id IS NULL AND zone_id IS NULL)",
+        name="scope_target",
+    ),
+    CheckConstraint("valid_to IS NULL OR valid_to > valid_from", name="valid_range"),
+    ExcludeConstraint(
+        ("building_id", "="),
+        ("device_id", "="),
+        (text("tstzrange(valid_from, valid_to, '[)')"), "&&"),
+        using="gist",
+        where=text("scope = 'building'"),
+        name="ex_meter_coverage_expectations_building",
+    ),
+    ExcludeConstraint(
+        ("zone_id", "="),
+        ("device_id", "="),
+        (text("tstzrange(valid_from, valid_to, '[)')"), "&&"),
+        using="gist",
+        where=text("scope = 'zone'"),
+        name="ex_meter_coverage_expectations_zone",
+    ),
+    ExcludeConstraint(
+        ("meter_id", "="),
+        ("device_id", "="),
+        (text("tstzrange(valid_from, valid_to, '[)')"), "&&"),
+        using="gist",
+        where=text("scope = 'meter_device'"),
+        name="ex_meter_coverage_expectations_meter_device",
+    ),
+    Index("ix_meter_coverage_expectations_device_id", "device_id"),
+)
+
+# Revision 0028 (R41/M2, M3, M9, M13, N2).
+alert_rules = Table(
+    "alert_rules",
+    metadata,
+    _id(),
+    Column("code", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("severity", Text, nullable=False),
+    Column("enabled", Boolean, nullable=False, server_default=text("true")),
+    Column("params", JSONB, nullable=False, server_default=text("'{}'::jsonb")),
+    Column("notify_on_resolve", Boolean, nullable=False, server_default=text("false")),
+    Column(
+        "resolved_retention",
+        Interval,
+        nullable=False,
+        server_default=text("'12 months'::interval"),
+    ),
+    Column("description", Text),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("updated_at", TZ, nullable=False, server_default=text("now()")),
+    _enum("severity", ("info", "warning", "critical")),
+    CheckConstraint("btrim(code) <> ''", name="code"),
+    CheckConstraint("btrim(kind) <> ''", name="kind"),
+    CheckConstraint("jsonb_typeof(params) = 'object'", name="params"),
+    CheckConstraint("resolved_retention > interval '0'", name="resolved_retention"),
+    Index("uq_alert_rules_code", "code", unique=True),
+)
+
+# One unresolved instance per fingerprint. The trigger link to a device event
+# or diagnostic row is soft because those tables have their own retention.
+alert_instances = Table(
+    "alert_instances",
+    metadata,
+    _id(),
+    Column("rule_id", BigInteger, ForeignKey("alert_rules.id", ondelete="RESTRICT"), nullable=False),
+    Column("subject_kind", Text, nullable=False),
+    Column("device_id", BigInteger, ForeignKey("devices.id", ondelete="RESTRICT")),
+    Column("meter_id", BigInteger, ForeignKey("meters.id", ondelete="RESTRICT")),
+    Column("fingerprint", Text, nullable=False),
+    Column("state", Text, nullable=False, server_default=text("'open'")),
+    Column("opened_at", TZ, nullable=False, server_default=text("now()")),
+    Column("last_seen_at", TZ, nullable=False, server_default=text("now()")),
+    Column("acked_at", TZ),
+    Column("acked_by", BigInteger, ForeignKey("users.id")),
+    Column("resolved_at", TZ),
+    Column("resolved_by", BigInteger, ForeignKey("users.id")),
+    Column("suppressed_until", TZ),
+    Column("context", JSONB),
+    Column("device_event_id", BigInteger),
+    Column("device_event_partition_month", Date),
+    Column("diagnostic_history_id", BigInteger),
+    _enum("subject_kind", ("device", "meter", "system")),
+    _enum("state", ("open", "acked", "resolved")),
+    CheckConstraint(
+        "(subject_kind = 'device' AND device_id IS NOT NULL AND meter_id IS NULL) "
+        "OR (subject_kind = 'meter' AND meter_id IS NOT NULL AND device_id IS NULL) "
+        "OR (subject_kind = 'system' AND device_id IS NULL AND meter_id IS NULL)",
+        name="subject_target",
+    ),
+    CheckConstraint("btrim(fingerprint) <> ''", name="fingerprint"),
+    CheckConstraint("(state = 'resolved') = (resolved_at IS NOT NULL)", name="resolved_at"),
+    CheckConstraint("state <> 'acked' OR acked_at IS NOT NULL", name="acked_at"),
+    CheckConstraint(
+        "(device_event_id IS NULL) = (device_event_partition_month IS NULL)",
+        name="device_event_pair",
+    ),
+    CheckConstraint("context IS NULL OR jsonb_typeof(context) = 'object'", name="context"),
+    Index(
+        "uq_alert_instances_open_fingerprint",
+        "fingerprint",
+        unique=True,
+        postgresql_where=text("state <> 'resolved'"),
+    ),
+    Index("ix_alert_instances_rule_id", "rule_id"),
+    Index(
+        "ix_alert_instances_resolved_at",
+        "resolved_at",
+        postgresql_where=text("state = 'resolved'"),
+    ),
+)
+
+notifications = Table(
+    "notifications",
+    metadata,
+    _id(),
+    Column(
+        "alert_instance_id",
+        BigInteger,
+        ForeignKey("alert_instances.id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    Column("kind", Text, nullable=False),
+    Column("recipient", Text, nullable=False),
+    Column("subject", Text, nullable=False),
+    Column("body", Text, nullable=False),
+    Column("status", Text, nullable=False, server_default=text("'pending'")),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("last_error", Text),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("sent_at", TZ),
+    _enum("kind", ("alert_opened", "alert_resolved", "alert_reminder")),
+    _enum("status", ("pending", "sent", "failed")),
+    CheckConstraint("btrim(recipient) <> ''", name="recipient"),
+    CheckConstraint("attempts >= 0", name="attempts"),
+    CheckConstraint("(status = 'sent') = (sent_at IS NOT NULL)", name="sent_at"),
+    Index("ix_notifications_alert_instance_id", "alert_instance_id"),
+    Index(
+        "ix_notifications_pending",
+        "created_at",
+        postgresql_where=text("status = 'pending'"),
+    ),
 )

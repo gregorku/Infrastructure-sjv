@@ -114,6 +114,13 @@ K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m
 - Simulátor zařízení. Fragmenty a transporty ACRIOS se v této fázi neimplementují. Tabulky pro ně už z fáze 4 jsou.
 - Hotovo, když projdou všechny testy deduplikace, času a idempotence z [data-ingestion.md](data-ingestion.md#testy), které se týkají ESP a společného kontraktu. Patří k nim paralelní transakce, pozdní doručení přes hranici měsíce, broker držící dávku během výpadku collectoru a opakované odeslání se stejným `captured_at_est`.
 
+### 5b. R7 filtrace a R39 denní historie (závazný cíl dokumentace)
+
+- **R7:** neznámá / nepovolená měřidla reject bez uložení (současný `meter_ingress_filter`); doplnit M-field + manufacturer v allowlistu; **nezavádět** unknown radio evidence / reprocess.
+- **R39 dešifrované:** provozní close/carry-forward (`meter_daily_values`), reading→enqueue, PG IT M3, web rozlišení `observed` / `carried_forward` / `measured_at`; spotřeba = rozdíl stavů.
+- **R39 raw:** CRC gate → writer `raw_telegrams` / výběr do `raw_telegram_daily` (poslední platný / den); ověřit uložení originálu včetně CRC vs `canonical_frame`; retence keepra **36 měsíců** (M4); záloha přes stávající pgBackRest/Restic.
+- Bez nových MQTT topics; nové tabulky jen pokud analysis v [database-design.md](database-design.md) prokáže nutnost (keeper a MDV už existují).
+
 ### 6. Dekódování (PoC na skutečných datech)
 
 - Worker s `decode_queue`, volání wmbusmeters, obálkové šifrování klíčů AES.
@@ -146,8 +153,24 @@ K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m
 
 ### 9. Monitoring a notifikace
 
-- Offline detekce zařízení, alarmy `queue_overflow`, `boot_regression` a `clock_skew`, mlčení přiřazeného streamu, věrohodnost odečtů, přehled stavu záloh v administraci.
-- Metrologické termíny notifikace nezakládají. `valid_until` se nepočítá, lhůta se neodvozuje a prošlý ani blížící se termín upozornění nevytvoří. Sledování těchto termínů zůstává u SJV mimo systém. Ostatní provozní notifikace této fáze zůstávají.
+Schválený balík [R41](decisions.md) (M1–M18, N1–N5). R7, R31, R36, R37-O2, R39 a MQTT topics/envelope beze změny. Implementace v podetapách:
+
+| Etapa | Obsah | Závislosti |
+| --- | --- | --- |
+| **E0** | Schválení R41 (hotovo dokumentací) | — |
+| **E1** | Enum `telemetry` + migrace `device_telemetry` (plná identita M4) | E0; nezávislé na R39 M4 |
+| **E2** | Collector: heartbeat → `devices`/`device_boots`; zápis `device_events` (katalog N4) | E1 |
+| **E3** | `meter_coverage_expectations` + admin (N1) | E0; meters/devices/buildings |
+| **E4** | `meter_diagnostic_*` + kotvy M17 + stavy M18 (R7/R39; bez neomezeného raw) | E0; dekód známých; E3 pro `meter_silent` |
+| **E5** | `alert_rules` / `alert_instances` (M9–M11, N2); **bez** auto-alertu na ESP frontu | E2; pro silence i E3(+E4) |
+| **E6** | `notifications` + SMTP + povinné `alert_instance_id` + recovery flag | E5 |
+| **E7** | Admin API/UI (jen admin; anomaly→alert) | E5–E6 |
+| **E8** | Retence/maintenance + záloha nových objektů | DDL E1–E6 |
+| **E9** | R39 M4 (36 m denní raw) — **vlastní větev**; E1–E3 na ni nečekají; dlouhodobý M17 UX ano | R39 plán |
+
+- Offline detekce přijímače, taxonomie `meter_silent` / `receiver_offline` / `uplink_degraded` / `decode_failed` / baterie (M9), věrohodnost odečtů, přehled záloh v administraci.
+- Automatické alerty na růst ESP fronty se **nezavádějí** (M11). Heartbeat smí frontu reportovat. Návrhové eventy jako `boot_regression` / `clock_skew` jen po zařazení do katalogu N4 a alert rules.
+- Metrologické termíny notifikace nezakládají (R31/M15). `valid_until` se nepočítá v technických alertech.
 - Worker odesílá frontu `notifications`, až bude SMTP. Do té doby přehled v administraci a nenulový kód `backup-status.sh`.
 
 ### 10. Produkční TLS pro MQTT

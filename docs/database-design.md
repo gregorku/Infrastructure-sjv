@@ -20,7 +20,7 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 | Identita koncentrátoru | `devices`, `device_external_ids`, `ingest_sources` | kdo přijal / kdo doručil |
 | Identita měřidla | `meters`, `meter_external_ids`, `meter_key` | ke kterému měřidlu patří |
 | Normalizované odečty | `meter_readings` + `reading_provenance` | trvalá projekce spotřeby |
-| Denní historie (R39) | `meter_daily_values` + close/consumer (`0008`–`0011`) | poslední platná / převzatá za den; kód M3 ano, PG IT NEOVĚŘENO |
+| Denní historie (R39) | `meter_daily_values` + `raw_telegram_daily` + close (`0008`–`0011`) | dešifrované trvale + carry-forward; raw poslední/den 36m; unknown radio **ne** |
 | Audit | `audit_logs`, opravy | kdo změnil projekci |
 
 **Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011` (M1–M3, commit `d6b219b`); PG IT M3 **NEOVĚŘENO**; writer reading→enqueue chybí; `raw_telegrams` v SQL drží unikáty 24 měsíců místo „poslední za den / 36 měsíců“ (M4); evaluator zatím `raw_telegrams` nezapisuje. Detaily: [data-contract.md](data-contract.md).
@@ -123,7 +123,7 @@ Pravidlo vynucuje repozitářová vrstva backendu jedním společným predikáte
 
 `id`, `manufacturer_code char(3)`, `wmbus_id char(8)`, `wmbus_version smallint`, `wmbus_type smallint`, `meter_key bytea UNIQUE` (M + A pole, 8 B), `driver`, `model` (volitelný text), `medium` (`cold_water`, `hot_water`, `heat`, `heat_cost_allocator`), `primary_register`, `unit`, `aes_key_enc bytea NULL`, `aes_key_fingerprint NULL`, `dedup_window interval NULL`, `max_flow_per_hour numeric NULL`, `status` (`active`, `retired`), `note`
 
-- Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace (import / ruční) ověří vazbu nameplate ↔ W-MBus ID. **Příjem** povolí jen měřidlo s `status = active` a otevřenou instalací (`meter_installations.removed_at IS NULL`) — viz `sjv_ingest.meter_ingress_filter`. Neznámé / historické (vyměněné) ID se odmítne před ingestem; **bez** zápisu do `raw_telegrams`, `meters`, `meter_external_ids`, `unknown_meter_sightings`. Agregované počty odmítnutí bez identity. Výměna nemaže starý řádek `meters`; jen ukončí instalaci a tím i oprávnění k příjmu.
+- Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace (import / ruční) ověří vazbu nameplate ↔ W-MBus ID (`manufacturer_code` + `wmbus_id`). **Příjem (2. stupeň, R7):** známá + `active` + otevřená instalace → standardní odečty; **neznámá / nepovolená ID se odmítnou a do DB se neukládají** (žádná evidence unknown radio, žádný reprocess). ESP/přijímač filtruje jen výrobce (1. stupeň). Kód: `meter_ingress_filter` reject před TX1. Výměna nemaže starý řádek `meters`; jen ukončí instalaci a tím i oprávnění k příjmu.
 - `aes_key_enc` je obálka AES klíče měřidla, ne odečet. Formát verze `0x01` je jeden bajt verze, 12 bajtů nonce, ciphertext a 16bajtový tag AES-256-GCM z knihovny `cryptography`. AAD je bajt verze. Klíč měřidla má 16 nebo 32 bajtů. Formát se nemění.
 - `aes_key_fingerprint` ve schématu zůstává a aplikace do něj nezapisuje. Obyčejný hash klíče by umožnil slovníkové ověření. HMAC by potřeboval další tajemství, jeho zálohu a pravidlo rotace. Sloupec se proto neplní a schéma se kvůli tomu nemění.
 - Odečty v `meter_readings` ani ostatní provozní sloupce se tímto KEK nešifrují. Zálohu šifruje Restic heslem `restic-key-password`. To je jiné tajemství než `app-kek`. Bez `app-kek` obálku klíče nerozbalí ani obnovená databáze.
@@ -541,8 +541,9 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 **Současný návrh/SQL:** unikátní telegramy (dedup v okně) v měsíčních partitions s retencí **24 měsíců** kotvy; denní výběr / 36 měsíců **není**. To je **nesoulad** — kód se nemění ([decisions.md](decisions.md) R39, [data-contract.md](data-contract.md)).
 
 - `PRIMARY KEY (id, partition_month)`
-- Telegramy neznámých měřidel se do této tabulky neukládají ([data-ingestion.md](data-ingestion.md)).
+- **R7:** řádky jen pro **evidovaná** měřidla po úspěšném ingressu. Neznámá ID se sem (ani jinam) neukládají.
 - Řádek vznikne jen ze skutečného wM-Bus rámce. JSON, CSV ani odpověď API sem nepatří a fiktivní rámec se pro ně nevytváří.
+- **R39 cíl:** dlouhodobá denní evidence je `raw_telegram_daily` (poslední platný telegram dne / 36 měsíců), ne nekonečná sada unikátů v `raw_telegrams`.
 - `canonical_frame` je kanonická podoba po ověření CRC. Původní bajty obálky jsou v `ingest_payloads`, vyříznutý rámec na příjmu. Kanonická podoba původní data nenahrazuje.
 - `needs_review` a `ambiguous` rámec ukládají a do `decode_queue` ho nedávají. `ambiguous` se nepřipojí k staršímu telegramu se stejným `access_number` a `frame_hash`. Starší řádek se kvůli němu nemění. Osmibitové `access_number` se ve 60 dnech přetočí, takže shoda mimo `dedup_window` není důkaz stejného vysílání.
 
@@ -620,7 +621,7 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 `meter_key`, `first_seen_at`, `last_seen_at`, `sighting_count`, `last_device_id`, `last_rssi`
 
 - `PRIMARY KEY (meter_key)`
-- **Legacy R7.** Striktní rádiový filtr (`sjv_ingest.meter_ingress_filter`) **nepoužívá** tuto tabulku pro neznámé W-MBus ID — žádný per-ID zápis. Tabulka zůstává ve schématu (granty/retence), dokud nebude samostatně zrušena migrací. Rámce neznámých měřidel se neukládají.
+- **R7 (schváleno):** radio neznámá měřidla se **neukládají** — ani sem, ani do raw/ingest. Tabulka zůstává ve schématu (legacy granty/retence 90 dní), dokud nebude samostatně zrušena; **nové plnění z radio ingressu se nezavádí.** Reprocess neznámých není cíl.
 
 ### `decoded_observations` (měsíční partitions, 24 měsíců)
 
@@ -704,49 +705,64 @@ Postup v jedné transakci:
 
 ### `meter_daily_values` (bez partitioningu, trvale)
 
-`meter_id`, `day date` (`Europe/Prague`), `first_value`, `first_at`, `last_value`, `last_at`, `reading_count`, `stream_ids smallint[]`, `flags text[]`, `computed_at`
+**DDL (migrace `0008`, metadata):** `PRIMARY KEY (meter_id, day)`; `value numeric NOT NULL`; `value_origin` (`observed` \| `carried_forward`); `quality` (`valid`); `source_reading_id → meter_readings`; `carried_from_day` (NULL u observed; `< day` u carried_forward); `measured_at` (čas skutečného měření); `unit`, `quantity`; `computed_at`; `computation_reason`; `row_version`.
 
-- `PRIMARY KEY (meter_id, day)`
-- Počítá se z efektivní řady, tedy jen z kumulativních hodnot přiřazených streamů. V den přechodu zdroje obsahuje hraniční hodnoty obou streamů téhož počítadla a příznak `source_handover`.
-- Přepočet spouští opravy, přechody zdroje a změny instalací (`maintenance.sh` a worker). Po výměně se denní hodnoty počítají znovu uvnitř každého měřidla. Hranice mezi starým `final_value` a novým `initial_value` do rozdílu nevstupuje.
+- Kalendářní den v `Europe/Prague`.
+- Počítá se z efektivní řady (přiřazené streamy). Přepočet: fronta `meter_daily_recompute_requests` + close (`0011`, Q11 A / Q12). Po výměně přepočet uvnitř měřidla; hranice `final_value`/`initial_value` do spotřeby nevstupuje (R31).
 
-#### Závazná pravidla denní historie pro web (R39)
+#### Závazná pravidla denní historie (R39) — dešifrovaná data
 
-Cíl uživatelského zobrazení (ne hodinový průběh):
-
-1. Jedna denní hodnota na měřidlo a kalendářní den = **poslední platná** hodnota toho dne.
-2. Uchování **bez časového omezení**.
+1. Jedna hodnota / měřidlo / den = **poslední platná** toho dne; více platných → poslední.
+2. Uchování **bez časového omezení**; pravidelná záloha s DB.
 3. Žádné hodinové řady pro web.
-4. Den bez nového platného odečtu → **převzatá** poslední známá platná hodnota (carry-forward); **nesmí** být nula jako náhrada chybějícího odečtu.
-5. Převzatá hodnota MUST být odlišitelná od **nově přijatého** odečtu (původ + kvalita).
-6. Neplatný telegram / neplatný odečet MUST NOT přepsat poslední platnou hodnotu.
-7. Spotřeba z denních hodnot MUST NOT vytvářet falešné skoky (včetně výměn dle R31).
+4. Den bez nového platného odečtu → **carry-forward** poslední známé platné hodnoty (`value_origin = carried_forward`); ne nula; ne falešný řádek, pokud měřidlo ještě nikdy nemělo platnou hodnotu.
+5. Převzatá ≠ nové měření: `value_origin`, `carried_from_day`, `measured_at` (datum posledního skutečného měření) vs `day` (datum denního záznamu).
+6. Neplatný telegram / CRC / odečet MUST NOT přepsat platnou denní hodnotu.
+7. **Spotřeba** = rozdíl stavů na hranicích období, **ne** součet denních stavů. Statistiky ze souvislé denní řady (včetně převzatých dnů).
+8. Web zobrazí poslední známou hodnotu i při nekomunikaci měřidla v daný den.
 
-**Pojmy:** poslední platná hodnota · nově přijatý odečet · hodnota převzatá z předchozího dne — nesměšovat.
+Detail: [decisions.md](decisions.md) R39. Stav implementace: schema M1–M3 ano; PG IT M3 NEOVĚŘENO; writer reading→enqueue chybí.
 
-**Stav schema vs tento návrh (2026-12-03):** `meter_daily_values` od `0008`; fronta `0009`; close + consumer od `0011` (M3, kód; PG IT NEOVĚŘENO). Sloupcový návrh výše může být úplnější než aktuální DDL — detail v [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Závazná pravidla R39 výše se nemění ([decisions.md](decisions.md) R39; Q11 A).
+### `raw_telegram_daily` (bez partitioningu; retence cílově 36 měsíců — R39 M4)
+
+**DDL (`0010`):** `PRIMARY KEY (meter_id, day)`; `canonical_frame bytea NOT NULL`; `frame_hash`; `access_number`; `time_source`; `anchor_at`; `first_server_received_at`; soft provenience `source_raw_telegram_id` + `source_partition_month` (bez tvrdého FK na `raw_telegrams`, aby 24m mazání raw neblokovalo keepra); `capture_device_ids`. Jen známé `meter_id` (FK na `meters`).
+
+Účel: **poslední přijatý platný** původní telegram dne jako důkazní podklad (reklamace), bez dešifrování. Odděleno od `meter_daily_values`.
+
+#### Analýza schématu vs závazná pravidla (bez migrace v tomto úkolu)
+
+| Požadavek | Stav schématu |
+| --- | --- |
+| Denní unikátnost měřidla (dešifrovaná) | **OK** — PK `(meter_id, day)` na `meter_daily_values` |
+| Denní unikátnost raw | **OK** — PK `(meter_id, day)` na `raw_telegram_daily` |
+| Nahrazení novější hodnotou / souběh | **Částečně** — close + `row_version` + fronta; provozní ověření a reading→enqueue chybí |
+| Carry-forward + odlišení | **OK ve DDL** — `value_origin`, `carried_from_day`, `measured_at` |
+| Oddělení raw vs dešifrované | **OK** — dvě tabulky |
+| Původní telegram včetně CRC | **Mezera** — keeper má `canonical_frame` (normalizovaný); důkazní „včetně CRC“ může vyžadovat sloupec originálu (ne nutně nová tabulka) |
+| CRC gate před platným raw | **Mezera** — `wmbus_crc` v kódu, nezapojeno do writeru |
+| Retence raw 36 měsíců | **Mezera** — M4; SQL `raw_telegrams` stále 24m unikáty |
+| Evidence unknown radio | **Není cíl** — nezavádět; reject bez uložení (R7) |
+| Záloha denní historie | **OK koncepčně** — trvalé tabulky v pgBackRest / Restic; provozní ověření zálohy otevřené |
 
 ## Provoz a audit
 
 ### `device_telemetry` (měsíční partitions, 36 měsíců)
 
-Normalizovaná provozní telemetrie zařízení. Tabulka je obecná, nikoli pouze bateriová; `payload` může nést napájení, signál, teplotu nebo jiné hodnoty společného kontraktu.
+Normalizovaná provozní telemetrie **přijímače** (R36). Tabulka je obecná, nikoli pouze bateriová; `payload` může nést napájení, signál, teplotu nebo jiné hodnoty společného kontraktu. Není to diagnostika měřidel (R41/M7).
 
-`id`, `partition_month`, `device_id`, `msg_key`, `measured_at`, `received_at`, `instance_id`, `boot_counter`, `uptime_ms`, `time_source`, `time_uncertainty_ms`, `payload jsonb`
+`id`, `partition_month`, `device_id`, `ingest_source_id`, `msg_key_namespace`, `msg_key`, `item_index`, `measured_at`, `received_at`, `instance_id`, `boot_counter`, `uptime_ms`, `time_source`, `time_uncertainty_ms`, `payload jsonb`, volitelně nullable `receipt_id`, `receipt_partition_month`
 
 - `PRIMARY KEY (id, partition_month)`.
 - `partition_month` je první den měsíce `received_at` v UTC a `CHECK` vyžaduje shodu s tímto měsícem.
-- `device_id → devices` je povinná autentizovaná identita zdroje. `msg_key` je pouze zkopírovaná hodnota z položky; sama není úplnou identitou položky.
+- `device_id → devices` je povinná autentizovaná identita zdroje.
+- **R41/M4:** řádek MUST nést úplnou stabilní identitu `(ingest_source_id, msg_key_namespace, msg_key, item_index)` konzistentně s `ingest_message_keys`. Deduplikace položky zajišťuje pouze keys (R20/R36), ne unikát na telemetrii. Nullable soft odkaz `(receipt_id, receipt_partition_month)` je povolen bez tvrdého retenčního řetězení na 36m partitions receipts.
 - `measured_at` je čas měření v UTC; `received_at` je skutečný čas příjmu. `time_source` používá `boot_epoch`, `device_clock` nebo `server_only`.
 - `instance_id`, `boot_counter` a `uptime_ms` jsou reference zařízení, pokud je zařízení poskytlo. `time_uncertainty_ms` je nezáporná nejistota odhadu.
-- Jeden řádek představuje jeden kompletní telemetrický vzorek zařízení. `payload` může obsahovat současně skupiny `power`, teploty, signálu i dalších stavových hodnot; nový sloupec `kind` se pro tyto skupiny nezavádí. `message_kind = telemetry` označuje ingestovanou položku a její cestu přes společný ingest. `payload` obsahuje normalizované hodnoty kontraktu, nikoli tajemství.
-- `CHECK` vyžaduje `received_at` a `measured_at`, nezáporné `uptime_ms` a `time_uncertainty_ms`, povolený `time_source` a objektový `payload` (`jsonb_typeof(payload) = 'object'`). `msg_key` nesmí být prázdný.
-- Indexy: `(device_id, measured_at)` a BRIN na `received_at`. Unikátnost položky zajišťuje pouze `ingest_message_keys` s `item_index`.
-- Cizí klíč na `devices` je `ON DELETE RESTRICT`. Cizí klíč na retenční payload se nepřidává, protože payloady mají odlišnou životnost.
+- Jeden řádek představuje jeden kompletní telemetrický vzorek zařízení. `payload` může obsahovat současně skupiny `power`, teploty, signálu i dalších stavových hodnot; nový sloupec `kind` se pro tyto skupiny nezavádí. `message_kind = telemetry` označuje ingestovanou položku. `payload` obsahuje normalizované hodnoty kontraktu, nikoli tajemství.
+- Indexy: `(device_id, measured_at)`, `(ingest_source_id, msg_key_namespace, msg_key, item_index)` a BRIN na `received_at`.
+- Cizí klíč na `devices` je `ON DELETE RESTRICT`. Cizí klíč na retenční payload se nepřidává.
 
-`sjv_collector` a `sjv_api` vkládají pouze přes společný ingestovací postup, `sjv_readonly` smí číst a `sjv_maintenance` spravuje partitions a retenci. Žádná aplikační role nemá `UPDATE` ani `DELETE` provozních řádků.
-
-Společný ingest nejprve vytvoří `ingest_payload_items` a po vyhodnocení `ingest_receipts`; teprve z úspěšně zpracované položky vzniká řádek `device_telemetry`. Současný návrh nemá v `device_telemetry` sloupce `(ingest_source_id, msg_key_namespace, item_index)` ani složený odkaz `(receipt_id, receipt_partition_month)`. Proto `msg_key` a `device_id` dovolují pouze obsahovou korelaci, ne jednoznačnou relační vazbu na `ingest_receipts`, zejména při transportním namespace. Přidání takové vazby by muselo být samostatně rozhodnuto s ohledem na 36měsíční retenci obou tabulek; R36 ji zatím neschvaluje.
+`sjv_collector` a `sjv_api` vkládají pouze přes společný ingestovací postup, `sjv_readonly` smí číst a `sjv_maintenance` spravuje partitions a retenci. Žádná aplikační role nemá `UPDATE` ani `DELETE` provozních řádků. **Migrace `device_telemetry` zatím není** (R36/R41 dokumentační cíl).
 
 ### `device_events` (měsíční partitions, 12 měsíců)
 
@@ -756,14 +772,46 @@ Společný ingest nejprve vytvoří `ingest_payload_items` a po vyhodnocení `in
 - `partition_month` je první den měsíce `received_at` v UTC. `CHECK` jiný měsíc odmítne. `occurred_at` smí chybět a smí ležet v jiném měsíci. Měsíc partition neurčuje.
 - `FOREIGN KEY (device_id) REFERENCES devices`. Zařízení se nemažou, jen vyřazují.
 - Heartbeat aktualizuje `devices` a `device_boots`. Do událostí se zapíše jen změna stavu a hodinový vzorek. Nová verze firmware založí řádek `device_firmware_history`. Původní tělo heartbeatu je v `ingest_payloads` a má příjem `message_kind = heartbeat`, odečet nezakládá.
-- `device_events` není tabulka pro každý telemetrický vzorek. Významné změny a alarmy používají druhy `battery_low`, `battery_critical`, `power_source_changed`, `charging_changed` a `battery_sensor_fault`.
-- Alarm vyhodnocuje centrálně VPS až po COMMIT telemetrie. Prahy nejsou v tomto návrhu určeny; závisí na chemii a zapojení baterie, vyžadují hysterézi a potlačení opakovaných notifikací.
+- **R41/M1:** `device_events` jsou provozní **fakta**, ne lifecycle ticketu. Není tabulka pro každý telemetrický vzorek.
+- **R41/N4:** `kind` má dokumentovaný katalog povolených hodnot (např. `battery_low`, `battery_critical`, `power_source_changed`, `charging_changed`, `battery_sensor_fault` a další schválené). Rozšíření katalogu bez zásadní změny schématu (`kind` text). Neznámé `kind` MUST NOT být tiše mapovány na platné alerty. `payload jsonb` nese vendor/HW specifické údaje.
+- Vyhodnocení alertů (lifecycle) je v `alert_instances` po COMMIT faktů (R41/M2, M16), ne přepisem eventů.
+
+### `meter_coverage_expectations` (návrh R41/N1)
+
+Evidence očekávaného rádiového pokrytí měřidel přijímači. **Žádná pevná vazba meter→jeden device.**
+
+- Skupinové pokrytí (budova/zóna) i individuální `(meter_id, device_id)`.
+- Individuální konfigurace **má přednost** před skupinovou.
+- Historie platnosti `valid_from` / `valid_to`.
+- Rozlišovat vrstvy: **očekávané pokrytí**, **historicky ověřené zachycení**, **aktuálně dostupný přijímač**.
+- Online přijímač sám o sobě **nedokazuje** rádiové pokrytí.
+- Multi-capture zůstává v `capture_device_ids` na odečtech/raw.
+
+### `meter_diagnostic_state` / `meter_diagnostic_history` (návrh R41)
+
+Diagnostika **evidovaných** měřidel SJV (R7/M5). Oddělená od ESP telemetrie (M7).
+
+- Current stav (`meter_diagnostic_state`) MUST zůstat dostupný po celou evidenci **aktivního** měřidla; nemaže se retencí historie (N3).
+- Historie: výchozí retence **36 měsíců**, nezávisle na raw (N3); provenience a čas původního měření povinné.
+- Kotvy M17 (odděleně): poslední přijatý telegram; poslední validní s CRC; poslední úspěšně dešifrovaný. Monitoring MUST NOT vyžadovat neomezené raw (M6, N5); dlouhodobý přehled respektuje R39 M4.
+- Položky nesou stav rozpoznání M18: `decoded` \| `raw_uninterpreted` \| `unsupported` \| `invalid`. Neinterpretovaná data nejsou ověřený stav.
+- Rozšiřitelnost: `extras` / `undecoded` jsonb pro položky, které zatím neumíme dekódovat.
+
+### `alert_rules` / `alert_instances` (návrh R41/M2)
+
+- `alert_rules`: `code`, `kind` (taxonomie M9), `severity`, `enabled`, `params jsonb` (prahy, okna, hysteréze — M10), `notify_on_resolve` (M13), retenční parametr resolved (N2).
+- `alert_instances`: subjekt (`device` / `meter` / `system`), `state` (`open` / `acked` / `resolved`), fingerprint, `opened_at`, `resolved_at`, `suppressed_until`, `context jsonb`; volitelná vazba na spouštěcí `device_event` / diagnostiku.
+- Open a acked bez resolve se **automaticky nemažou** (N2). Resolved: výchozí 12 měsíců od `resolved_at`, konfigurovatelné. Admin uzavření MUST být auditovatelné.
+- Automatické alerty na růst ESP fronty se **nezavádějí** (M11, R37-O2).
+- Metrologie (R31) sem nepatří (M15).
 
 ### `notifications` (bez partitioningu)
 
-`id`, `kind`, `recipient`, `subject`, `body`, `status` (`pending`, `sent`, `failed`), `attempts`, `created_at`, `sent_at NULL`
+`id`, `alert_instance_id NOT NULL`, `kind`, `recipient`, `subject`, `body`, `status` (`pending`, `sent`, `failed`), `attempts`, `created_at`, `sent_at NULL`
 
-- Odesílá worker přes SMTP. Odeslané a neúspěšné řádky se mažou po 90 dnech (návrh).
+- **R41/M3:** každá notifikace MUST být dohledatelná k `alert_instances`.
+- Odesílá worker přes SMTP (`sjv-egress`). Odeslané a neúspěšné řádky se mažou po 90 dnech (návrh).
+- Recovery mail jen pokud pravidlo má `notify_on_resolve` (M13).
 
 ### `audit_logs` (bez partitioningu, dlouhodobě)
 
@@ -789,7 +837,9 @@ Společný ingest nejprve vytvoří `ingest_payload_items` a po vyhodnocení `in
 | `meter_replacement_events`, `meter_verifications` | trvale | retence je neodstraňuje |
 | `audit_logs` | dlouhodobě | nemažou se |
 | `ingest_payloads`, `ingest_payload_items`, `ingest_receipts` | 36 měsíců stáří měsíce přijetí (`received_at` nebo `server_received_at`) | odpojení a smazání partition. Položky dřív než jejich payload |
-| `device_telemetry` | 36 měsíců stáří měsíce `received_at` | odpojení a smazání partition |
+| `device_telemetry` | 36 měsíců stáří měsíce `received_at` | odpojení a smazání partition (R36; identita R41/M4) |
+| `alert_instances` (resolved) | výchozí 12 měsíců od `resolved_at` (konfigurovatelné) | `DELETE` jen uzavřených; open/acked se auto-nemazají (R41/N2) |
+| `meter_diagnostic_history` | výchozí 36 měsíců | nezávisle na raw; current stav aktivního měřidla se nemaže (R41/N3) |
 | `ingest_dedup_candidates`, `ingest_rejections`, `decoded_observations` | 24 měsíců stáří měsíce přijetí | odpojení a smazání partition. Položky dřív než jejich payload |
 | `raw_telegrams` | SQL/historie: 24 měsíců unikátů; **R39 platné:** poslední za den / **36 měsíců** | dnes partition dle 24 měsíců; denní 36m sada neimplementována |
 | `ingest_fragment_sets` | 24 měsíců od `first_received_at`, ale ne dřív než poslední fragment | `DELETE` až když na sadu žádný fragment neukazuje |
@@ -797,8 +847,9 @@ Společný ingest nejprve vytvoří `ingest_payload_items` a po vyhodnocení `in
 | `device_events` | 12 měsíců stáří měsíce `received_at` | odpojení a smazání partition. `partition_month` je měsíc UTC hodnoty `received_at` |
 | `ingest_message_keys`, `telegram_dedup_keys`, `device_boots` | 60 dní | `DELETE` v dávkách |
 | `device_external_ids`, `device_firmware_history`, `device_placements`, `device_capabilities` | trvale s historií | řádky se neuzavírají mazáním, jen `valid_to` |
-| `unknown_meter_sightings` | 90 dní od posledního zachycení | `DELETE` |
+| `unknown_meter_sightings` | 90 dní od posledního zachycení | `DELETE` (radio ingress neplní — R7/R41) |
 | `login_attempts`, `notifications` | 90 dní (návrh) | `DELETE` |
+| `meter_coverage_expectations` | trvale s historií `valid_from`/`valid_to` | R41/N1 |
 
 `sjv_retain_ingest_month(M)` vyhodnotí retenční hranici před každým krokem, nikoli jednou pro celý měsíc. Běh má samostatnou 24měsíční větev (kandidáti, odmítnutí, dekódovaná pozorování, telegramy a fragmenty), 36měsíční payloadovou větev (payloady, položky, příjmy a `device_telemetry`) a samostatné 60denní odstranění klíčů. `device_events` má 12 měsíců, ale zůstává mimo tuto funkci. Každá větev může skončit nezávisle: odložení 24měsíční větve neodkládá 36měsíční větev a naopak. Úspěšné dokončení jedné větve proto pokračuje, i když druhá větev byla odložena. Krok, jehož tabulka ještě nedosáhla vlastní hranice, je no-op a nesmí odstranit partition. Chyba při provádění kroku zastaví další kroky pouze příslušné větve; předchozí potvrzené kroky zůstávají. Odložená větev se při dalším běhu znovu vyhodnotí stejnými podmínkami. `DETACH` a `DROP` jednoho potomka jsou jedna transakce; opakované spuštění je idempotentní.
 
@@ -862,7 +913,7 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
 - **Aktuální head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (řetěz `0001`…`0017`; R39 M1–M3 = `0008`…`0011`; R31 = `0012`…`0017`; detail v [INSTALLATION.md](../INSTALLATION.md)). `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
-- Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36).
-- Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh těchto tabulek se nemění.
+- Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36/R41 dokumentační cíl).
+- Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh R41 (`alert_*`, `meter_diagnostic_*`, `meter_coverage_expectations`, rozšířené `notifications`) zatím také **není** v migracích — jen dokumentace.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.
 - V existující migraci `sjv_collector` dostává `SELECT` na `devices`, `ingest_endpoints` a `device_external_ids`, `UPDATE (last_seen_at)` na `devices`, `SELECT` a `INSERT` do implementovaných ingest tabulek včetně payloadů, položek payloadů, příjmů, odmítnutí, klíčů, fragmentů, sad, kandidátů, `telegram_dedup_keys`, `raw_telegrams`, `decoded_observations`, `unknown_meter_sightings`, `device_boots`, `device_events`, `device_firmware_history` a `device_capabilities`, sloupcové `UPDATE` jen u sloupců, které schválený postup mění (od `0004_receipt_status_update` včetně `UPDATE (status)` na `ingest_receipts`), a `SELECT` sloupců `meters` kromě `aes_key_enc` a `aes_key_fingerprint`. `USAGE` a `SELECT` má na sekvenci `raw_telegrams`. Na `decode_queue` má jen `INSERT`. Na `device_external_ids` **nemá** `UPDATE` (ani sloupcové); budoucí R37-O4 zámky P4 a první registraci zajišťují DEFINER funkce, ne grant `UPDATE` collectoru. `endpoint_credentials`, `device_credentials`, `meter_readings` a `reading_provenance` nedostává. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte. `sjv_api` dostává na `decode_queue` jen `INSERT`; cílové oprávnění k `device_telemetry` je součástí R36, nikoli aktuální migrace. `sjv_worker` dostává na `decode_queue` `SELECT`, sloupcový `UPDATE` u `attempts`, `next_attempt_at`, `locked_by`, `locked_at` a `last_error` a `DELETE`. `INSERT` do fronty, `secret_enc`, `meter_readings` a zápis `raw_telegrams.decode_status` nedostává. `sjv_maintenance` smí spouštět `sjv_create_month_partition`, `sjv_retain_ingest_month`, `sjv_retention_record_failure` a `sjv_retention_release_lock`. Do `retention_log` přímo nezapisuje. `sjv_readonly` má na `endpoint_credentials` jen sloupcové `SELECT` metadat řádku a `secret_enc` nečte.

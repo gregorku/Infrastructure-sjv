@@ -7,7 +7,7 @@ import time
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0018_close_meter_day_select"
+HEAD = "0029_daily_close_gapfill"
 
 
 def fail(message):

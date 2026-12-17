@@ -16,32 +16,38 @@ from sjv_ingest.meter_ingress_filter import (
     classify_wmbus_row,
     decide_before_ingest,
     extract_wmbus_id_from_frame,
+    gate_frame_before_ingest,
     lookup_meter_for_ingress,
     merge_application_ack_with_ingress_rejects,
 )
+from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 
 class MeterIngressFilterTests(unittest.TestCase):
     def setUp(self):
         self.reg = InMemoryMeterRegistry()
         self.stats = AggregatedRejectStats()
+        self.code = "TST"
 
     def test_known_current_id_passes(self):
-        self.reg.register("04806798", meter_id=1, status="active")
-        self.reg.set_open_installation("04806798", True)
-        v = decide_before_ingest(self.reg, "04806798", self.stats)
+        self.reg.register(
+            "04806798", meter_id=1, status="active", manufacturer_code=self.code
+        )
+        self.reg.set_open_installation(
+            "04806798", True, manufacturer_code=self.code
+        )
+        v = decide_before_ingest(self.reg, self.code, "04806798", self.stats)
         self.assertTrue(v.allowed)
         self.assertEqual(v.decision, IngressDecision.ALLOW)
         self.assertEqual(v.meter_id, 1)
         self.assertEqual(self.stats.total_rejected, 0)
 
     def test_unknown_id_rejected_without_targets(self):
-        v = decide_before_ingest(self.reg, "deadbeef", self.stats)
+        v = decide_before_ingest(self.reg, self.code, "deadbeef", self.stats)
         self.assertFalse(v.allowed)
         self.assertEqual(v.decision, IngressDecision.REJECT_UNKNOWN)
         self.assertIsNone(v.meter_id)
         self.assertEqual(self.stats.unknown, 1)
-        # Policy: no permanent per-identity tables for unknown radio
         for name in (
             "raw_telegrams",
             "meters",
@@ -50,49 +56,80 @@ class MeterIngressFilterTests(unittest.TestCase):
         ):
             self.assertIn(name, FORBIDDEN_UNKNOWN_RADIO_TARGETS)
 
-    def test_historical_replaced_not_current(self):
-        self.reg.register("11111111", meter_id=10, status="active")
-        self.reg.set_open_installation("11111111", True)
-        self.reg.replace(
-            old_wmbus_id="11111111", new_wmbus_id="22222222", new_meter_id=11
+    def test_wrong_manufacturer_same_id_rejected(self):
+        self.reg.register(
+            "04806798", meter_id=1, status="active", manufacturer_code="APA"
         )
-        # Old remains registered (history) but must not pass ingress
-        old = decide_before_ingest(self.reg, "11111111", self.stats)
+        self.reg.set_open_installation(
+            "04806798", True, manufacturer_code="APA"
+        )
+        v = decide_before_ingest(self.reg, "SON", "04806798", self.stats)
+        self.assertEqual(v.decision, IngressDecision.REJECT_UNKNOWN)
+        self.assertEqual(self.stats.unknown, 1)
+
+    def test_historical_replaced_not_current(self):
+        self.reg.register(
+            "11111111", meter_id=10, status="active", manufacturer_code=self.code
+        )
+        self.reg.set_open_installation(
+            "11111111", True, manufacturer_code=self.code
+        )
+        self.reg.replace(
+            old_wmbus_id="11111111",
+            new_wmbus_id="22222222",
+            new_meter_id=11,
+            manufacturer_code=self.code,
+        )
+        old = decide_before_ingest(self.reg, self.code, "11111111", self.stats)
         self.assertEqual(old.decision, IngressDecision.REJECT_NOT_CURRENT)
         self.assertEqual(old.meter_id, 10)
-        # New current passes
-        new = decide_before_ingest(self.reg, "22222222", self.stats)
+        new = decide_before_ingest(self.reg, self.code, "22222222", self.stats)
         self.assertTrue(new.allowed)
         self.assertEqual(new.meter_id, 11)
         self.assertEqual(self.stats.not_current, 1)
         self.assertEqual(self.stats.unknown, 0)
 
     def test_register_then_install_starts_acceptance(self):
-        self.reg.register("33333333", meter_id=20, status="active")
-        before = decide_before_ingest(self.reg, "33333333", self.stats)
+        self.reg.register(
+            "33333333", meter_id=20, status="active", manufacturer_code=self.code
+        )
+        before = decide_before_ingest(self.reg, self.code, "33333333", self.stats)
         self.assertEqual(before.decision, IngressDecision.REJECT_NOT_CURRENT)
-        self.reg.set_open_installation("33333333", True)
-        after = decide_before_ingest(self.reg, "33333333", self.stats)
+        self.reg.set_open_installation(
+            "33333333", True, manufacturer_code=self.code
+        )
+        after = decide_before_ingest(self.reg, self.code, "33333333", self.stats)
         self.assertTrue(after.allowed)
 
     def test_replacement_keeps_old_history_changes_allowlist(self):
-        self.reg.register("aaaa0001", meter_id=1, status="active")
-        self.reg.set_open_installation("aaaa0001", True)
-        self.assertTrue(self.reg.lookup("aaaa0001").allowed)
-        self.reg.replace(
-            old_wmbus_id="aaaa0001", new_wmbus_id="bbbb0002", new_meter_id=2
+        self.reg.register(
+            "aaaa0001", meter_id=1, status="active", manufacturer_code=self.code
         )
-        # History: old meter still in registry
-        self.assertIn("aaaa0001", self.reg.meters)
-        self.assertEqual(self.reg.meters["aaaa0001"]["id"], 1)
-        self.assertFalse(self.reg.meters["aaaa0001"]["open_install"])
-        self.assertFalse(self.reg.lookup("aaaa0001").allowed)
-        self.assertTrue(self.reg.lookup("bbbb0002").allowed)
+        self.reg.set_open_installation(
+            "aaaa0001", True, manufacturer_code=self.code
+        )
+        self.assertTrue(self.reg.lookup(self.code, "aaaa0001").allowed)
+        self.reg.replace(
+            old_wmbus_id="aaaa0001",
+            new_wmbus_id="bbbb0002",
+            new_meter_id=2,
+            manufacturer_code=self.code,
+        )
+        old_key = f"{self.code}:aaaa0001"
+        self.assertIn(old_key, self.reg.meters)
+        self.assertEqual(self.reg.meters[old_key]["id"], 1)
+        self.assertFalse(self.reg.meters[old_key]["open_install"])
+        self.assertFalse(self.reg.lookup(self.code, "aaaa0001").allowed)
+        self.assertTrue(self.reg.lookup(self.code, "bbbb0002").allowed)
 
     def test_retired_rejected(self):
-        self.reg.register("cccccccc", meter_id=3, status="retired")
-        self.reg.set_open_installation("cccccccc", True)
-        v = decide_before_ingest(self.reg, "cccccccc", self.stats)
+        self.reg.register(
+            "cccccccc", meter_id=3, status="retired", manufacturer_code=self.code
+        )
+        self.reg.set_open_installation(
+            "cccccccc", True, manufacturer_code=self.code
+        )
+        v = decide_before_ingest(self.reg, self.code, "cccccccc", self.stats)
         self.assertEqual(v.decision, IngressDecision.REJECT_RETIRED)
         self.assertEqual(self.stats.retired, 1)
 
@@ -102,7 +139,6 @@ class MeterIngressFilterTests(unittest.TestCase):
         self.assertIn("unknown_meter_sightings", forbidden)
         self.assertIn("ingest_receipts", forbidden)
         self.assertIn("ingest_payloads", forbidden)
-        # Aggregated stats only — counters have no ID fields
         fields = set(AggregatedRejectStats.__dataclass_fields__)
         self.assertEqual(fields, {"unknown", "not_current", "retired"})
 
@@ -119,15 +155,71 @@ class MeterIngressFilterTests(unittest.TestCase):
 
     def test_unknown_never_auto_creates_meter_identity(self):
         before = dict(self.reg.meters)
-        decide_before_ingest(self.reg, "ffffffff", self.stats)
+        decide_before_ingest(self.reg, self.code, "ffffffff", self.stats)
         self.assertEqual(self.reg.meters, before)
 
     def test_extract_wmbus_id_from_frame(self):
-        # L C M M | ID bytes → hex id
         frame = bytes([0x2E, 0x44, 0x2D, 0x2C, 0x98, 0x67, 0x08, 0x04])
         self.assertEqual(extract_wmbus_id_from_frame(frame), "98670804")
         self.assertIsNone(extract_wmbus_id_from_frame(b"\x01\x02"))
         self.assertIsNone(extract_wmbus_id_from_frame(None))
+
+    def test_gate_uses_manufacturer_and_id(self):
+        class FakeConn:
+            def __init__(self):
+                self.params = None
+
+            def execute(self, sql, params=None):
+                self.params = params
+
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("TST", "a1b2c3d4"):
+                            return (9, "active", True)
+                        return None
+
+                return Result()
+
+        m = encode_manufacturer_code("TST")
+        frame = bytes([0x2E, 0x44]) + m + bytes.fromhex("a1b2c3d4")
+        conn = FakeConn()
+        verdict = gate_frame_before_ingest(conn, frame)
+        self.assertTrue(verdict.allowed)
+        self.assertEqual(conn.params, ("TST", "a1b2c3d4"))
+
+        wrong = bytes([0x2E, 0x44]) + encode_manufacturer_code("APA") + bytes.fromhex(
+            "a1b2c3d4"
+        )
+        self.assertFalse(gate_frame_before_ingest(conn, wrong).allowed)
+
+    def test_gate_allows_soft_address_known_meter(self):
+        """Soft M-field MSB must not change manufacturer_code lookup key."""
+
+        class FakeConn:
+            def __init__(self):
+                self.params = None
+
+            def execute(self, sql, params=None):
+                self.params = params
+
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("TST", "a1b2c3d4"):
+                            return (9, "active", True)
+                        return None
+
+                return Result()
+
+        hard = encode_manufacturer_code("TST")
+        man_id = hard[0] | (hard[1] << 8) | 0x8000
+        soft_m = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+        frame = bytes([0x2E, 0x44]) + soft_m + bytes.fromhex("a1b2c3d4")
+        conn = FakeConn()
+        verdict = gate_frame_before_ingest(conn, frame)
+        self.assertTrue(verdict.allowed)
+        self.assertEqual(verdict.decision, IngressDecision.ALLOW)
+        self.assertEqual(conn.params, ("TST", "a1b2c3d4"))
+        self.assertEqual(frame[4:8].hex(), "a1b2c3d4")
 
     def test_no_sjv_ingest_writes_unknown_sightings(self):
         root = Path(__file__).resolve().parents[1] / "sjv_ingest"
@@ -152,7 +244,7 @@ class MeterIngressFilterTests(unittest.TestCase):
                 raise RuntimeError("connection refused")
 
         with self.assertRaises(IngressFailClosedError):
-            lookup_meter_for_ingress(Boom(), "04806798")
+            lookup_meter_for_ingress(Boom(), "TST", "04806798")
 
     def test_reject_ack_terminates_without_new_wire_status(self):
         rejected = (

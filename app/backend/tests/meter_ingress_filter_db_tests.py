@@ -7,25 +7,56 @@ import psycopg
 from sjv_ingest.meter_ingress_filter import (
     IngressDecision,
     IngressFailClosedError,
+    gate_frame_before_ingest,
     lookup_meter_for_ingress,
     lookup_meter_for_ingress_for_share,
 )
 from sjv_ingest.wmbus_crc import may_create_raw_telegram
+from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0018_close_meter_day_select"
+HEAD = "0029_daily_close_gapfill"
 
 
 def fail(message):
     raise SystemExit(message)
 
 
-def lookup(conn, wmbus_id):
-    return lookup_meter_for_ingress(conn, wmbus_id)
+MANUF = "TST"
 
 
-def lookup_locked(conn, wmbus_id):
-    return lookup_meter_for_ingress_for_share(conn, wmbus_id)
+def lookup(conn, wmbus_id, manufacturer_code=MANUF):
+    return lookup_meter_for_ingress(conn, manufacturer_code, wmbus_id)
+
+
+def lookup_locked(conn, wmbus_id, manufacturer_code=MANUF):
+    return lookup_meter_for_ingress_for_share(conn, manufacturer_code, wmbus_id)
+
+
+def soft_m_field(code: str) -> bytes:
+    hard = encode_manufacturer_code(code)
+    man_id = hard[0] | (hard[1] << 8) | 0x8000
+    return bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+
+
+def dll_header(manufacturer_code: str, wmbus_hex8: str, *, soft: bool = False) -> bytes:
+    m = soft_m_field(manufacturer_code) if soft else encode_manufacturer_code(manufacturer_code)
+    return bytes([0x2E, 0x44]) + m + bytes.fromhex(wmbus_hex8)
+
+
+def counts_forbidden(conn) -> dict:
+    return {
+        "raw_telegrams": conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0],
+        "unknown_meter_sightings": conn.execute(
+            "SELECT count(*) FROM unknown_meter_sightings"
+        ).fetchone()[0],
+        "ingest_payloads": conn.execute("SELECT count(*) FROM ingest_payloads").fetchone()[
+            0
+        ],
+        "meter_readings": conn.execute("SELECT count(*) FROM meter_readings").fetchone()[
+            0
+        ],
+    }
 
 
 def main():
@@ -64,10 +95,10 @@ def main():
         # Register old + new meters; only new gets open installation after swap
         conn.execute(
             """
-            INSERT INTO meters (meter_key, medium, status, wmbus_id)
+            INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code)
             VALUES
-              (decode('a100000000000001', 'hex'), 'cold_water', 'active', '11110001'),
-              (decode('a100000000000002', 'hex'), 'cold_water', 'active', '22220002')
+              (decode('a100000000000001', 'hex'), 'cold_water', 'active', '11110001', 'TST'),
+              (decode('a100000000000002', 'hex'), 'cold_water', 'active', '22220002', 'TST')
             """
         )
         old_id = conn.execute(
@@ -97,6 +128,10 @@ def main():
         if not lookup(conn, "11110001").allowed:
             fail("currently installed meter must ALLOW")
         print("PASS known current ID allowed")
+
+        if lookup(conn, "11110001", manufacturer_code="APA").decision != IngressDecision.REJECT_UNKNOWN:
+            fail("same wmbus_id with wrong manufacturer must be REJECT_UNKNOWN")
+        print("PASS wrong manufacturer rejected")
 
         # Replacement: close old, open new
         performed = "2026-06-01 12:00:00+02"
@@ -154,8 +189,8 @@ def main():
             with conn.transaction():
                 conn.execute("SET LOCAL ROLE sjv_collector")
                 conn.execute(
-                    "INSERT INTO meters (meter_key, medium, status, wmbus_id) "
-                    "VALUES (decode('ff00000000000001', 'hex'), 'cold_water', 'active', 'ff00ff00')"
+                    "INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code) "
+                    "VALUES (decode('ff00000000000001', 'hex'), 'cold_water', 'active', 'ff00ff00', 'TST')"
                 )
             fail("collector INSERT meters was allowed")
         except psycopg.Error as exc:
@@ -174,8 +209,8 @@ def main():
         # Manual register + install → automatic allow (DB is source of truth)
         conn.execute(
             """
-            INSERT INTO meters (meter_key, medium, status, wmbus_id)
-            VALUES (decode('a100000000000003', 'hex'), 'cold_water', 'active', '33330003')
+            INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code)
+            VALUES (decode('a100000000000003', 'hex'), 'cold_water', 'active', '33330003', 'TST')
             """
         )
         mid = conn.execute(
@@ -213,11 +248,78 @@ def main():
                 raise RuntimeError("down")
 
         try:
-            lookup_meter_for_ingress(Boom(), "33330003")
+            lookup_meter_for_ingress(Boom(), MANUF, "33330003")
             fail("expected IngressFailClosedError")
         except IngressFailClosedError:
             pass
         print("PASS fail-closed on DB error")
+
+        # --- Stage 1 explicit: NULL manufacturer, soft M-field, reject durability ---
+        conn.execute(
+            """
+            INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code)
+            VALUES
+              (decode('a100000000000010', 'hex'), 'cold_water', 'active', '44440004', NULL),
+              (decode('a100000000000011', 'hex'), 'cold_water', 'active', '55550005', 'TST')
+            """
+        )
+        null_id = conn.execute(
+            "SELECT id FROM meters WHERE wmbus_id = '44440004'"
+        ).fetchone()[0]
+        soft_id = conn.execute(
+            "SELECT id FROM meters WHERE wmbus_id = '55550005'"
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES
+              (%s, %s, now(), 0, 'null-manuf', %s),
+              (%s, %s, now(), 0, 'soft-m', %s)
+            """,
+            (null_id, apartment_id, user_id, soft_id, apartment_id, user_id),
+        )
+        conn.commit()
+
+        # Same wmbus_id as NULL row, but lookup uses a concrete code → no match.
+        if lookup(conn, "44440004", manufacturer_code="TST").decision != IngressDecision.REJECT_UNKNOWN:
+            fail("manufacturer_code NULL row must not match coded lookup")
+        null_frame = dll_header("TST", "44440004")
+        if gate_frame_before_ingest(conn, null_frame).decision != IngressDecision.REJECT_UNKNOWN:
+            fail("frame for NULL-manufacturer meter must REJECT_UNKNOWN")
+        print("PASS manufacturer_code NULL → REJECT")
+
+        soft_frame = dll_header("TST", "55550005", soft=True)
+        soft_verdict = gate_frame_before_ingest(conn, soft_frame)
+        if not soft_verdict.allowed or soft_verdict.meter_id != soft_id:
+            fail(f"soft-address known meter must ALLOW: {soft_verdict}")
+        if soft_frame[4:8].hex() != "55550005":
+            fail("soft-address gate must not alter A-field id bytes")
+        print("PASS soft-address known meter → ALLOW")
+
+        if (
+            gate_frame_before_ingest(conn, dll_header("APA", "55550005")).decision
+            != IngressDecision.REJECT_UNKNOWN
+        ):
+            fail("wrong manufacturer on known id must REJECT_UNKNOWN")
+        print("PASS wrong manufacturer → REJECT (stage1 frame gate)")
+
+        if (
+            gate_frame_before_ingest(conn, dll_header("TST", "deadbeef")).decision
+            != IngressDecision.REJECT_UNKNOWN
+        ):
+            fail("unknown id must REJECT_UNKNOWN")
+        print("PASS unknown ID → REJECT (stage1 frame gate)")
+
+        before = counts_forbidden(conn)
+        reject_frame = dll_header("TST", "deadbeef")
+        if gate_frame_before_ingest(conn, reject_frame).allowed:
+            fail("reject gate unexpectedly allowed")
+        after = counts_forbidden(conn)
+        if after != before:
+            fail(f"REJECT gate must not create durable rows: {before} -> {after}")
+        print("PASS no durable write on REJECT (stage1 gate)")
 
         print("PASS meter_ingress_filter_db_tests")
 

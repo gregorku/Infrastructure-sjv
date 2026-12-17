@@ -15,9 +15,10 @@ from sjv_ingest.meter_ingress_filter import (
 )
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0018_close_meter_day_select"
+HEAD = "0029_daily_close_gapfill"
 OLD_ID = "aa110001"
 NEW_ID = "bb220002"
+MANUF = "TST"
 
 
 def fail(message):
@@ -46,10 +47,10 @@ def seed(conn):
     ).fetchone()[0]
     conn.execute(
         """
-        INSERT INTO meters (meter_key, medium, status, wmbus_id)
+        INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code)
         VALUES
-          (decode('c100000000000001', 'hex'), 'cold_water', 'active', %s),
-          (decode('c100000000000002', 'hex'), 'cold_water', 'active', %s)
+          (decode('c100000000000001', 'hex'), 'cold_water', 'active', %s, 'TST'),
+          (decode('c100000000000002', 'hex'), 'cold_water', 'active', %s, 'TST')
         """,
         (OLD_ID, NEW_ID),
     )
@@ -112,7 +113,7 @@ def test_t1_holds_share_blocks_replacement_then_a_rejected_b_allowed(ids):
         try:
             with psycopg.connect(URL, autocommit=True) as c1:
                 c1.execute("BEGIN")
-                verdict = lookup_meter_for_ingress_for_share(c1, OLD_ID)
+                verdict = lookup_meter_for_ingress_for_share(c1, MANUF, OLD_ID)
                 if not verdict.allowed:
                     errors.append(f"T1 expected ALLOW before replace, got {verdict}")
                     t1_locked.set()
@@ -220,8 +221,8 @@ def test_t1_holds_share_blocks_replacement_then_a_rejected_b_allowed(ids):
     print(f"PASS T2 blocked on T1 FOR SHARE ({wait_s:.3f}s)")
 
     with psycopg.connect(URL) as conn:
-        old_v = lookup_meter_for_ingress(conn, OLD_ID)
-        new_v = lookup_meter_for_ingress(conn, NEW_ID)
+        old_v = lookup_meter_for_ingress(conn, MANUF, OLD_ID)
+        new_v = lookup_meter_for_ingress(conn, MANUF, NEW_ID)
         if old_v.decision != IngressDecision.REJECT_NOT_CURRENT:
             fail(f"after replace A must be NOT_CURRENT: {old_v}")
         if not new_v.allowed:
@@ -244,11 +245,11 @@ def test_post_replace_locked_lookup_rejects_a(ids):
     with psycopg.connect(URL) as conn:
         with conn.transaction():
             if (
-                lookup_meter_for_ingress_for_share(conn, OLD_ID).decision
+                lookup_meter_for_ingress_for_share(conn, MANUF, OLD_ID).decision
                 != IngressDecision.REJECT_NOT_CURRENT
             ):
                 fail("locked lookup after replace must reject A")
-            if not lookup_meter_for_ingress_for_share(conn, NEW_ID).allowed:
+            if not lookup_meter_for_ingress_for_share(conn, MANUF, NEW_ID).allowed:
                 fail("locked lookup after replace must allow B")
     print("PASS post-replace FOR SHARE classification")
 

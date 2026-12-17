@@ -1,0 +1,103 @@
+"""Unit tests for W-MBus DLL manufacturer / ID extraction."""
+
+import unittest
+
+from sjv_ingest.wmbus_dll import (
+    decode_manufacturer_field,
+    decode_manufacturer_id,
+    encode_manufacturer_code,
+    extract_wmbus_dll_identity,
+)
+
+
+def _soft_m_field(code: str) -> bytes:
+    """Hard encode then set EN 13757 soft-address MSB (bit 15)."""
+    hard = encode_manufacturer_code(code)
+    man_id = hard[0] | (hard[1] << 8) | 0x8000
+    return bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+
+
+class WmbusDllTests(unittest.TestCase):
+    def test_encode_decode_roundtrip(self):
+        for code in ("APA", "SON", "TST", "KAM"):
+            field = encode_manufacturer_code(code)
+            self.assertEqual(len(field), 2)
+            self.assertEqual(decode_manufacturer_field(field), code)
+
+    def test_encode_rejects_bad_codes(self):
+        with self.assertRaises(ValueError):
+            encode_manufacturer_code("AP")
+        with self.assertRaises(ValueError):
+            encode_manufacturer_code("ap1")
+
+    def test_en_hard_m_field_ae0c_is_cen(self):
+        # EN 13757 example: CEN = 0x0CAE, LE on wire AE 0C (MSB=0 hard).
+        self.assertEqual(decode_manufacturer_field(bytes.fromhex("AE0C")), "CEN")
+        self.assertEqual(decode_manufacturer_id(0x0CAE), "CEN")
+
+    def test_en_soft_m_field_ae8c_is_cen(self):
+        # Same FLAG ID with soft-address bit: 0x8CAE → LE AE 8C.
+        self.assertEqual(decode_manufacturer_field(bytes.fromhex("AE8C")), "CEN")
+        self.assertEqual(decode_manufacturer_id(0x8CAE), "CEN")
+
+    def test_hard_and_soft_same_manufacturer_code(self):
+        hard = decode_manufacturer_field(bytes.fromhex("AE0C"))
+        soft = decode_manufacturer_field(bytes.fromhex("AE8C"))
+        self.assertEqual(hard, soft)
+        self.assertEqual(hard, "CEN")
+        for code in ("APA", "SON", "TST", "KAM"):
+            self.assertEqual(
+                decode_manufacturer_field(encode_manufacturer_code(code)),
+                decode_manufacturer_field(_soft_m_field(code)),
+            )
+
+    def test_invalid_manufacturer_id_rejected(self):
+        self.assertIsNone(decode_manufacturer_id(0x0000))
+        self.assertIsNone(decode_manufacturer_id(0xFFFF & 0x7FFF))  # still invalid letters
+        self.assertIsNone(decode_manufacturer_field(bytes.fromhex("0000")))
+        self.assertIsNone(decode_manufacturer_field(bytes.fromhex("FFFF")))
+        self.assertIsNone(decode_manufacturer_id(-1))
+        self.assertIsNone(decode_manufacturer_id(0x10000))
+        self.assertIsNone(decode_manufacturer_id(True))  # type: ignore[arg-type]
+
+    def test_extract_identity_from_header(self):
+        m = encode_manufacturer_code("TST")
+        frame = bytes([0x2E, 0x44]) + m + bytes.fromhex("98670804")
+        identity = extract_wmbus_dll_identity(frame)
+        self.assertIsNotNone(identity)
+        assert identity is not None
+        self.assertEqual(identity.manufacturer_code, "TST")
+        self.assertEqual(identity.wmbus_id, "98670804")
+
+    def test_extract_rejects_short_or_invalid_m(self):
+        self.assertIsNone(extract_wmbus_dll_identity(None))
+        self.assertIsNone(extract_wmbus_dll_identity(b"\x01\x02"))
+        self.assertIsNone(extract_wmbus_dll_identity(bytes([0x2E, 0x44, 0xAE])))
+        # Valid length but M-field does not decode to A-Z letters.
+        bad_m = bytes([0x2E, 0x44, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44])
+        self.assertIsNone(extract_wmbus_dll_identity(bad_m))
+
+    def test_soft_address_preserves_a_field_id(self):
+        wid = bytes.fromhex("78563412")
+        hard_frame = bytes([0x0F, 0x44]) + bytes.fromhex("AE0C") + wid + bytes([0x01, 0x07])
+        soft_frame = bytes([0x0F, 0x44]) + bytes.fromhex("AE8C") + wid + bytes([0x01, 0x07])
+        hard_id = extract_wmbus_dll_identity(hard_frame)
+        soft_id = extract_wmbus_dll_identity(soft_frame)
+        self.assertIsNotNone(hard_id)
+        self.assertIsNotNone(soft_id)
+        assert hard_id is not None and soft_id is not None
+        self.assertEqual(hard_id.manufacturer_code, "CEN")
+        self.assertEqual(soft_id.manufacturer_code, "CEN")
+        self.assertEqual(hard_id.wmbus_id, "78563412")
+        self.assertEqual(soft_id.wmbus_id, hard_id.wmbus_id)
+        # Soft flag must not rewrite A-field bytes.
+        self.assertEqual(soft_frame[4:8], hard_frame[4:8])
+        self.assertEqual(soft_frame[4:8], wid)
+
+    def test_legacy_2d2c_decodes_to_kam(self):
+        # Historical test header used M = 2D 2C (LE word 0x2C2D) → KAM.
+        self.assertEqual(decode_manufacturer_field(bytes([0x2D, 0x2C])), "KAM")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -40,7 +40,24 @@ TABLES = (
     "raw_telegram_daily",
     "reading_provenance",
     "device_events",
+    "device_telemetry",
     "retention_log",
+    "roles",
+    "permissions",
+    "role_permissions",
+    "user_roles",
+    "apartment_members",
+    "audit_logs",
+    "sessions",
+    "login_attempts",
+    "zones",
+    "meter_source_assignments",
+    "meter_diagnostic_state",
+    "meter_diagnostic_history",
+    "meter_coverage_expectations",
+    "alert_rules",
+    "alert_instances",
+    "notifications",
 )
 
 
@@ -111,7 +128,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0018_close_meter_day_select",):
+        if version != ("0029_daily_close_gapfill",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 

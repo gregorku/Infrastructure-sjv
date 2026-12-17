@@ -2,16 +2,18 @@
 
 Only currently installed, active, pre-registered meters may enter the normal
 ingest path. Unknown foreign W-MBus traffic is rejected before an ingest
-envelope is created and MUST NOT create permanent per-meter rows.
+envelope is created and MUST NOT create permanent per-meter rows (R7).
+
+Identity match is manufacturer (DLL M-field → EN 13757 code) **and** A-field
+``wmbus_id``. Meters with NULL ``manufacturer_code`` never match radio ingress.
 
 Historical meters remain in ``meters`` after replacement; receive permission
 follows an open ``meter_installations`` row (``removed_at IS NULL``), not mere
 registration.
 
-This module is the server-side policy counterpart to the device whitelist in
-retained ``config.meters`` / ``filtered_unknown`` (firmware). Device filtering
-reduces uplink volume; the server filter is authoritative and MUST NOT rely on
-``unknown_meter_sightings`` for unknown radio IDs.
+ESP/receiver manufacturer allowlist only reduces uplink volume; this server
+filter is authoritative. MUST NOT rely on ``unknown_meter_sightings`` for
+unknown radio IDs.
 
 Allowlist is always derived live from the database (no long-lived cache).
 Database errors are fail-closed.
@@ -25,6 +27,7 @@ from enum import Enum
 from sjv_ingest.ack import AckResult, ApplicationAck, APPLICATION_ACK_STATUSES
 from sjv_ingest.contract import Item
 from sjv_ingest.esp_queue_msg_key import parse_esp_queue_msg_key
+from sjv_ingest.wmbus_dll import extract_wmbus_dll_identity
 
 
 class IngressDecision(str, Enum):
@@ -91,8 +94,8 @@ class IngressStaleAllowError(Exception):
         super().__init__(f"ingress allowlist raced for {len(rejected)} item(s)")
 
 
-# Live lookup (no lock). Bind: wmbus_id char(8).
-SQL_METER_BY_WMBUS_FOR_INGRESS = """
+# Live lookup (no lock). Bind: manufacturer_code char(3), wmbus_id char(8).
+SQL_METER_BY_IDENTITY_FOR_INGRESS = """
 SELECT
     m.id,
     m.status,
@@ -103,17 +106,19 @@ SELECT
            AND i.removed_at IS NULL
     ) AS has_open_installation
   FROM meters AS m
- WHERE m.wmbus_id = %s
+ WHERE m.manufacturer_code = %s
+   AND m.wmbus_id = %s
 """
 
 # Lock the meters row. Open installations are locked separately (PostgreSQL
 # forbids FOR SHARE on the nullable side of an OUTER JOIN).
-SQL_METER_BY_WMBUS_FOR_INGRESS_FOR_SHARE = """
+SQL_METER_BY_IDENTITY_FOR_INGRESS_FOR_SHARE = """
 SELECT
     m.id,
     m.status
   FROM meters AS m
- WHERE m.wmbus_id = %s
+ WHERE m.manufacturer_code = %s
+   AND m.wmbus_id = %s
  FOR SHARE OF m
 """
 
@@ -168,7 +173,7 @@ def classify_registered_meter(
 
 
 def classify_wmbus_row(row: tuple | None) -> MeterIngressVerdict:
-    """Map a SQL_METER_BY_WMBUS_FOR_INGRESS row to a verdict."""
+    """Map a SQL_METER_BY_IDENTITY_FOR_INGRESS row to a verdict."""
     if row is None:
         return classify_registered_meter(
             meter_id=None, status=None, has_open_installation=False
@@ -181,6 +186,10 @@ def classify_wmbus_row(row: tuple | None) -> MeterIngressVerdict:
     )
 
 
+def _identity_key(manufacturer_code: str, wmbus_id: str) -> str:
+    return f"{manufacturer_code}:{wmbus_id}"
+
+
 @dataclass
 class InMemoryMeterRegistry:
     """Test double: registered meters and open installations."""
@@ -188,16 +197,32 @@ class InMemoryMeterRegistry:
     meters: dict[str, dict] = field(default_factory=dict)
 
     def register(
-        self, wmbus_id: str, *, meter_id: int, status: str = "active"
+        self,
+        wmbus_id: str,
+        *,
+        meter_id: int,
+        status: str = "active",
+        manufacturer_code: str = "TST",
     ) -> None:
-        self.meters[wmbus_id] = {
+        key = _identity_key(manufacturer_code, wmbus_id)
+        self.meters[key] = {
             "id": meter_id,
             "status": status,
             "open_install": False,
+            "manufacturer_code": manufacturer_code,
+            "wmbus_id": wmbus_id,
         }
 
-    def set_open_installation(self, wmbus_id: str, open_install: bool) -> None:
-        self.meters[wmbus_id]["open_install"] = open_install
+    def set_open_installation(
+        self,
+        wmbus_id: str,
+        open_install: bool,
+        *,
+        manufacturer_code: str = "TST",
+    ) -> None:
+        self.meters[_identity_key(manufacturer_code, wmbus_id)][
+            "open_install"
+        ] = open_install
 
     def replace(
         self,
@@ -205,15 +230,32 @@ class InMemoryMeterRegistry:
         old_wmbus_id: str,
         new_wmbus_id: str,
         new_meter_id: int,
+        manufacturer_code: str = "TST",
+        new_manufacturer_code: str | None = None,
     ) -> None:
         """End old open install; register+install new meter (history kept)."""
-        if old_wmbus_id in self.meters:
-            self.meters[old_wmbus_id]["open_install"] = False
-        self.register(new_wmbus_id, meter_id=new_meter_id, status="active")
-        self.set_open_installation(new_wmbus_id, True)
+        old_key = _identity_key(manufacturer_code, old_wmbus_id)
+        if old_key in self.meters:
+            self.meters[old_key]["open_install"] = False
+        new_code = (
+            manufacturer_code
+            if new_manufacturer_code is None
+            else new_manufacturer_code
+        )
+        self.register(
+            new_wmbus_id,
+            meter_id=new_meter_id,
+            status="active",
+            manufacturer_code=new_code,
+        )
+        self.set_open_installation(
+            new_wmbus_id, True, manufacturer_code=new_code
+        )
 
-    def lookup(self, wmbus_id: str) -> MeterIngressVerdict:
-        row = self.meters.get(wmbus_id)
+    def lookup(
+        self, manufacturer_code: str, wmbus_id: str
+    ) -> MeterIngressVerdict:
+        row = self.meters.get(_identity_key(manufacturer_code, wmbus_id))
         if row is None:
             return classify_wmbus_row(None)
         return classify_registered_meter(
@@ -225,30 +267,39 @@ class InMemoryMeterRegistry:
 
 def decide_before_ingest(
     registry: InMemoryMeterRegistry,
+    manufacturer_code: str,
     wmbus_id: str,
     stats: AggregatedRejectStats | None = None,
 ) -> MeterIngressVerdict:
     """Authoritative pre-ingest gate: no envelope / no permanent unknown rows."""
-    verdict = registry.lookup(wmbus_id)
+    verdict = registry.lookup(manufacturer_code, wmbus_id)
     if not verdict.allowed and stats is not None:
         stats.record(verdict.decision)
     return verdict
 
 
-def lookup_meter_for_ingress(conn, wmbus_id: str) -> MeterIngressVerdict:
+def lookup_meter_for_ingress(
+    conn, manufacturer_code: str, wmbus_id: str
+) -> MeterIngressVerdict:
     """Live DB gate (no lock). Fail-closed on database errors."""
     try:
-        row = conn.execute(SQL_METER_BY_WMBUS_FOR_INGRESS, (wmbus_id,)).fetchone()
+        row = conn.execute(
+            SQL_METER_BY_IDENTITY_FOR_INGRESS,
+            (manufacturer_code, wmbus_id),
+        ).fetchone()
     except Exception as exc:  # noqa: BLE001 — any DB failure is fail-closed
         raise IngressFailClosedError("allowlist lookup failed") from exc
     return classify_wmbus_row(row)
 
 
-def lookup_meter_for_ingress_for_share(conn, wmbus_id: str) -> MeterIngressVerdict:
+def lookup_meter_for_ingress_for_share(
+    conn, manufacturer_code: str, wmbus_id: str
+) -> MeterIngressVerdict:
     """Live DB gate with FOR SHARE (call inside an open write transaction)."""
     try:
         row = conn.execute(
-            SQL_METER_BY_WMBUS_FOR_INGRESS_FOR_SHARE, (wmbus_id,)
+            SQL_METER_BY_IDENTITY_FOR_INGRESS_FOR_SHARE,
+            (manufacturer_code, wmbus_id),
         ).fetchone()
         if row is None:
             return classify_wmbus_row(None)
@@ -286,14 +337,18 @@ def gate_frame_before_ingest(
     *,
     locked: bool = False,
 ) -> MeterIngressVerdict:
-    """Pre-TX1 radio gate: extract ID, classify, aggregate rejects only."""
-    wmbus_id = extract_wmbus_id_from_frame(frame)
-    if wmbus_id is None:
+    """Pre-TX1 radio gate: M-field + A-field ID, classify, aggregate rejects."""
+    identity = extract_wmbus_dll_identity(frame)
+    if identity is None:
         verdict = MeterIngressVerdict(IngressDecision.REJECT_UNKNOWN)
     elif locked:
-        verdict = lookup_meter_for_ingress_for_share(conn, wmbus_id)
+        verdict = lookup_meter_for_ingress_for_share(
+            conn, identity.manufacturer_code, identity.wmbus_id
+        )
     else:
-        verdict = lookup_meter_for_ingress(conn, wmbus_id)
+        verdict = lookup_meter_for_ingress(
+            conn, identity.manufacturer_code, identity.wmbus_id
+        )
     if not verdict.allowed and stats is not None:
         stats.record(verdict.decision)
     return verdict

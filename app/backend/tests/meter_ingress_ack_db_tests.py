@@ -14,6 +14,7 @@ from sjv_ingest.contract import Frame, Item, SourceTime
 from sjv_ingest.meter_ingress_filter import (
     AggregatedRejectStats,
     IngressDecision,
+    application_ack_for_ingress_rejects,
     partition_items_for_ingress,
     renumber_items_for_tx1,
 )
@@ -23,9 +24,10 @@ from sjv_ingest.orchestrator import (
 )
 from sjv_ingest.trusted_esp import TrustedEspAuth
 from sjv_ingest.wmbus_crc import may_create_raw_telegram
+from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0018_close_meter_day_select"
+HEAD = "0029_daily_close_gapfill"
 INSTANCE = "9f3c51a07be2d410"
 DEVICE = "ESP-INGRESS-ACK"
 TOPIC = f"sjv/v1/dev/{DEVICE}/telegrams"
@@ -33,22 +35,29 @@ RECEIVED = datetime(2026, 11, 9, 13, 10, 5, tzinfo=timezone.utc)
 ALLOW_ID = "a1b2c3d4"
 REJECT_ID = "deadbeef"
 HIST_ID = "e5f60718"
+MANUF = "TST"
 
 
 def fail(message):
     raise SystemExit(message)
 
 
-def frame_for_wmbus(wmbus_hex8: str) -> bytes:
+def frame_for_wmbus(
+    wmbus_hex8: str, manufacturer_code: str = MANUF, *, soft: bool = False
+) -> bytes:
     """Minimal 8-byte DLL header: L C M M | id0..id3."""
     wid = bytes.fromhex(wmbus_hex8)
     if len(wid) != 4:
         fail("wmbus id must be 4 bytes")
-    return bytes([0x2E, 0x44, 0x2D, 0x2C]) + wid
+    m = encode_manufacturer_code(manufacturer_code)
+    if soft:
+        man_id = m[0] | (m[1] << 8) | 0x8000
+        m = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+    return bytes([0x2E, 0x44]) + m + wid
 
 
-def make_item(index: int, seq: int, wmbus_hex8: str) -> Item:
-    frame = frame_for_wmbus(wmbus_hex8)
+def make_item(index: int, seq: int, wmbus_hex8: str, *, soft: bool = False) -> Item:
+    frame = frame_for_wmbus(wmbus_hex8, soft=soft)
     return Item(
         index=index,
         original=frame,
@@ -91,10 +100,10 @@ def seed(conn):
     ).fetchone()[0]
     conn.execute(
         """
-        INSERT INTO meters (meter_key, medium, status, wmbus_id)
+        INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code)
         VALUES
-          (decode('d100000000000001', 'hex'), 'cold_water', 'active', %s),
-          (decode('d100000000000002', 'hex'), 'cold_water', 'active', %s)
+          (decode('d100000000000001', 'hex'), 'cold_water', 'active', %s, 'TST'),
+          (decode('d100000000000002', 'hex'), 'cold_water', 'active', %s, 'TST')
         """,
         (ALLOW_ID, HIST_ID),
     )
@@ -385,6 +394,30 @@ def test_crc_original_preserved_and_gate(conn):
     print("PASS CRC: original preserved; gate blocks non-CRC frame")
 
 
+def test_soft_address_allow_and_reject_ack_unknown_meter(conn):
+    """Soft M-field known meter ALLOW; unknown still ACK unknown_meter, no durable write."""
+    soft_allow = make_item(0, 50, ALLOW_ID, soft=True)
+    unknown = make_item(1, 51, REJECT_ID, soft=True)
+    before = counts_forbidden(conn)
+    stats = AggregatedRejectStats()
+    allowed, rejected = partition_items_for_ingress(
+        conn, (soft_allow, unknown), stats
+    )
+    if len(allowed) != 1 or allowed[0].msg_key != f"{INSTANCE}-17-50":
+        fail(f"soft-address known meter must be allowed: {allowed!r}")
+    if allowed[0].frame.original[4:8].hex() != ALLOW_ID:
+        fail("soft-address partition must keep A-field id")
+    if len(rejected) != 1 or rejected[0].decision != IngressDecision.REJECT_UNKNOWN:
+        fail(f"unknown soft-address id must REJECT_UNKNOWN: {rejected!r}")
+    ack = application_ack_for_ingress_rejects(rejected).to_wire()
+    if ack["results"][0]["status"] != "unknown_meter":
+        fail(f"REJECT must ACK unknown_meter: {ack}")
+    after = counts_forbidden(conn)
+    if after != before:
+        fail(f"soft/reject partition must not create durable rows: {before} -> {after}")
+    print("PASS soft-address ALLOW + REJECT ACK unknown_meter + no durable write")
+
+
 def main():
     with psycopg.connect(URL) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
@@ -396,6 +429,7 @@ def main():
         test_mixed_ack_merges_tx2_and_rejects(conn)
         test_repeat_reject_delivery_still_terminal(conn)
         test_crc_original_preserved_and_gate(conn)
+        test_soft_address_allow_and_reject_ack_unknown_meter(conn)
     print("PASS meter_ingress_ack_db_tests")
 
 

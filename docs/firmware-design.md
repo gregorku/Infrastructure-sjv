@@ -44,9 +44,9 @@ ESPHome nedává kontrolu nad persistentní frontou a aplikačním ACK. Arduino 
 ## Úlohy (FreeRTOS)
 
 ```text
-radio_rx ──► frame_check ──► filter ──► queue_append (flash)
-                                             │
-uplink (Ethernet/LTE → MQTT TLS) ◄── queue_read ─┘
+radio_rx ──► frame_check ──► manufacturer_filter ──► queue_append (flash)
+                                                          │
+uplink (Ethernet/LTE → MQTT TLS) ◄── queue_read ───────────┘
    │  publish dávky QoS 1                     ▲
    └─ ack_handler ── queue_mark_acked ────────┘
 heartbeat, time_sync (SNTP), config_handler, ota, watchdog
@@ -56,11 +56,19 @@ U T-ETH-Elite je uplink Ethernet (primární) nebo LTE (záloha) do MQTT/TLS.
 Wi-Fi zde není požadavek. HTTPS není transparentní failover MQTT.
 
 1. **radio_rx:** příjem rámce a RSSI. Ihned se zaznamená reference zachycení: `instance_id`, `boot_counter`, `rx_uptime_ms` a `rx_unix_ms`, ale `rx_unix_ms` jen při synchronizovaném čase.
-2. **frame_check:** předběžná kontrola délky a dostupného CRC podle formátu. Autoritativní validace a kanonizace (ověření a odstranění CRC bloků) zůstává na VPS ([data-ingestion.md](data-ingestion.md)). Původní přijaté bajty telegramu se nesmějí svévolně měnit; posílá se původní podoba s údaji `fmt` a `crc`. CRC Wireless M-Bus není totéž co CRC32 interního záznamu fronty. Zda firmware vadný telegram lokálně zahodí, nebo ho předá k serverové klasifikaci, je otevřené.
-3. **filter:** whitelist měřidel (M a A pole) z retained `config`. Ostatní měřidla se nezapisují, jen se počítají (`filtered_unknown` v heartbeatu). Režim discovery do času `discovery_until` povolí odesílání všech měřidel kvůli instalaci nových.
-4. **queue_append:** zápis do persistentní fronty. Teprve potom se rámec považuje za přijatý.
+2. **frame_check:** předběžná kontrola délky a dostupnosti údajů z DLL hlavičky W-MBus (včetně M-field výrobce). Autoritativní validace a kanonizace CRC zůstává na VPS ([data-ingestion.md](data-ingestion.md)). Původní bajty se **nesmějí** měnit; posílá se původní podoba s `fmt` a `crc`. CRC W-MBus ≠ CRC32 záznamu fronty.
+3. **manufacturer_filter (1. stupeň):** konfigurovatelný filtr podle **manufacturer ID v M-field** hlavičky (EN 13757 → typicky 3písmenný kód), **ne** podle prefixu výrobního čísla a **ne** podle seznamu konkrétních A-field ID.
+   - Seznam povolených výrobců je **rozšiřitelný** (Apator/Sontex nejsou pevný strop architektury).
+   - Konkrétní kódy ověřit dekódováním skutečných rámců / EN 13757; do allowlistu se zapisují až ověřené hodnoty.
+   - **Výchozí režim prvního nasazení:** `pass_all` (propustit všechny výrobce), dokud není konfigurace ověřena; poté lze zapnout `allowlist`.
+   - Diagnostika: počty přijatých / povolených / odmítnutých podle výrobce; evidence neznámých manufacturer kódů (agregáty v telemetrii/heartbeatu — přesný JSON po schválení config kontraktu).
+   - Odmítnutý rámec se **nezařazuje** do MQTT fronty; povolený se nemění.
+   - Filtr **neobsahuje** AES ani dešifrování. Konkrétní výrobní čísla SJV filtruje **jen server**; neznámá ID server **odmítne a neukládá** (R7) — [architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh).
+4. **queue_append:** zápis do persistentní fronty. Teprve potom se rámec považuje za přijatý k přenosu.
 5. **uplink:** odesílání dávek do `batch_max` položek. Čekání na ACK s timeoutem `ack_timeout_s` z `config`. Při výpadku exponenciální backoff s náhodným rozptylem a horní mezí. Před první dávkou po připojení se pošle heartbeat, aby server znal epochu bootu.
 6. **ack_handler:** podle `msg_key` označí položky jako potvrzené. Všechny literály application ACK v [data-ingestion.md](data-ingestion.md#ack) (včetně `content_mismatch` a `invalid` dle [R37-O1](decisions.md)) končí potvrzením. MQTT PUBACK to nenahrazuje.
+
+**Nahrazeno:** dřívější náčrt device whitelistu konkrétních M+A (`config.meters`) jako autoritativní filtr měřidel na ESP. Per-meter evidence zůstává na VPS; ESP řeší jen výrobce.
 
 ## Telemetrie
 
@@ -71,6 +79,7 @@ Wi-Fi zde není požadavek. HTTPS není transparentní failover MQTT.
 - Heartbeat zůstává samostatný, QoS 0, s intervalem `heartbeat_s` (návrh 60 sekund); nenahrazuje telemetrii.
 - Skupina `power` je nepovinná. Firmware neposílá neznámé hodnoty jako nulu.
 - Tento návrh nezavádí AES klíče měřidel ani dešifrování do firmware.
+- Prahy baterie, hysteréze a upozornění vyhodnocuje **centrálně VPS** ([R41](decisions.md)); firmware neimplementuje SJV alert engine. MQTT topics a envelope se R41 nemění. Diagnostika měřidel (dekód) není úkolem ESP.
 
 ## Identita zprávy
 
@@ -99,7 +108,7 @@ Kontrakt trvanlivosti, obnovy a plné fronty je v [R37-O2](decisions.md). Wire J
   Záznam se po zápisu nemění. Při každém, i opakovaném, odeslání se z něj posílají stejné údaje `rx` a stejný `msg_key`.
 - Potvrzení se nezapisuje k jednotlivým záznamům. Ukládá se jako „potvrzeno do“ pro každý segment. Segment se smaže, až jsou potvrzené všechny jeho záznamy a uplynulo `REPLAY_HOURS`. Mazání nepotvrzených položek se řídí aplikačním ACK ([R37-O1](decisions.md)), ne automatic cleanupem.
 - **Obnova po mountu** ([R37-O2](decisions.md)): rozlišit prokazatelně necommitnutý / commitnutý ale poškozený / neurčitelný. Soubor **0 B** MAY smazat (neodesílat, bez `msg_key`). Neprázdný poškozený nebo neurčitelný soubor MUST NOT automaticky smazat — karanténa s diagnostikou. Append segment MUST NOT automaticky truncate od první chyby bez důkazu, že za vadou nejsou další commitnutá data. Nevalidní záznamy se nikdy neodesílají.
-- **Plná fronta:** MUST NOT zahazovat nejstarší segment ani položku s nepotvrzeným obsahem. Nelze-li uvolnit místo bez ztráty nepotvrzených dat, zastavit příjem nových položek nebo bezpečný backpressure. Diagnostika přetečení (návrhový příklad `queue_overflow`) není dokončený autoritativní event kontrakt. Firmware nesmí slibovat uložení této události do stejné plné fronty. Automatický serverový alarm z `queue_overflow` se nepředpokládá.
+- **Plná fronta:** MUST NOT zahazovat nejstarší segment ani položku s nepotvrzeným obsahem. Nelze-li uvolnit místo bez ztráty nepotvrzených dat, zastavit příjem nových položek nebo bezpečný backpressure. Diagnostika přetečení (návrhový příklad `queue_overflow`) není dokončený autoritativní event kontrakt. Firmware nesmí slibovat uložení této události do stejné plné fronty. Automatický serverový alarm z růstu / přetečení fronty se **nezavádí** ([R41/M11](decisions.md), R37-O2 beze změny).
 - **Kapacita** se určí až podle skutečné flash a změřené velikosti záznamů: `kapacita ≈ velikost oddílu fronty / průměrná velikost záznamu`. Doba, kterou fronta pokryje, je `kapacita / počet přijatých telegramů za hodinu`. Obojí se zapíše po PoC.
 
 ## Čas
@@ -124,7 +133,7 @@ Kontrakt trvanlivosti, obnovy a plné fronty je v [R37-O2](decisions.md). Wire J
   - verze firmware,
   - fronta: hloubka, reference nejstaršího nepotvrzeného záznamu, diagnostika plné fronty / karantény (počet automaticky zahozených nepotvrzených položek MUST být 0 dle R37-O2),
   - indikátor rádiového / síťového signálu a volná paměť. Pole `rssi_wifi` v [data-ingestion.md](data-ingestion.md#heartbeat) zůstává názvem kontraktu; u T-ETH-Elite (Ethernet/LTE, bez Wi-Fi jako požadavku) není jasné, zda a jakou hodnotu má nést, a zůstává otevřenou otázkou,
-  - počet přijatých a odfiltrovaných rámců.
+  - počty rádiových rámců: přijaté, povolené filtrem výrobce, odmítnuté filtrem výrobce (ideálně podle manufacturer kódu); počet neznámých manufacturer ID (agregát).
 - LWT `status = offline` (retained). Po připojení `online`.
 - Topic `events` existuje v [data-ingestion.md](data-ingestion.md), ale společný event kontrakt (envelope, typy, identita, deduplikace, ACK) není dokončený. Názvy jako `boot`, `queue_overflow`, `time_sync_lost`, `radio_error` nebo `ota_result` jsou jen návrhy / příklady, ne schválený seznam.
 
@@ -135,7 +144,7 @@ Kontrakt trvanlivosti, obnovy a plné fronty je v [R37-O2](decisions.md). Wire J
 - TLS s ověřením hostname. Kořenové CA ISRG Root X1 a X2 v aktualizovatelném balíčku, bez pinování konkrétního certifikátu.
 - AES klíče měřidel zařízení nemá a nepotřebuje.
 - OTA: jen podepsané image, rollback při neúspěšném startu. Kanál OTA (HTTPS z VPS) se navrhne při implementaci.
-- Žádný vzdálený shell ani obecné příkazy. Ze serveru jdou jen `config` (whitelist, intervaly, `replay_since`, discovery) a OTA.
+- Žádný vzdálený shell ani obecné příkazy. Ze serveru jdou jen `config` (filtr výrobců / režim, intervaly, `replay_since`) a OTA.
 - Watchdog pro všechny úlohy.
 
 ## Testy firmware (při implementaci)

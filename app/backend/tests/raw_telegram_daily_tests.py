@@ -95,17 +95,24 @@ def insert_daily(
     source_id,
     source_month,
     capture_device_ids=None,
+    original_frame=None,
+    frame_format="B",
+    crc_included=True,
 ):
+    if original_frame is None:
+        original_frame = frame
     conn.execute(
         """
         INSERT INTO raw_telegram_daily (
             meter_id, day, canonical_frame, frame_hash, access_number, time_source,
             anchor_at, first_server_received_at, source_raw_telegram_id,
-            source_partition_month, capture_device_ids
+            source_partition_month, capture_device_ids,
+            original_frame, frame_format, crc_included
         )
         VALUES (
             %s, %s::date, %s, %s, %s, %s,
-            %s::timestamptz, %s::timestamptz, %s, %s, %s
+            %s::timestamptz, %s::timestamptz, %s, %s, %s,
+            %s, %s, %s
         )
         """,
         (
@@ -120,6 +127,9 @@ def insert_daily(
             source_id,
             source_month,
             capture_device_ids,
+            original_frame,
+            frame_format,
+            crc_included,
         ),
     )
 
@@ -127,9 +137,9 @@ def insert_daily(
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0018_close_meter_day_select",):
+        if version != ("0029_daily_close_gapfill",):
             fail(f"alembic version is {version}")
-        print("PASS alembic head 0018_close_meter_day_select")
+        print("PASS alembic head 0029_daily_close_gapfill")
 
         exists = conn.execute(
             "SELECT 1 FROM pg_class "
@@ -219,14 +229,16 @@ def main():
             """
             INSERT INTO raw_telegram_daily (
                 meter_id, day, canonical_frame, frame_hash, access_number, time_source,
-                anchor_at, source_raw_telegram_id, source_partition_month
+                anchor_at, source_raw_telegram_id, source_partition_month,
+                original_frame, frame_format, crc_included
             ) VALUES (
                 %s, '2026-12-01'::date, %s, %s, 1, 'device_clock',
-                timestamptz '2026-12-01 18:00:00+01', %s, %s
+                timestamptz '2026-12-01 18:00:00+01', %s, %s,
+                %s, 'B', true
             )
             """,
             "23505",
-            (meter_a, FRAME_B, HASH_B, raw_a2, month_a2),
+            (meter_a, FRAME_B, HASH_B, raw_a2, month_a2, FRAME_B),
         )
         print("PASS unique (meter_id, day)")
 
@@ -276,14 +288,16 @@ def main():
             """
             INSERT INTO raw_telegram_daily (
                 meter_id, day, canonical_frame, frame_hash, time_source,
-                anchor_at, source_raw_telegram_id, source_partition_month
+                anchor_at, source_raw_telegram_id, source_partition_month,
+                original_frame, frame_format, crc_included
             ) VALUES (
                 999999999, '2026-12-01'::date, %s, %s, 'boot_epoch',
-                timestamptz '2026-12-01 10:00:00+01', %s, %s
+                timestamptz '2026-12-01 10:00:00+01', %s, %s,
+                %s, 'B', true
             )
             """,
             "23503",
-            (FRAME_A, HASH_A, raw_a1, month_a1),
+            (FRAME_A, HASH_A, raw_a1, month_a1, FRAME_A),
         )
         print("PASS FK reject missing meter_id")
 
@@ -293,14 +307,16 @@ def main():
             """
             INSERT INTO raw_telegram_daily (
                 meter_id, day, canonical_frame, frame_hash, time_source,
-                anchor_at, source_raw_telegram_id, source_partition_month
+                anchor_at, source_raw_telegram_id, source_partition_month,
+                original_frame, frame_format, crc_included
             ) VALUES (
                 %s, '2026-12-03'::date, %s, %s, 'server_only',
-                timestamptz '2026-12-03 10:00:00+01', %s, %s
+                timestamptz '2026-12-03 10:00:00+01', %s, %s,
+                %s, 'B', true
             )
             """,
             "23514",
-            (meter_a, FRAME_A, HASH_A, raw_a1, month_a1),
+            (meter_a, FRAME_A, HASH_A, raw_a1, month_a1, FRAME_A),
         )
         print("PASS reject server_only time_source")
 
@@ -343,11 +359,12 @@ def main():
         dml = (
             "INSERT INTO raw_telegram_daily ("
             "meter_id, day, canonical_frame, frame_hash, time_source, "
-            "anchor_at, source_raw_telegram_id, source_partition_month"
+            "anchor_at, source_raw_telegram_id, source_partition_month, "
+            "original_frame, frame_format, crc_included"
             f") VALUES ({meter_b}, '2026-12-05'::date, "
             f"decode('{FRAME_A.hex()}', 'hex'), decode('{HASH_A.hex()}', 'hex'), "
             f"'boot_epoch', timestamptz '2026-12-05 10:00:00+01', {raw_b1}, "
-            f"DATE '{month_b1}')"
+            f"DATE '{month_b1}', decode('{FRAME_A.hex()}', 'hex'), 'B', true)"
         )
         for role in (
             "sjv_collector",

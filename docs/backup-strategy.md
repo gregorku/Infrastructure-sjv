@@ -3,6 +3,8 @@
 Zálohování je kritická část projektu. Projekt nelze označit za dokončený bez úspěšného testu obnovy a bez měřeného DR testu, který splní RTO.
 Závazný rámec dvou umístění a rozlišení stavů ověření: **R39** v [decisions.md](decisions.md) a [data-contract.md](data-contract.md). Aktuální provozní stav: [project-state.md](project-state.md).
 
+**Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Provozní úspěch denní zálohy a DR test zůstávají k ověření.
+
 ## Dvě záložní umístění
 
 ### A. Provozovaný VPS — lokální strom
@@ -247,7 +249,7 @@ restic prune
 
 - Snapshot `daily` obsahuje celý repozitář pgBackRest včetně WAL do svého pořízení. Z denního, týdenního nebo měsíčního snapshotu lze obnovit stav kdykoli v okně PITR, které repozitář tehdy měl.
 - Snapshoty `wal` slouží jen k RPO posledních 48 hodin. Starší body pokrývají snapshoty `daily`.
-- Roční snapshoty drží 3 roky i data, která DB podle retence už smazala (dnes SQL maže `raw_telegrams` po 24 měsících; R39 cíl je poslední denní telegram / 36 měsíců — viz [data-contract.md](data-contract.md)). Musí to být v záznamech o zpracování.
+- Roční snapshoty drží 3 roky i data, která DB podle retence už smazala (dnes SQL maže `raw_telegrams` po 24 měsících; R39 cíl je poslední denní telegram v keepřu / 36 měsíců; `meter_daily_values` se retencí nemažou — viz [data-contract.md](data-contract.md)). Musí to být v záznamech o zpracování.
 
 ## Obnovovací sada (nezávislá na VPS)
 

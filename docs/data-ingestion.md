@@ -305,8 +305,8 @@ Modul `sjv_ingest.wire_esp.parse_esp_telegrams_payload` převádí MQTT payload 
 
 Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně volatelných fází** (bez MQTT / Paho / Mosquitto):
 
-1. **`accept_telegrams_delivery(conn, *, topic, device_code, raw, received_at)`** — topic → `resolve_trusted_auth` → `parse_esp_telegrams_payload` → **meter ingress filter** (`sjv_ingest.meter_ingress_filter`: live allowlist = `active` ∩ otevřená instalace) → `trusted_esp_accept` (TX1) **jen pro ALLOW**. REJECT položky se do TX1 neukládají. Celá dávka reject → `payload_id=None`. Chyba DB allowlistu → `IngressFailClosedError` (fail-closed). Uvnitř TX1 znovu `FOR SHARE` kontrola (souběžná výměna). Prázdné `items` → `EmptyTelegramsBatchError`. `original` = nezměněné MQTT bytes.
-2. **`evaluate_accepted_telegrams_delivery(conn, accepted)`** — TX2 pro uložené indexy + `build_application_ack`; **sloučení** s pre-TX1 rejecty jako ACK `unknown_meter` (stávající literál — ukončí ESP frontu bez nového wire formátu). Samotné rejecty bez TX1 → ACK jen z rejectů. MQTT se nevolá.
+1. **`accept_telegrams_delivery(conn, *, topic, device_code, raw, received_at)`** — topic → `resolve_trusted_auth` → `parse_esp_telegrams_payload` → **meter ingress filter před TX1** → `trusted_esp_accept` jen pro ALLOW. REJECT (neznámé / nepovolené) se **neukládají** (R7). `original` = nezměněné MQTT bytes. Prázdné `items` → `EmptyTelegramsBatchError`. Fail-closed při chybě DB allowlistu.
+2. **`evaluate_accepted_telegrams_delivery(conn, accepted)`** — TX2 + `build_application_ack`; pre-TX1 rejecty jako ACK `unknown_meter` (terminální pro ESP frontu; stejný wire JSON). MQTT se nevolá.
 
 **Hop B:** budoucí MQTT adaptér (T3-C.4) provede `manual_ack(mid)` **mezi** fází A a B, až po TX1 COMMIT a před TX2. Application ACK se v T3-C.1 **pouze vrací** volajícímu; nepublikuje se.
 
@@ -325,9 +325,9 @@ Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně 
 
 ### Telemetrie
 
-Tato kapitola sjednocuje datový kontrakt R36. Jde o dokumentační návrh pro budoucí firmware, MQTT collector a HTTPS API; MQTT klient, collector ani HTTPS endpoint zatím v repozitáři nejsou.
+Tato kapitola sjednocuje datový kontrakt R36, doplněný R41/M4 o identitu telemetrie. Jde o dokumentační návrh pro budoucí firmware, MQTT collector a HTTPS API; MQTT klient, collector ani HTTPS endpoint zatím v repozitáři nejsou. **MQTT topics a envelope se R41 nemění.**
 
-Telemetrie používá samostatný topic `sjv/v1/dev/{device}/telemetry` s QoS 1 a také HTTPS endpoint `POST /api/v1/ingest/telemetry`. Obě transportní cesty převádějí zprávu na stejný interní kontrakt `message_kind = telemetry`. Nevzniká paralelní ingest ani nový deduplikační mechanismus. Cesta je `ingest_payloads` (původní obálka) → `ingest_payload_items` (položka) → `ingest_receipts` (příjem a výsledek validace/deduplikace) → `device_telemetry` (normalizovaný vzorek). `meter_readings` z telemetrie nevzniká.
+Telemetrie používá samostatný topic `sjv/v1/dev/{device}/telemetry` s QoS 1 a také HTTPS endpoint `POST /api/v1/ingest/telemetry`. Obě transportní cesty převádějí zprávu na stejný interní kontrakt `message_kind = telemetry`. Nevzniká paralelní ingest ani nový deduplikační mechanismus. Cesta je `ingest_payloads` (původní obálka) → `ingest_payload_items` (položka) → `ingest_receipts` (příjem a výsledek validace/deduplikace) → `device_telemetry` (normalizovaný vzorek přijímače). `meter_readings` ani diagnostika měřidel z telemetrie nevzniká (R41/M7).
 
 Zařízení smí publikovat pouze do vlastního topicu `sjv/v1/dev/{device}/telemetry`. Collector tento topic odebírá a zpracuje stejnými pravidly společného ingestu. ACK zůstává na stávajícím topicu `sjv/v1/dev/{device}/ack`.
 
@@ -356,13 +356,13 @@ Zařízení smí publikovat pouze do vlastního topicu `sjv/v1/dev/{device}/tele
 }
 ```
 
-`v` je verze kontraktu. `tx.instance`, `tx.boot`, `tx.uptime_ms` a `tx.at` identifikují vysílač a čas odeslání. Každý prvek `samples` je jedna položka se stabilním `msg_key`, `uptime_ms` a UTC `measured_at`. Při opakování se odešle stejný klíč i stejný obsah. Dávka používá `item_index` v existující identitě `(ingest_source_id, msg_key_namespace, msg_key, item_index)` v `ingest_message_keys`. Hash obsahu není náhradou `msg_key`.
+`v` je verze kontraktu. `tx.instance`, `tx.boot`, `tx.uptime_ms` a `tx.at` identifikují vysílač a čas odeslání. Každý prvek `samples` je jedna položka se stabilním `msg_key`, `uptime_ms` a UTC `measured_at`. Při opakování se odešle stejný klíč i stejný obsah. Dávka používá `item_index` v existující identitě `(ingest_source_id, msg_key_namespace, msg_key, item_index)` v `ingest_message_keys`. Hash obsahu není náhradou `msg_key`. **R41/M4:** stejná úplná identita se kopíruje do `device_telemetry`; deduplikace zůstává na keys.
 
 Jeden prvek `samples` je jeden kompletní telemetrický vzorek. Může obsahovat více skupin hodnot současně, například `power`, teplotu nebo signál. JSON kontrakt nepoužívá samostatné pole `kind` ani samostatný vzorek pro každou skupinu. Skupiny přítomné ve vzorku se po úspěšném zpracování uloží jako objekt `device_telemetry.payload`; neznámé nebo nedostupné hodnoty se neposílají jako nula. `power` je nepovinná skupina; `soc_percent` se vynechá nebo je `null`, pokud jej zařízení neumí spolehlivě určit.
 
 Výchozí `msg_key_scope` je `transport`, takže MQTT používá namespace `mqtt` a HTTPS namespace `https`. Firmware ESP společný prostor klíčů napříč transporty zatím neprokazuje, proto se stejný text `msg_key` mezi MQTT a HTTPS automaticky neslučuje. Když má stejný text `msg_key` napříč transporty také stejný `content_hash`, pozdější příjem dostane `id_collision`. `delivery_count` se mezi transporty nesčítá, výsledek se neoznačuje jako `duplicate_delivery` a žádné pozorování se kvůli této kolizi nemaže. Opakované doručení stejného transportu se vyhodnocuje přes existující `ingest_message_keys` a může skončit jako `duplicate_delivery`.
 
-Příjem zachovává limit `INGEST_MAX_MESSAGE_AGE` a existující validační a deduplikační pravidla. `ingest_receipts` eviduje každou přijatou položku (`accepted`, `duplicate_delivery`, `content_mismatch`, …). Application ACK se sestavuje dle R37-O1 (ne nutně z `receipt.status`) a publikuje až po COMMIT všech TX2 položek doručení. Zařízení odstraní vzorek z persistentní fronty až po uložení odpovídajícího application ACK. Telemetrický vzorek sám o sobě nezakládá `device_events`; významné změny a alarmy se vyhodnocují centrálně po uložení. Heartbeat zůstává samostatný, QoS 0, s intervalem `heartbeat_s` (návrh 60 s) a telemetrii nenahrazuje. Interval telemetrie je `telemetry_interval_s` (návrh 900 s) v retained konfiguraci.
+Příjem zachovává limit `INGEST_MAX_MESSAGE_AGE` a existující validační a deduplikační pravidla. `ingest_receipts` eviduje každou přijatou položku (`accepted`, `duplicate_delivery`, `content_mismatch`, …). Application ACK se sestavuje dle R37-O1 (ne nutně z `receipt.status`) a publikuje až po COMMIT všech TX2 položek doručení. Zařízení odstraní vzorek z persistentní fronty až po uložení odpovídajícího application ACK. Telemetrický vzorek sám o sobě nezakládá `device_events`; významné **fakta** se zapisují do `device_events` a lifecycle upozornění do `alert_instances` / `notifications` **centrálně po COMMIT** (R41/M1–M3, M16). Heartbeat zůstává samostatný, QoS 0, s intervalem `heartbeat_s` (návrh 60 s) a telemetrii nenahrazuje. Interval telemetrie je `telemetry_interval_s` (návrh 900 s) v retained konfiguraci. Automatické alerty na růst ESP fronty se nezavádějí (R41/M11, R37-O2).
 
 ### Heartbeat
 
@@ -377,7 +377,7 @@ Příjem zachovává limit `INGEST_MAX_MESSAGE_AGE` a existující validační a
 }
 ```
 
-Heartbeat nese `instance`, `boot`, `uptime_ms` a `at` (čas odeslání podle hodin zařízení). Interval je v `config`, návrh 60 s.
+Heartbeat nese `instance`, `boot`, `uptime_ms` a `at` (čas odeslání podle hodin zařízení). Interval je v `config`, návrh 60 s. Pole `filtered_unknown` v příkladu je legacy název; cílová diagnostika ESP je počty přijatých / povolených / odmítnutých **podle manufacturer ID** ([firmware-design.md](firmware-design.md)). Přesný JSON tvar diagnostiky zůstává otevřený (nesmí rozbít stávající `v` / povinná pole heartbeatu bez contract změny).
 
 ### Config
 
@@ -386,15 +386,14 @@ Retained zprávu publikuje collector podle `PUT /api/v1/admin/devices/{id}/confi
 ```json
 {
   "v": 1, "rev": 7,
-  "meters": ["2C2D31957904", "2C2D98670804"],
-  "discovery_until": null,
+  "manufacturer_filter": { "mode": "pass_all", "codes": [] },
   "heartbeat_s": 60, "telemetry_interval_s": 900, "batch_max": 50, "ack_timeout_s": 30,
   "replay_since": null
 }
 ```
 
-- `meters` je whitelist M a A polí. Měřidla mimo whitelist zařízení jen počítá (`filtered_unknown`).
-- `discovery_until` dočasně povolí odesílání všech zachycených měřidel kvůli instalaci nových.
+- **`manufacturer_filter` (1. stupeň, ESP):** filtr podle M-field výrobce (EN 13757 kódy, typicky 3 písmena), **ne** seznam výrobních čísel. `mode`: `pass_all` (výchozí při prvním nasazení) nebo `allowlist` s `codes` (rozšiřitelný seznam; Apator/Sontex nejsou pevný strop). Konkrétní kódy ověřit dekódováním skutečných rámců. Změna seznamu výrobců = nový `rev` config; změna seznamu měřidel SJV firmware nemění.
+- Dřívější náčrt `meters` (M+A whitelist na zařízení) a `discovery_until` jako autoritativní per-meter filtr na ESP je **nahrazen** filtrem výrobce + serverovou evidencí ([architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh)). Přesné JSON klíče `manufacturer_filter` / `mode` / `codes` jsou návrhové — finální tvar config kontraktu se musí schválit před firmware; wire envelope telegramů se nemění.
 - `replay_since` (čas nebo `msg_key`) vyžádá opakované odeslání potvrzených záznamů po obnově serveru ([firmware-design.md](firmware-design.md)).
 
 ### ACK
@@ -505,27 +504,37 @@ Platí, i když konkrétní datagram, topic nebo JSON ACRIOS ještě nejsou zná
 - `access_number` je jeden bajt a přetočí se po 256 telegramech. Pro každé měřidlo musí platit `W ≤ (256 × interval vysílání) / 4`. Interval se odhaduje z historie měřidla. Když výchozí W pravidlo nesplní, použije se `meters.dedup_window`. Do klíče se uloží jako rozsah `telegram_dedup_keys.dedup_window`.
 - Okno se uplatní jen pro shodný obsah (`meter_key`, `access_number`, `frame_hash`) a jen s důvěryhodnou kotvou.
 
-### Neznámá / nepovolená měřidla (striktní filtr)
+### Neznámá / nepovolená měřidla (2. stupeň — server)
 
-SJV přijímá jen **aktuálně instalovaná** registrovaná měřidla. Cizí rádiový provoz v dosahu se do DB **neukládá**.
+**Schválený cíl (R7):** neznámá měřidla se **odmítnou a do databáze SJV se neukládají**. Evidence neznámých rádiových měřidel ani jejich pozdější reprocess **nejsou** součástí cíle. Dřívější dokumentační náčrt „uchovat unknown pro přiřazení“ je **zrušen**.
 
-Tři stavy:
+Dvoustupňový tok: přijímač omezí výrobce (1. stupeň); **server** kontroluje výrobce + výrobní číslo proti evidenci měřidel SJV. ESP **nefiltruje** konkrétní výrobní čísla. Wire envelope / MQTT topics / `msg_key` beze změny. Přehled: [architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh).
 
-| Stav | Význam | Příjem |
+```text
+MQTT doručení (po ESP manufacturer_filter)
+  → kontrola výrobce + výrobního čísla vs evidence SJV (před TX1)
+       ├─ aktuální (active + otevřená instalace) → TX1 / standardní zpracování
+       ├─ neznámé ID → odmítnout; žádný zápis do DB; ACK unknown_meter
+       └─ historické (bez otevřené instalace) → stejně odmítnout (bez standardního odečtu)
+```
+
+| Stav | Význam | Chování |
 | --- | --- | --- |
-| Neznámé | není v `meters` | odmítnout **před** ingest obálkou |
-| Historické | v `meters`, ale bez otevřené `meter_installations` (`removed_at IS NULL`) | odmítnout (výměna / demontáž); řádek měřidla zůstává |
-| Aktuální | `status = active` + otevřená instalace | povolit standardní ingest |
+| Neznámé | není v `meters` | Odmítnout před ingest envelope; **neukládat**; ACK `unknown_meter` (drain ESP fronty) |
+| Historické | v `meters`, bez otevřené instalace | Odmítnout příjem; řádek `meters` zůstává |
+| Aktuální | `status = active` + otevřená instalace | Povolit TX1 a další zpracování |
 
 Pravidla:
 
-- Allowlist se **automaticky odvozuje** z DB (jediný zdroj pravdy): `meters` + `status=active` + evidované `wmbus_id` + otevřená `meter_installations`. Žádný ruční druhý registr. Aktualizace při registraci/importu/instalaci/demontáži/výměně/opravě evidence = okamžitě při příštím live lookup (bez dlouhodobé cache).
-- Filtr v orchestrátoru před TX1; TX1 jen ALLOW. REJECT → Application ACK `unknown_meter` (terminální pro ESP frontu; stejný wire JSON).
-- **Nezapisuje** se do `raw_telegrams`, `meters`, `meter_external_ids`, `unknown_meter_sightings` ani TX1 tabulek pro reject.
-- Agregované počty odmítnutí bez ID/obsahu. ESP whitelist = optimalizace (`filtered_unknown`).
-- CRC: původní rámec včetně CRC se zachovává. Modul `sjv_ingest.wmbus_crc` (ověření + gate `may_create_raw_telegram`) je **implementovaný a otestovaný**. Zapojení do normalizační cesty **před** `INSERT` do `raw_telegrams` **zatím není**. Writer `raw_telegrams` (z evaluatoru / normalizace) **zatím neexistuje**. Vadný CRC nesmí vytvořit platný odečet, až bude cesta zapojena.
-- Fail-closed při nedostupnosti DB allowlistu. Souběh výměny: `FOR SHARE` v TX1.
-- Do `meters` jen import / ruční evidence; při registraci ověřená vazba nameplate ↔ W-MBus ID.
+- Allowlist z DB: `meters` + `status=active` + evidované ID (+ cílově `manufacturer_code`) + otevřená `meter_installations`. Žádný druhý registr.
+- ESP filtr výrobce a server filtr identity jsou oddělené. Změna seznamu měřidel SJV nemění firmware, pokud výrobce už prochází.
+- `unknown_meter_sightings` **neslouží** radio unknown evidence; nové plnění z radio ingressu se nezavádí.
+- Pro **povolená** měřidla: původní telegram včetně CRC (po CRC gate) → denní raw keeper 36 měsíců; dešifrované denní hodnoty trvale s carry-forward — [decisions.md](decisions.md) R39.
+- CRC: modul `wmbus_crc` existuje; zapojení do raw writeru zatím ne. Vadný CRC ≠ platný odečet / platný denní raw.
+- Fail-closed při výpadku DB allowlistu. Souběh výměny: `FOR SHARE` v TX1.
+- Do `meters` jen import / ruční evidence.
+
+**Implementace:** `sjv_ingest.meter_ingress_filter` — REJECT před TX1, bez zápisu do TX1 / `raw_telegrams` / sightings; zatím jen A-field `wmbus_id` (ne M-field).
 
 ### Transakce jedné přijaté zprávy
 
@@ -887,19 +896,45 @@ Každé měřidlo má v každém okamžiku právě jeden přiřazený stream (`m
 - `decoder_version` a u dat z adaptéru i `adapter_version` se ukládají k odečtu v okamžiku, kdy hodnota vznikla. Opětovné dekódování je případ 5 v [Pět případů, které se nesmí slít](#pět-případů-které-se-nesmí-slít): druhý aktivní odečet nevznikne.
 - Výsledky: `decoded`, `no_key`, `failed`.
 
-## Monitoring zařízení
+## Monitoring zařízení a měřidel
+
+Schválený model: [R41](decisions.md) (M1–M18, N1–N5). R7, R31, R36, R37-O2 a R39 beze změny.
+
+### Přijímače (ESP telemetrie / heartbeat / events)
 
 - `devices.last_seen_at` se aktualizuje při každé zprávě a heartbeatu.
-- Worker každou minutu označí zařízení jako `offline`, když heartbeat chybí déle než trojnásobek intervalu. Zapíše událost a vloží notifikaci.
-- Heartbeat obsahuje:
+- Worker každou minutu vyhodnotí nepřítomnost heartbeatu déle než trojnásobek intervalu: zapíše **faktum** do `device_events` a po COMMIT otevře/aktualizuje `alert_instances` (`receiver_offline`); notifikace jen přes `notifications` s `alert_instance_id` (R41/M1–M3).
+- Heartbeat obsahuje (reportování, ne auto-alert na frontu):
   - hloubku fronty a nejstarší neodeslanou zprávu,
-  - počet zahozených zpráv,
+  - počet zahozených zpráv (dle R37-O2 MUST být 0 u nepotvrzených),
   - verzi firmware,
-  - sílu signálu,
+  - sílu signálu / síť,
   - stav NTP,
-  - počet odfiltrovaných neznámých měřidel.
-- Administrace ukazuje u každého měřidla přiřazený stream a zařízení, která ho naposledy zachytila. U každého zařízení ukazuje frontu, boot, epochu a posun hodin, pokud je zařízení posílá.
-- U koncentrátoru, který heartbeat ve tvaru ESP neposílá, se poslední kontakt bere z posledního příjmu na jeho transportech. Pole fronty a `rx_uptime` se pro něj nevyplňují. Verze firmware z payloadu, když v něm je, se zapíše do `device_firmware_history`. Jak vypadá stavová zpráva ACRIOS, určí PoC.
+  - diagnostiku filtru výrobců.
+- Automatické alerty na růst ESP fronty se **nezavádějí** (R41/M11).
+- Taxonomie výpadků (nezaměňovat příčiny): `receiver_offline`, `uplink_degraded`, … (R41/M9).
+- U koncentrátoru bez ESP heartbeatu se poslední kontakt bere z posledního příjmu; verze firmware z payloadu → `device_firmware_history`. Stavová zpráva ACRIOS určí PoC.
+
+### Pokrytí a ticho měřidla
+
+- Žádná pevná vazba meter→jeden přijímač. `meter_coverage_expectations`: skupinové (budova/zóna) i individuální; individuální má přednost; `valid_from`/`valid_to`; vrstvy očekávané / historicky ověřené / aktuálně dostupné (R41/N1).
+- Online přijímač **nedokazuje** rádiové pokrytí.
+- `meter_silent` vyžaduje absenci příjmu v okně **a** dostupnost očekávaného pokrytí; jinak klasifikovat výpadek přijímače/uplinku, ne ticho měřidla.
+- Multi-capture zůstává v `capture_device_ids`.
+
+### Diagnostika měřidel (dekód, ne ESP telemetrie)
+
+- Jen evidovaná SJV měřidla (R7). Neznámá se neukládají.
+- Oddělené kotvy M17: poslední přijatý; poslední validní s CRC; poslední úspěšně dešifrovaný.
+- Stav rozpoznání položky M18: `decoded` / `raw_uninterpreted` / `unsupported` / `invalid`.
+- Monitoring MUST NOT vyžadovat neomezené raw; dlouhodobý přehled respektuje R39 M4 (R41/N5). E1–E3 přijímačů na R39 M4 nečekají.
+- Metrologické termíny (R31) nezakládají technické alerty.
+
+### Administrace
+
+- Technická diagnostika, alerty a notifikace jen **admin** (R41/M12). Role `technician` se nezavádí.
+- U měřidla: přiřazený stream, coverage expectations, zařízení z `capture_device_ids`, diagnostický stav.
+- U zařízení: fronta (informativní), boot, epocha, posun hodin, telemetrie, events, otevřené alerty.
 
 ## Testy
 

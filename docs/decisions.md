@@ -1,6 +1,6 @@
 # Rozhodnutí
 
-Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením.
+Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 17. 12. 2026 přibylo schválené **R41** (monitoring M1–M18, N1–N5); R7, R31, R36, R37-O2, R39 a MQTT topics/envelope se nemění. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením.
 
 ## Potvrzená rozhodnutí
 
@@ -46,7 +46,9 @@ Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11
 | Odečty (`meter_readings`), denní hodnoty (`meter_daily_values`), souhrnná provenience (`reading_provenance`), příjmové zdroje (`ingest_sources`) | trvale | tabulky bez partitioningu. Odečty a provenience nemají cizí klíč na data s retencí |
 | Původní obálky (`ingest_payloads`), položky obálky (`ingest_payload_items`) a příjmy (`ingest_receipts`) | 36 měsíců stáří měsíce přijetí | měsíční partitions. Položky se odpojí dřív než jejich payload |
 | Kandidáti deduplikace (`ingest_dedup_candidates`), odmítnuté obálky (`ingest_rejections`) a dekódovaná pozorování (`decoded_observations`) | 24 měsíců stáří měsíce přijetí | měsíční partitions. Příjem z prosince se nemaže s telegramem z ledna |
-| Normalizovaná telemetrie (`device_telemetry`) | 36 měsíců stáří měsíce `received_at` | měsíční partitions podle UTC `received_at` |
+| Normalizovaná telemetrie (`device_telemetry`) | 36 měsíců stáří měsíce `received_at` | měsíční partitions podle UTC `received_at` (R36; identita dle R41/M4) |
+| Alert instance (`alert_instances`) resolved | výchozí 12 měsíců od `resolved_at` (konfigurovatelné) | `DELETE` jen uzavřených; open/acked se auto-nemazají (R41/N2) |
+| Diagnostická historie měřidel (`meter_diagnostic_history`) | výchozí 36 měsíců | nezávisle na raw; current stav aktivního měřidla se nemaže (R41/N3) |
 | Surové telegramy (`raw_telegrams`) | **Historicky:** všechny telegramy 24 měsíců. **Platné R39:** poslední telegram dne, **36 měsíců**. **SQL dnes:** unikáty / 24 měsíců (nesoulad) | Viz R39 a [data-contract.md](data-contract.md) |
 | Fragmentové sady (`ingest_fragment_sets`) a fragmenty (`ingest_fragments`) | 24 měsíců od `first_received_at` a od `received_at` | bez partitioningu. Nejdřív `DELETE` fragmentů, potom sady, na kterou už žádný fragment neukazuje. Pozdní fragment sadu podrží. Každé doručení fragmentu je vlastní řádek |
 | Události zařízení (`device_events`) | 12 měsíců stáří měsíce `received_at` | měsíční partitions. `partition_month` je měsíc UTC hodnoty `received_at`. `occurred_at` měsíc neurčuje |
@@ -72,7 +74,7 @@ Změny proti dokumentaci z kola 2. Všech devět dokumentů je s nimi sladěnýc
 | R4 | Konzistence vzdálené kopie | Restic každých 5 min kopíroval celý repozitář pgBackRest i během zálohy a expire | `daily` jen v klidovém stavu po `pgbackrest backup`, `expire-auto = n` a expire až po snapshotu. `wal` jen `archive/`, se sdíleným zámkem proti expire. Obnova = `daily` + `archive/` z `wal`. Retence podle tagů |
 | R5 | Sítě Docker | Síť `internal: true` nemůže publikovat porty ani odchozí spojení | Čtyři sítě: `sjv-proxy`, `sjv-internal`, `sjv-mqtt`, `sjv-egress` |
 | R6 | E-maily | Nebylo určeno, kdo posílá | Fronta `notifications`, odesílá worker (síť `sjv-egress`) |
-| R7 | Neznámá měřidla | Telegramy se ukládaly do dekódování | **Původně:** stav `unknown_meter`, rámec ne, jen `unknown_meter_sightings`. **Aktuálně (striktní filtr):** odmítnutí **před** ingest obálkou; bez zápisu do `raw_telegrams` / `meters` / `meter_external_ids` / `unknown_meter_sightings`; jen agregované počty. Příjem jen `active` + otevřená instalace — `sjv_ingest.meter_ingress_filter` |
+| R7 | Neznámá měřidla | Telegramy se ukládaly do dekódování | **Schválený cíl:** ESP = filtr výrobce (omezení uplinku); server = výrobce + výrobní číslo vs evidence SJV. **Neznámá / nepovolená měřidla se odmítnou a do DB SJV se neukládají.** Evidence neznámých rádiových měřidel ani pozdější reprocess **nejsou** součástí cíle. ACK literál `unknown_meter` jen ukončí ESP frontu. Kód (`meter_ingress_filter`, reject před TX1) s tímto cílem souhlasí. Dřívější náčrt „uchovat unknown pro přiřazení“ je **zrušen**. Viz [architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh) |
 | R8 | `meter_readings` | Cizí klíče na tabulky s retencí by blokovaly mazání. `installation_id` duplikoval instalace | Bez cizích klíčů na raw a decoded, bez `installation_id`. Doplněno `receipt_count` a `capture_device_ids`. Trigger povolí měnit jen tyto sloupce a `superseded_at` |
 | R9 | `decode_queue` | Bez vazby na telegram | Cizí klíč `(raw_telegram_id, raw_partition_month)`. Retence kontroluje frontu |
 | R10 | REST API | Rozptýlené po dokumentech | Jeden katalog v [architecture.md](architecture.md) |
@@ -212,9 +214,9 @@ Znění R1–R35 se nemění. Jde o dokumentační návrh; schválení R36 samo 
 1. Normalizovaná data se ukládají do obecné tabulky `device_telemetry`, nikoli do nové bateriové tabulky. Telemetrie se měří v intervalu 900 sekund a normalizovaná data se navrhují uchovávat 36 měsíců.
 2. R36 konkretizuje obecné pravidlo R27 pro nové retenční vrstvy: původní `ingest_payloads`, `ingest_payload_items` a `ingest_receipts` se uchovávají 36 měsíců. `ingest_message_keys` zůstává 60 dní, `raw_telegrams` a `decoded_observations` 24 měsíců a `device_events` 12 měsíců.
 3. Doručení používá samostatný MQTT topic `sjv/v1/dev/{device}/telemetry` s QoS 1 a HTTPS `POST /api/v1/ingest/telemetry`. Obě cesty používají stejný interní kontrakt a existující identitu `ingest_message_keys` `(ingest_source_id, msg_key_namespace, msg_key, item_index)`.
-   Jeden prvek `samples` je jeden kompletní vzorek, jehož payload může obsahovat více skupin hodnot současně. R36 neschvaluje nový sloupec `kind` ani nový deduplikační mechanismus. Současný návrh `device_telemetry` ale neobsahuje úplnou složenou identitu ani odkaz na `ingest_receipts`; rozhodnutí, zda ukládat složenou vazbu na příjem, zůstává otevřené.
+   Jeden prvek `samples` je jeden kompletní vzorek, jehož payload může obsahovat více skupin hodnot současně. R36 neschvaluje nový sloupec `kind` ani nový deduplikační mechanismus. **R41 (M4) uzavírá** dříve otevřený bod: `device_telemetry` MUST nést úplnou složenou identitu `(ingest_source_id, msg_key_namespace, msg_key, item_index)`; nullable soft odkaz `(receipt_id, receipt_partition_month)` je povolen. MQTT topics/envelope se nemění.
 4. Aplikační ACK se publikuje až po databázovém COMMIT. Zařízení odstraní vzorek z lokální fronty až po uložení odpovídajícího výsledku ACK. Heartbeat zůstává samostatný, QoS 0, s intervalem 60 sekund.
-5. Alarmy baterie vyhodnocuje centrálně VPS po uložení telemetrie. `device_events` je určen pro významné změny a alarmy (`battery_low`, `battery_critical`, `power_source_changed`, `charging_changed`, `battery_sensor_fault`), nikoli pro každý vzorek. Konkrétní prahy vyžadují rozhodnutí podle chemie a zapojení, včetně hystereze a potlačení opakovaných notifikací.
+5. Významné změny a bateriové **fakty** se zapisují do `device_events` (`battery_low`, `battery_critical`, `power_source_changed`, `charging_changed`, `battery_sensor_fault` a další dle katalogu R41/N4), nikoli pro každý vzorek. Lifecycle upozornění a prahy s hysterézí řídí R41 (`alert_instances` / `alert_rules` / `notifications`); konkrétní prahové hodnoty se v R36 ani R41 nevydávají.
 
 ## Doplnění 28. 11. 2026: důkaz identity položky fronty ESP32
 
@@ -549,28 +551,30 @@ Znění R1–R38, rozhodnutí 1–32 a R37/O* se **nemění** jako text historie
 3. Změna způsobu příjmu, zpracování nebo zobrazování MUST NOT znemožnit využití již uložených dat ani vést ke ztrátě původních údajů.
 4. PostgreSQL zůstává dlouhodobým zdrojem pravdy (rozhodnutí 15). Adaptéry, collector, API a UI jsou vyměnitelné; trvalý model je v DB.
 
-### 2. Denní historie pro web
+### 2. Denní historie pro web (dešifrovaná historická data)
 
 Závazná pravidla pro uživatelské zobrazení spotřeby / historie měřidel:
 
-1. Pro každé měřidlo uchovávat **jednu denní hodnotu**: poslední **platnou** hodnotu za příslušný kalendářní den (`Europe/Prague`, stejně jako u členství).
-2. Denní historii uchovávat **bez časového omezení** (trvale; odpovídá řádku retence `meter_daily_values`).
+1. Pro každé měřidlo uchovávat **jednu denní hodnotu**: poslední **platnou** hodnotu za příslušný kalendářní den (`Europe/Prague`, stejně jako u členství). Přijde-li během dne více platných hodnot, denní záznam = **poslední** z nich.
+2. Dešifrované a zpracované denní hodnoty uchovávat **bez časového omezení** (trvale; `meter_daily_values`).
 3. **Neukládat** hodinové hodnoty ani hodinový průběh spotřeby pro uživatelské zobrazení.
-4. Pokud v některém dni nepřijde nový platný odečet, **zopakovat** poslední známou platnou hodnotu měřidla (převzatá / carry-forward hodnota).
-5. Převzatá hodnota MUST být odlišitelná od skutečně přijatého odečtu; zachovat informaci o **původu** a **kvalitě** údaje.
-6. **Nikdy** nevkládat nulu jako náhradu chybějícího odečtu.
-7. Neplatný telegram / neplatný odečet MUST NOT přepsat poslední platnou hodnotu.
-8. Výpočet spotřeby MUST respektovat skutečné stavy měřidla a MUST NOT vytvářet falešné spotřeby (včetně hranic výměny měřidla dle R31).
+4. **Přenos poslední známé hodnoty (závazné):** pokud v daném kalendářním dni nepřijde žádný nový platný telegram / odečet, denní historický záznam **převezme** poslední známou platnou hodnotu z předchozího dne (carry-forward). Příklad: den 1 → 125,40; den 2 → 125,65; dny 3–4 bez nového měření → 125,65 (převzaté); den 5 → 126,10 (nové).
+5. Převzatá hodnota MUST být odlišitelná od nově naměřené (`value_origin` / provenience). MUST zachovat **datum denního záznamu** i **datum posledního skutečného měření**. Převzatá hodnota MUST NOT být prezentována jako nové měření.
+6. **Nikdy** nevkládat nulu ani „neznámou“ jako náhradu, pokud už existuje předchozí platná hodnota. Pokud měřidlo ještě **nikdy** neposkytlo platnou hodnotu, hodnota zůstává neznámá (řádek denní historie nevzniká falešně).
+7. Neplatný telegram / neplatný odečet / vadný CRC MUST NOT přepsat poslední platnou hodnotu.
+8. **Spotřeba za období** se počítá z **rozdílu stavů** měřidla (začátek/konec intervalu), **nikoli** součtem denních stavů. Statistiky MUST vycházet ze **souvislé** denní historické řady (včetně převzatých dnů).
+9. Web MUST zobrazit poslední známou hodnotu i když měřidlo v daný den nekomunikuje; MUST umět rozlišit skutečně naměřenou hodnotu, převzatou hodnotu a datum posledního skutečného měření.
+10. Denní historická data MUST být pravidelně zálohována (součást DB zálohy — [backup-strategy.md](backup-strategy.md)).
 
-Dokumentace a budoucí implementace MUST rozlišovat tři pojmy:
+Dokumentace a implementace MUST rozlišovat tři pojmy:
 
 | Pojem | Význam |
 | --- | --- |
 | Poslední platná hodnota | Poslední kumulativní hodnota měřidla s kvalitou platnou pro spotřebu |
-| Nově přijatý odečet | Odečet vzniklý z skutečně doručených a přijatých dat daného dne |
-| Hodnota převzatá z předchozího dne | Denní řádek bez nového platného odečtu; hodnota zopakovaná, s označeným původem |
+| Nově přijatý odečet | Odečet vzniklý z skutečně doručených a přijatých dat daného dne (`value_origin = observed`) |
+| Hodnota převzatá z předchozího dne | Denní řádek bez nového platného odečtu; hodnota zopakovaná (`value_origin = carried_forward`), s datem posledního skutečného měření |
 
-**Nesoulad (historický zápis R39):** starší návrh v [database-design.md](database-design.md) popisoval `first_value` / `last_value` / … bez provenience. R39 schválilo pravidla; **implementace (2026-12-03):** M1–M2 schema (0008–0010); **M3** close+consumer (`0011`, kód; PG IT NEOVĚŘENO); **M4** 36m retence keepra stále otevřené — viz [project-state.md](project-state.md).
+**Schema (2026-12):** `meter_daily_values` má `value_origin` (`observed` \| `carried_forward`), `carried_from_day`, `measured_at`, `source_reading_id` (migrace `0008`). Close/consumer `0011` (M3; PG IT NEOVĚŘENO). Writer reading→enqueue a provozní ověření stále otevřené — [project-state.md](project-state.md).
 
 ### R39 doplnění — schválené Q11 / Q12 / Q13 (runtime uzávěrky)
 
@@ -598,20 +602,23 @@ Znění R39 bodů 1–4 výše a společného datového kontraktu se **nemění*
 
 Závazné (R39):
 
-1. **Poslední** telegram měřidla za kalendářní den (`Europe/Prague` dle ingest modelu).
-2. Retence této denní sady: **36 měsíců**.
-3. Uchovat **původní binární payload** beze změny (`canonical_frame` / rámec), ne jen dekódovanou hodnotu.
-4. Zachovat metadata a provenience pro identifikaci zdroje, času příjmu a opětovné zpracování.
+1. **Poslední přijatý platný** telegram evidovaného měřidla za kalendářní den (`Europe/Prague`).
+2. Retence této denní sady: **36 měsíců** (pouze původní telegramy / denní keeper — ne dešifrovaná denní historie).
+3. Uchovat **původní přijatý telegram včetně CRC**, **bez dešifrování**; obsah beze změny. Účel mimo jiné jako **důkazní podklad** (např. reklamace).
+4. Telegram **bez platného CRC** MUST NOT být vydáván za platný záznam denní raw evidence ani za podklad odečtu.
+5. Oddělit raw telegram od dešifrované hodnoty (`raw_telegram_daily` / raw cesta ≠ `meter_daily_values` / `meter_readings`).
+6. Zachovat metadata a provenience (zdroj, čas příjmu / kotva). Opětovné dekódování známého měřidla z uchovaného raw je žádoucí; **reprocess neznámých** rádiových ID **není** cíl (R7).
 
 **Nesoulad s SQL / migracemi / retenčními procedurami (beze změny kódu):**
 
 | Tvrzení | Stav |
 | --- | --- |
-| SQL + `retention_tests.py` + starší docs: unikátní telegramy, **24 měsíců** kotvy | stále v kódu |
-| R39: poslední za den, **36 měsíců** | závazný cíl; tabulka keepra M2 ano; denní výběr + 36m procedura = M3/M4 |
-| Binární rámec v návrhu `raw_telegrams.canonical_frame` | ano; produkční zápis z collectoru/evaluatoru zatím ne |
+| SQL + `retention_tests.py`: unikátní telegramy v `raw_telegrams`, **24 měsíců** kotvy | stále v kódu |
+| Keeper `raw_telegram_daily` (M2, `0010`): PK `(meter_id, day)`, kopie rámce | schema ano; produkční výběr „poslední platný dne“ + CRC gate + zápis z evaluatoru neúplné |
+| R39: poslední za den, **36 měsíců** | závazný cíl; 36m retence keepra = M4 otevřené |
+| Původní bajty **včetně CRC** v keepřu | ověřit při implementaci — DDL keepra dnes nese `canonical_frame` (po normalizaci); důkazní požadavek může vyžadovat uložení originálu s CRC |
 
-Hlavní reference polí a wire: [data-contract.md](data-contract.md).
+Hlavní reference: [data-contract.md](data-contract.md), [database-design.md](database-design.md).
 
 ### 4. Dvě záložní umístění
 
@@ -631,6 +638,49 @@ Projekt rozlišuje dvě oddělená umístění. Samotná existence adresáře ne
 - Rozhodnutí 4 (další záložní kopie na domácím serveru **mimo** správu Infrastructure-sjv) se nemění: jde o případnou další kopii nad rámec rest-server cíle, ne o popření umístění B.
 
 Rozlišovat vždy: připravená infrastruktura · nakonfigurovaná záloha · úspěšně provedená záloha · ověřená obnova.
+
+## Doplnění 17. 12. 2026: monitoring, diagnostika a upozornění
+
+**R41 – Monitoring přijímačů a měřidel; oddělení faktů, alertů a notifikací (M1–M18, N1–N5)**
+
+Schválený architektonický balík. Znění **R7, R31, R36, R37-O2 a R39** se nemění. MQTT topics a envelope se **nemění**. R41 je dokumentační rozhodnutí; samo o sobě neznamená migrace, collector, worker, SMTP ani firmware. Implementace postupuje etapami E0–E9 v [implementation-plan.md](implementation-plan.md).
+
+R41 **uzavírá** otevřený bod R36 o identitě v `device_telemetry`: řádek telemetrie MUST nést úplnou stabilní identitu ingest kontraktu `(ingest_source_id, msg_key_namespace, msg_key, item_index)` konzistentně s `ingest_message_keys`. Deduplikace MUST používat stávající mechanismus keys (R20/R36), ne nový. Nullable soft odkaz `(receipt_id, receipt_partition_month)` je povolen bez tvrdého retenčního řetězení.
+
+### M1–M18
+
+| ID | Rozhodnutí |
+| --- | --- |
+| **M1** | `device_events` = zaznamenané provozní **fakta** (pozorované změny/stavy). Nejsou lifecycle ticketem. |
+| **M2** | `alert_instances` = vyhodnocené problémy + životní cyklus (`open` / `acked` / `resolved`); fingerprint deduplikace. |
+| **M3** | `notifications` = doručení upozornění. Každý řádek MUST mít `alert_instance_id`. |
+| **M4** | Telemetrie: úplná identita dle ingest kontraktu (viz výše) + nullable soft odkaz na receipt. |
+| **M5** | Diagnostika měřidel jen pro evidovaná SJV `meters`. R7: žádné ukládání neznámých měřidel ani jejich telegramů; `unknown_meter_sightings` z radio ingressu se neplní. |
+| **M6** | Monitoring nevyžaduje neomezené raw; dlouhodobé „poslední telegramy“ respektují R39. |
+| **M7** | ESP telemetrie/eventy (`device_telemetry`, `device_events`) ≠ diagnostika měřidla z dekódu. |
+| **M8** | Žádná pevná vazba meter→jeden receiver. Pokrytí přes `meter_coverage_expectations` (detail N1). Online přijímač sám o sobě nedokazuje rádiové pokrytí. |
+| **M9** | Taxonomie alert `kind` (rozšiřitelná): `meter_silent`, `receiver_offline`, `uplink_degraded`, `decode_failed`, `meter_battery_low`, `meter_error_flags`, `receiver_battery_low`, `receiver_battery_critical`, … Jedna instance = jedna primární třída příčiny. |
+| **M10** | Prahy baterie a hysteréze konfigurovatelné (`alert_rules.params` dle typu zařízení / výrobce). Konkrétní hodnoty se v R41 nevydávají. |
+| **M11** | Automatické alerty na růst ESP fronty se **nezavádějí**. R37-O2 beze změny. Heartbeat smí frontu reportovat. |
+| **M12** | Role `technician` se nezavádí / nezpřístupňuje. Technická diagnostika a alerty jen **admin**; `member` bez přístupu. Decision 8 (`technician` nepřiřaditelná) zůstává. |
+| **M13** | Recovery notifikace = konfigurovatelný flag na `alert_rules` (`notify_on_resolve`). |
+| **M14** | Retence: `device_telemetry` 36 m (R36); `device_events` 12 m; `notifications` 90 d; detail alertů a diagnostiky dle N2/N3. Open/acked se automaticky nemažou kvůli stáří. |
+| **M15** | Metrologické události (R31) oddělené od technických `alert_*` / technických notifikací. |
+| **M16** | Vyhodnocení alertů ve workeru **po COMMIT** příslušných faktů (telemetrie / dekód / heartbeat), ne na ESP. |
+| **M17** | Oddělené kotvy u měřidla: (1) poslední **přijatý** telegram, (2) poslední **validní s CRC**, (3) poslední **úspěšně dešifrovaný**. Neslučovat do jedné „last_seen“. |
+| **M18** | Stav rozpoznání diagnostické položky: `decoded` \| `raw_uninterpreted` \| `unsupported` \| `invalid`. Neinterpretovaná data nejsou ověřený provozní stav. |
+
+### N1–N5
+
+| ID | Rozhodnutí |
+| --- | --- |
+| **N1** | Pokrytí: skupinové (budova/zóna) i individuální (`meter_id` + `device_id`). Individuální má přednost. Historie `valid_from` / `valid_to`. Vrstvy: očekávané pokrytí / historicky ověřené zachycení / aktuálně dostupný přijímač. Online ≠ rádiové pokrytí. |
+| **N2** | Resolved `alert_instances`: výchozí retence **12 měsíců** od `resolved_at` (konfigurovatelné bez změny modelu). Open a acked bez resolve se automaticky nemažou. Administrátorské uzavření MUST být auditovatelné. |
+| **N3** | `meter_diagnostic_history`: výchozí **36 měsíců**, nezávisle na retenci raw. Aktuální stav aktivního měřidla se nemaže. Uchovat provenienci a čas původního měření. |
+| **N4** | `device_events.kind`: dokumentovaný katalog povolených hodnot; rozšíření bez zásadní změny schématu. Neznámé `kind` MUST NOT být tiše mapovány na platné alerty. `payload jsonb` pro vendor/HW specifické údaje. |
+| **N5** | Etapy E1–E3 (přijímače) mohou pokračovat nezávisle na R39 M4. E4 diagnostika měřidel dodržuje R7/R39. Dlouhodobý přehled posledních telegramů respektuje R39 M4. MUST NOT vzniknout dočasná cesta vyžadující neomezené raw ukládání. |
+
+Podrobnosti tabulek: [database-design.md](database-design.md). Tok ingestu a monitoring: [data-ingestion.md](data-ingestion.md). Admin API a worker: [architecture.md](architecture.md). Oprávnění: [security.md](security.md). Etapy: [implementation-plan.md](implementation-plan.md).
 
 ## Otevřené body
 
@@ -657,8 +707,8 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | UDP/DTLS port a případný DNAT, pokud PoC přímý UDP potvrdí | samostatná změna mimo repozitář, až po PoC. Teď se port nepublikuje |
 | Která role smí číst `endpoint_credentials.secret_enc` kvůli DTLS PSK | UDP/DTLS listener není přiřazený. `sjv_collector`, `sjv_api`, `sjv_worker` ani `sjv_readonly` `secret_enc` nečtou. Přístup listeneru zůstává otevřený |
 | Kam se uloží odchozí token platformy | R34 přiřazuje `secret_enc` jen `dtls_psk`. Nový sloupec pro token platformy se nezakládá |
-| Přesná relační vazba `device_telemetry` na `ingest_receipts` | R36 určuje pořadí společného ingestu a používá existující `ingest_message_keys`, ale neschvaluje nový složený cizí klíč ani kopii celé ingest identity v telemetrii. Je třeba rozhodnout mezi dohledatelnou vazbou na `(receipt_id, receipt_partition_month)` a uložením celé identity `(ingest_source_id, msg_key_namespace, msg_key, item_index)` |
-| Závazné hodnoty případného klasifikačního pole telemetrie | JSON R36 žádné pole `kind` nemá a jeden řádek obsahuje celý vzorek; další klasifikace skupin v `payload` vyžaduje samostatný kontrakt |
+| ~~Přesná relační vazba `device_telemetry` na `ingest_receipts`~~ | **Uzavřeno R41/M4:** úplná identita `(ingest_source_id, msg_key_namespace, msg_key, item_index)` + nullable soft `(receipt_id, receipt_partition_month)` |
+| Závazné hodnoty případného klasifikačního pole telemetrie | JSON R36 žádné pole `kind` nemá a jeden řádek obsahuje celý vzorek; další klasifikace skupin v `payload` vyžaduje samostatný kontrakt (R41 nemění) |
 | M4: 36m retence `raw_telegram_daily` (+ výběr keepra) | vrstva A 24m beze změny |
 | ~~Q11~~ — schválena varianta A (COMMIT per meter); viz R39 doplnění výše | — |
 | M3 PG IT na head 0011 (Docker) | uzavření ověření close/consumer |

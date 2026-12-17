@@ -105,7 +105,7 @@ def release_lock(conn):
 def main():
     with psycopg.connect(URL, autocommit=True, cursor_factory=ClientCursor) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0018_close_meter_day_select",):
+        if version != ("0029_daily_close_gapfill",):
             fail(f"alembic version is {version}")
         receipt_fk = conn.execute(
             """
@@ -401,17 +401,20 @@ def _success_and_r27(conn, source_id, device_id):
     steps = [row[0] for row in recorded]
     expected = [
         "message_keys",
+        "telegram_dedup_keys_age",
+        "device_boots",
         "dedup_candidates",
-        "receipts",
         "rejections",
         "observations",
         "fragments",
         "fragment_sets",
+        "telegram_dedup_keys",
+        "raw_telegrams",
+        "receipts",
         "payload_items",
         "payload_references",
         "payloads",
-        "telegram_dedup_keys",
-        "raw_telegrams",
+        "device_telemetry",
     ]
     if steps != expected or any(row[1] != "completed" for row in recorded):
         fail(f"successful retention log is {recorded}")
@@ -975,17 +978,20 @@ def _concurrent_runs_and_failure_record(conn):
     recorded = logs(conn, month)
     if [row[0] for row in recorded] != [
         "message_keys",
+        "telegram_dedup_keys_age",
+        "device_boots",
         "dedup_candidates",
-        "receipts",
         "rejections",
         "observations",
         "fragments",
         "fragment_sets",
+        "telegram_dedup_keys",
+        "raw_telegrams",
+        "receipts",
         "payload_items",
         "payload_references",
         "payloads",
-        "telegram_dedup_keys",
-        "raw_telegrams",
+        "device_telemetry",
     ] or any(row[1] != "completed" for row in recorded):
         fail(f"retention after the lock was released is {recorded}")
     if not lock_is_free():

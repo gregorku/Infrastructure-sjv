@@ -46,12 +46,44 @@ import CSV ──► administrace ───────────────�
                                                                                      ▼
                                                               sjv-postgresql  (jediný zdroj pravdy)
                                                                                      ▼
-sjv-worker: dekódování, timeout fragmentů, agregace, offline detekce, odesílání e-mailů
+sjv-worker: dekódování, timeout fragmentů, agregace, offline detekce, vyhodnocení alertů po COMMIT faktů (R41), odesílání e-mailů z `notifications`
 sjv-postgresql ── archive-push ──► repozitář pgBackRest (lokální disk)
 sjv-backup (restic 0.19.1, trvale) ──► wg1 ──► MikroTik doma (DNAT) ──► rest-server --append-only (domaPcServer)
 ```
 
 Adaptér jen převede bajty na interní kontrakt z [data-ingestion.md](data-ingestion.md). Cesty ACRIOS na obrázku nejsou služby v Compose. UDP listener a klient Platform API se přidají až po PoC a po samostatném schválení portu. Do té doby nemají kontejner, port ani tajemství. Všechny cesty zapisují stejné tabulky.
+
+## Dvoustupňové filtrování W-MBus (schválený návrh)
+
+ESP a server mají **oddělené** odpovědnosti. Wire formát, MQTT topics, envelope ani AES na zařízení se nemění. ESP **neobsahuje** AES klíče měřidel a **nedekóduje** obsah telegramu.
+
+```text
+W-MBus RX
+  → frame_check (délka / dostupnost údajů z DLL hlavičky; původní bajty beze změny)
+  → [1] filtr výrobce (ESP32 / přijímač)  ← konfigurovatelný; výchozí pass-all
+  → queue (flash) → MQTT/TLS → VPS
+  → [2] filtr evidence SJV (server)      ← výrobce + výrobní číslo vs registr
+       ├─ známé + povolené → TX1 / odečty / denní historie / raw keeper
+       └─ neznámé / nepovolené → odmítnout; do DB SJV se neukládají
+                                    (ACK unknown_meter jen pro frontu ESP)
+```
+
+| Stupeň | Kde | Kritérium | Účel |
+| --- | --- | --- | --- |
+| 1 | ESP32 / přijímač | Manufacturer ID v DLL hlavičce W-MBus (M-field → kód EN 13757) | Omezení množství přenášených dat; **ne** per-meter whitelist |
+| 2 | VPS / collector | Výrobce + výrobní číslo vs evidence **všech** měřidel SJV (`meters` + oprávnění k příjmu) | Autoritativní rozhodnutí; cizí rádiový provoz do DB nepatří |
+
+Zásady:
+
+- Filtr výrobce na přijímači je **konfigurovatelný** a rozšiřitelný (Apator/Sontex nejsou pevný strop).
+- Výrobce z **M-field**, ne z prefixu výrobního čísla. Konkrétní kódy ověřit z EN 13757 / reálných rámců; server dnes v `meter_ingress_filter` čte zatím jen A-field `wmbus_id`.
+- Výchozí režim ESP: `pass_all`, po ověření allowlist; diagnostické počty dle výrobce.
+- Filtr na ESP **nesmí** měnit původní telegram, `msg_key`, CRC ani `fmt`/`crc`.
+- **Neznámá měřidla se odmítnou a neukládají.** Evidence neznámých rádiových měřidel ani jejich pozdější reprocess **nejsou** schválený cíl (R7). Dřívější dokumentační náčrt „uchovat unknown“ je zrušen.
+- Změna seznamu měřidel SJV nevyžaduje firmware, pokud přijímač výrobce už propouští.
+- Detail: [firmware-design.md](firmware-design.md), [data-ingestion.md](data-ingestion.md). Denní historie a raw 36 měsíců: [decisions.md](decisions.md) R39.
+
+**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7.
 
 ## Služby
 
@@ -223,18 +255,23 @@ Servisní výměny a metrologická ověření, kalibrace a kontroly v této tabu
 | GET, POST | `/admin/devices/{id}/placements` | historie umístění |
 | GET | `/admin/devices/{id}/firmware` | historie firmware |
 | POST | `/admin/devices/{id}/revoke`, `/admin/devices/{id}/rotate-credentials` | odvolání a rotace |
-| GET, PUT | `/admin/devices/{id}/config` | whitelist, intervaly, discovery, `replay_since` |
-| GET | `/admin/devices/{id}/events` | provozní události |
+| GET, PUT | `/admin/devices/{id}/config` | filtr výrobců ESP (`pass_all` / allowlist), intervaly, `replay_since` |
+| GET | `/admin/devices/{id}/events` | provozní fakta (`device_events`); jen `admin` (R41) |
+| GET | `/admin/devices/{id}/telemetry` | telemetrie přijímače; jen `admin` (R41) |
+| GET, POST, PATCH | `/admin/meters/{id}/coverage` | očekávané pokrytí (skupinové/individuální); jen `admin` (R41/N1) |
+| GET | `/admin/meters/{id}/diagnostics` | diagnostický stav měřidla (M17/M18); jen `admin` |
+| GET, POST, PATCH | `/admin/alerts` | `alert_instances` / pravidla; uzavření auditované; jen `admin` (R41) |
+| GET | `/admin/notifications` | fronta doručení vázaná na `alert_instance_id`; jen `admin` |
 | GET | `/admin/telegrams`, `/admin/telegrams/{id}` | telegramy a jejich příjmy |
 | GET | `/admin/ingest/receipts`, `/admin/ingest/payloads/{id}` | příjmy a původní obálka |
 | GET | `/admin/ingest/rejections` | odmítnuté obálky |
 | GET | `/admin/ingest/fragments` | neúplné, kompletní a odmítnuté sady fragmentů |
 | GET | `/admin/decoded-observations` | dekódované hodnoty dodavatelů |
-| GET | `/admin/unknown-meters` | legacy R7 sightings (radio ingress je už neplní; agregované odmítnutí bez identity) |
+| GET | `/admin/unknown-meters` | legacy endpoint / sightings; **radio unknown se do DB neukládají** (R7) — endpoint nesmí být důvodem k obnově evidence cizích rámců |
 | GET | `/admin/readings` | odečty všech streamů s filtry |
 | POST | `/admin/readings/manual` | ruční odečet s důvodem |
 | POST | `/admin/readings/{id}/corrections` | oprava s povinným důvodem |
-| GET | `/admin/anomalies` | věrohodnost, replay, konflikty, nepotvrzené přechody zdroje |
+| GET | `/admin/anomalies` | věrohodnost, replay, konflikty, nepotvrzené přechody zdroje; postupně mapovat na `alert_instances` (R41), ne paralelně druhý lifecycle |
 | GET | `/admin/audit-logs` | audit s filtry |
 | GET | `/admin/system/backup-status` | stav záloh ze souborů `state/` (mount jen pro čtení) |
 | GET | `/admin/exports/*` | exporty CSV a PDF |
@@ -317,7 +354,20 @@ Unit soubory (návrh) měly být v `configs/systemd/` a instalovat je `init.sh`.
 
 Spolupráci zámků mezi zálohou a vzdálenou kopií popisuje [backup-strategy.md](backup-strategy.md).
 
-Kontinuální práce (dekódovací fronta, timeout úplnosti fragmentů, offline detekce, odesílání e-mailů z fronty `notifications`) běží ve `sjv-worker`. Timeout fragmentů se uplatní, až bude zapnutý koncový bod, který fragmenty skutečně posílá.
+Kontinuální práce (dekódovací fronta, timeout úplnosti fragmentů, offline detekce, vyhodnocení technických alertů po COMMIT faktů dle [R41](decisions.md), odesílání e-mailů z fronty `notifications` s povinným `alert_instance_id`) běží ve `sjv-worker`. Timeout fragmentů se uplatní, až bude zapnutý koncový bod, který fragmenty skutečně posílá. Automatické alerty na růst ESP fronty se nezavádějí (R41/M11, R37-O2). Metrologické termíny (R31) technické alerty nezakládají.
+
+### Monitoring (R41) — oddělení vrstev
+
+| Vrstva | Účel |
+| --- | --- |
+| `device_events` | provozní fakta přijímače |
+| `alert_instances` | vyhodnocené problémy + životní cyklus |
+| `notifications` | doručení (e-mail); vždy k alertu |
+| `device_telemetry` | telemetrie přijímače (ne diagnostika měřidla) |
+| `meter_diagnostic_*` | diagnostika evidovaných měřidel z dekódu (R7) |
+| `meter_coverage_expectations` | očekávané vs ověřené vs dostupné pokrytí |
+
+Členské UI technickou diagnostiku a alerty **nevidí** (jen `admin`). Role `technician` se nezavádí.
 
 ## Struktura repozitáře
 

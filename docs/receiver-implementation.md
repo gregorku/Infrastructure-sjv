@@ -90,7 +90,7 @@ alternativou pouze po samostatném technickém posouzení.
 Implementace zachová tok z [firmware-design.md](firmware-design.md):
 
 ```text
-radio_rx → frame_check → filter → queue_append
+radio_rx → frame_check → manufacturer_filter → queue_append
                                       ↓
                          queue_read → uplink → ack_handler
 heartbeat / time_sync / config_handler / ota / watchdog
@@ -103,7 +103,7 @@ Pravděpodobné moduly:
 - `wmbus`: režim příjmu a rámcový formát;
 - `frame_check`: délka, CRC příznak a zachování původních bajtů;
 - `identity`: `instance_id`, `boot_counter`, `seq`, `msg_key`;
-- `whitelist`: canonical `meter_key` a retained konfigurace;
+- `manufacturer_filter`: M-field výrobce, režim `pass_all` / allowlist z retained config;
 - `queue`: LittleFS segmenty, CRC32, potvrzení a replay;
 - `uplink`: Ethernet/LTE výběr a MQTT/TLS;
 - `ack`: položkové výsledky a odstranění fronty;
@@ -184,21 +184,26 @@ Firmware vytváří transportní `msg_key` dle [R37](decisions.md) /
 bez wrapu na nulu. Stejná položka při opakování používá stejný `msg_key` i
 stejné údaje `rx`. `tx` a `age_ms` se mohou změnit podle okamžiku odeslání.
 
-## 9. Whitelist měřidel a canonical meter_key
+## 9. Filtr výrobce (1. stupeň) a canonical meter_key
 
-Whitelist `meters` v retained `config` obsahuje canonical identifikátory
-měřidel včetně M a A polí podle skutečně ověřeného formátu. Převod rámce na
-canonical `meter_key` musí být deterministický a verzovaný.
+ESP filtruje podle **manufacturer ID v M-field** (EN 13757), ne podle seznamu
+výrobních čísel. Retained `config` nese režim `pass_all` (výchozí) nebo
+`allowlist` s rozšiřitelným seznamem kódů výrobců — viz
+[firmware-design.md](firmware-design.md) a
+[architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh).
+Konkrétní měřidla (výrobce + ID) rozhoduje **server**.
 
-Měřidlo mimo whitelist:
+Rámec mimo allowlist výrobce (v režimu allowlist):
 
 - nevstoupí do lokální fronty;
 - neodešle se na VPS;
-- zvýší pouze `filtered_unknown` v heartbeat diagnostice.
+- zvýší diagnostické počty odmítnutí podle výrobce (legacy název
+  `filtered_unknown` v heartbeatu se nahradí / doplní po schválení config
+  kontraktu).
 
-Dočasný `discovery_until` je výjimka určená pro instalaci nových měřidel a
-musí být řízený retained konfigurací. Firmware nesmí vytvářet záznam měřidla
-ani měnit serverový katalog.
+Firmware nesmí vytvářet záznam měřidla ani měnit serverový katalog. Převod
+rámce na canonical `meter_key` (M+A) na serveru zůstává deterministický a
+verzovaný; ESP původní bajty nemění.
 
 ## 10. Lokální persistentní fronta
 
@@ -356,7 +361,7 @@ pole `kind`.
 `soc_percent` se neposílá, pokud jej zařízení neumí spolehlivě určit.
 
 Konfigurace zachovává `v`, `rev`, `heartbeat_s`, `telemetry_interval_s`,
-`batch_max`, `ack_timeout_s`, whitelist a ostatní schválené parametry.
+`batch_max`, `ack_timeout_s`, filtr výrobců a ostatní schválené parametry.
 Změny retained konfigurace podléhají existujícímu auditu.
 
 ## 15. Diagnostika a logování
@@ -365,7 +370,7 @@ Diagnostika má poskytovat stavové informace bez tajemství a bez obsahu
 telegramů:
 
 - stav každého CC1101 a počty rámců;
-- CRC/formát chyby a `filtered_unknown`;
+- CRC/formát chyby a počty filtru výrobce (přijaté / povolené / odmítnuté);
 - stav Ethernetu, LTE a přepínání;
 - hloubka fronty, nejstarší klíč, zahozené záznamy a případná diagnostika
   přetečení fronty (návrh `queue_overflow`, otevřený bod);
@@ -388,7 +393,7 @@ Firmware:
 - neobsahuje AES klíče měřidel;
 - neprovádí dešifrování Wireless M-Bus;
 - nemá vzdálený shell ani obecné příkazy;
-- přijímá pouze whitelist, intervaly, replay požadavek, discovery a OTA;
+- přijímá pouze config (filtr výrobců, intervaly, replay) a OTA;
 - používá watchdog pro úlohy;
 - zachovává bezpečné chování při výpadku napájení během zápisu fronty.
 
@@ -486,14 +491,14 @@ serveru a že transportní `tx.at` není autoritativní čas příjmu.
 - **Dokončení:** porucha jednoho modulu neblokuje ostatní.
 - **Závislosti:** Etapa 3.
 
-### Etapa 5: whitelist a identifikace měřidel
+### Etapa 5: filtr výrobce (M-field)
 
-- **Cíl:** filtrovat měřidla a vytvořit canonical `meter_key`.
-- **Předpoklady:** validní rámce a ověřená struktura M/A polí.
-- **Úkoly:** parser identity, retained config, discovery a počitadla.
-- **Soubory:** `identity`, `whitelist`, config testy.
-- **Ověření:** známé měřidlo projde, neznámé se neuloží ani neodešle.
-- **Dokončení:** žádný neznámý rámec nevstoupí do fronty.
+- **Cíl:** konfigurovatelný filtr výrobce (`pass_all` / allowlist); per-meter rozhodnutí zůstává na serveru.
+- **Předpoklady:** validní rámce a ověřené dekódování M-field (EN 13757).
+- **Úkoly:** parser M-field, retained config, diagnostické počty, evidence neznámých kódů.
+- **Soubory:** `identity` / `manufacturer_filter`, config testy.
+- **Ověření:** `pass_all` propustí vše; allowlist propustí jen ověřené kódy; odmítnutý rámec nejde do fronty; povolený se nemění.
+- **Dokončení:** filtr nemění bajty / `msg_key` / CRC; AES není ve firmware.
 - **Závislosti:** Etapy 3–4.
 
 ### Etapa 6: persistentní fronta

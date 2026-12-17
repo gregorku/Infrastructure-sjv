@@ -49,6 +49,24 @@ def upgrade() -> None:
             "meter_installations",
             "meter_replacement_events",
             "meter_verifications",
+            # Data model revisions 0022+
+            "device_telemetry",
+            "roles",
+            "permissions",
+            "role_permissions",
+            "user_roles",
+            "apartment_members",
+            "audit_logs",
+            "sessions",
+            "login_attempts",
+            "zones",
+            "meter_source_assignments",
+            "meter_diagnostic_state",
+            "meter_diagnostic_history",
+            "meter_coverage_expectations",
+            "alert_rules",
+            "alert_instances",
+            "notifications",
         ):
             continue
         generator.traverse_single(table)

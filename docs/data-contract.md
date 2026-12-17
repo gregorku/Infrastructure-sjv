@@ -1,11 +1,13 @@
 # Datový kontrakt Infrastructure-sjv
 
 **Hlavní reference** pro hardware, firmware, transport, backend a databázi.  
-Nevytváří nový kontrakt: shrnuje schválená rozhodnutí ([decisions.md](decisions.md), zejména rozhodnutí 15, R37/O*, **R39**) a skutečnou library implementaci v `app/backend/sjv_ingest/`.
+Nevytváří nový kontrakt: shrnuje schválená rozhodnutí ([decisions.md](decisions.md), zejména rozhodnutí 15, R37/O*, **R39**, **R41**) a skutečnou library implementaci v `app/backend/sjv_ingest/`.
 
 Související: [data-ingestion.md](data-ingestion.md) · [database-design.md](database-design.md) · [firmware-design.md](firmware-design.md) · [receiver-implementation.md](receiver-implementation.md) · [project-state.md](project-state.md)
 
 **Změna tohoto kontraktu** vyžaduje výslovné architektonické rozhodnutí a aktualizaci související dokumentace. Bez toho se kontrakt nemění odhadem.
+
+**R41 a MQTT:** R41 **nemění** MQTT topics ani envelope. Telemetrie přijímače zůstává na `…/telemetry`; identita položky v DB MUST odpovídat `(ingest_source_id, msg_key_namespace, msg_key, item_index)` (R41/M4). Diagnostika měřidel je oddělená (dekód známých měřidel, R7).
 
 ## 0. Nejvyšší zásada: ochrana dat
 
@@ -209,7 +211,7 @@ Ethernet/LTE MUST NOT měnit `msg_key_namespace` (`mqtt`) ani pořadí/retry kon
 | `…/ack` | server→device | QoS 1 (po COMMIT) |
 | `…/config` | server→device | retained |
 
-Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu; produkční collector/publish **nejsou** v provozu.
+Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu; produkční collector/publish **nejsou** v provozu. **R41 tento katalog nemění** (žádný nový topic, žádná změna envelope).
 
 ### 5.2 PUBACK vs aplikační ACK
 
@@ -247,25 +249,30 @@ Schválené `status`: `accepted`, `duplicate`, `probable_duplicate`, `needs_revi
 
 ## 7. Uchovávání dat (R39) — platná pravidla
 
-### 7.1 Denní historie pro web
+### 7.1 Denní historie pro web (dešifrovaná)
 
-- Jedna hodnota / měřidlo / kalendářní den (`Europe/Prague`): **poslední platná**.
-- Uchování **bez časového omezení**.
-- Den bez nového platného odečtu → **převzatá** poslední známá platná hodnota (odlišitelná provenience).
-- Chybějící odečet **nikdy** nenahrazovat nulou.
-- Neplatný telegram MUST NOT přepsat poslední platnou hodnotu.
-- **Hodinová** historie spotřeby se **neukládá**.
-- Spotřeba MUST respektovat skutečné stavy a převzaté hodnoty (včetně výměn R31).
+- Jedna hodnota / měřidlo / kalendářní den (`Europe/Prague`): **poslední platná** (více platných → poslední).
+- Uchování **bez časového omezení**; pravidelná záloha s DB.
+- Den bez nového platného odečtu → **převzatá** hodnota z předchozího dne (`carried_forward`); odlišitelná od `observed`; zachovat datum denního záznamu i datum posledního skutečného měření; **nesmí** se tvářit jako nové měření.
+- Chybějící odečet **nikdy** nenahrazovat nulou; bez předchozí platné hodnoty zůstává neznámá.
+- Neplatný telegram / CRC MUST NOT přepsat poslední platnou hodnotu.
+- **Hodinová** historie se **neukládá**.
+- **Spotřeba** = rozdíl stavů na hranicích období, ne součet denních stavů. Statistiky ze souvislé denní řady. Web ukáže poslední známou hodnotu i při nekomunikaci.
+- Výměny R31: bez falešných skoků.
 
-**Implementace (stav kódu 2026-12-03):** schema `meter_daily_values` je v migraci `0008` (M1); fronta přepočtu v `0009` (M1b); uzávěrka + consumer v `0011` (M3, kód; PG IT NEOVĚŘENO). Writer reading→enqueue mimo M3. Kontraktní pravidla výše se nemění.
+**Implementace:** schema `0008`–`0011`; PG IT M3 NEOVĚŘENO; writer reading→enqueue chybí.
 
-### 7.2 Původní wM-Bus telegramy — historie rozhodnutí
+### 7.2 Původní wM-Bus telegramy
 
 | Období | Pravidlo | Stav |
 | --- | --- | --- |
-| Původní návrh | uchovávat **všechny** přijaté telegramy **24 měsíců** | **historické** |
-| Platné rozhodnutí (R39) | uchovávat **poslední** telegram měřidla za **kalendářní den**, retence **36 měsíců**; původní binární payload + metadata/provenience | **aktuálně platné** |
-| SQL / migrace / `sjv_retain_ingest_month` / testy | unikátní telegramy (dedup), retence **24 měsíců** kotvy; schema keepra `raw_telegram_daily` = M2 (`0010`); výběr keepra + 36m retence = M4 | **částečný nesoulad** (24m větev A); kód se nemění tímto dokumentem |
+| Původní návrh | všechny telegramy **24 měsíců** | **historické** |
+| Platné (R39) | **poslední platný** telegram evidovaného měřidla / den; **36 měsíců**; původní bajty **včetně CRC**, bez dešifrování; důkazní podklad | **aktuálně platné** |
+| SQL | unikáty `raw_telegrams` 24m; keeper `raw_telegram_daily` M2; M4 36m otevřené; CRC/writer mezery | **částečný nesoulad** |
+
+### 7.3 Filtrace neznámých (R7)
+
+Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evidence unknown radio ani reprocess **nejsou** schválený cíl.
 
 ---
 
