@@ -481,14 +481,44 @@ def main():
             "VALUES (1, 1, 'raw:denied', 'radio', 'event', 'valid')",
             "42501",
         )
-        expect_sqlstate(
-            conn,
-            "sjv_worker",
-            "INSERT INTO meter_readings (meter_id, source_stream_id, source_key, source_kind, reading_kind, quality) "
-            "VALUES (1, 1, 'raw:denied', 'radio', 'event', 'valid')",
-            "42501",
-        )
         print("PASS collector denials")
+
+        meter_id, stream_id, ingest_source_id = conn.execute(
+            """
+            SELECT meters.id, source_streams.id, ingest_sources.id
+            FROM meters
+            CROSS JOIN source_streams
+            CROSS JOIN ingest_sources
+            WHERE source_streams.code = 'radio'
+              AND ingest_sources.code = 'esp-sjv-001'
+            """
+        ).fetchone()
+        with conn.transaction():
+            conn.execute("SET LOCAL ROLE sjv_worker")
+            reading_id = conn.execute(
+                """
+                INSERT INTO meter_readings (
+                    meter_id, source_stream_id, source_key, source_kind, reading_kind,
+                    quality, measured_at, primary_value, receipt_count
+                )
+                VALUES (
+                    %s, %s, 'radio:worker-insert', 'radio', 'cumulative',
+                    'valid', now(), 1, 1
+                )
+                RETURNING id
+                """,
+                (meter_id, stream_id),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO reading_provenance (
+                    reading_id, ingest_source_id, content_hash, transport, endpoint_code
+                )
+                VALUES (%s, %s, sha256('worker-insert'), 'mqtt', 'esp-https')
+                """,
+                (reading_id, ingest_source_id),
+            )
+        print("PASS worker may insert meter_readings and reading_provenance")
 
         conn.execute("INSERT INTO devices (code, kind, status) VALUES ('ESP-SJV-002', 'esp32', 'active')")
         conn.execute(
