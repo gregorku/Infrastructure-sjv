@@ -137,9 +137,9 @@ def insert_daily(
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0030_ingest_raw_queue",):
+        if version != ("0031_ingest_rejections_mqtt_delivery",):
             fail(f"alembic version is {version}")
-        print("PASS alembic head 0030_ingest_raw_queue")
+        print("PASS alembic head 0031_ingest_rejections_mqtt_delivery")
 
         exists = conn.execute(
             "SELECT 1 FROM pg_class "

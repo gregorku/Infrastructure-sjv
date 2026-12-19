@@ -621,6 +621,7 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 - Sem patří obálka, ze které nevznikla položka. CRC, neznámé měřidlo, `too_old` a konflikt hodnoty jsou stavy `ingest_receipts`, ne druhý zápis sem.
 - `detail` nemá hesla, tokeny ani tělo, které bylo odmítnuté kvůli velikosti. U `payload_too_large` se uloží jen `size_bytes` a identifikátor volajícího (kód zařízení nebo kód koncového bodu).
 - `FOREIGN KEY` na payload je vyplněný, jen když se obálka vešla do limitu a přesto byla odmítnutá (třeba nečitelný formát nebo timeout fragmentů).
+- Migrace `0031_ingest_rejections_mqtt_delivery` přidává částečný unikátní index `uq_ingest_rejections_mqtt_delivery_sha256` na `(partition_month, (detail->>'delivery_sha256'))` jen pro `transport = 'mqtt' AND detail ? 'delivery_sha256'`. Unikátnost platí uvnitř jedné `partition_month`. Stejný hash ve dvou měsících index sám nezachytí. Historické řádky bez klíče `delivery_sha256` zůstávají. Writer E2.3 tato etapa nezavádí. Stav: **implementováno, neověřeno**.
 
 ### `unknown_meter_sightings` (bez partitioningu)
 
@@ -918,7 +919,7 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
-- **Aktuální head (pracovní strom):** `0030_ingest_raw_queue`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
+- **Aktuální head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 je v kódu implementovaná a zatím **neověřená** izolovaným během. Revision ID má 36 znaků, proto 0031 rozšíří `alembic_version.version_num` z `VARCHAR(32)` na `VARCHAR(64)`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
 - Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36/R41 dokumentační cíl).
 - Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh R41 (`alert_*`, `meter_diagnostic_*`, `meter_coverage_expectations`, rozšířené `notifications`) zatím také **není** v migracích — jen dokumentace.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.

@@ -7,7 +7,7 @@ import time
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0030_ingest_raw_queue"
+HEAD = "0031_ingest_rejections_mqtt_delivery"
 
 
 def fail(message):

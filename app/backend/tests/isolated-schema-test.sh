@@ -1399,6 +1399,18 @@ migrate() {
         exit "${preflight_status}"
     fi
     set +e
+    run_in_test_image "${TEST_ROOT}/rejections-migration-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/ingest_rejections_migration_tests.py
+    local rejections_migration_status=$?
+    set -e
+    show_log "${TEST_ROOT}/rejections-migration-${database}.log"
+    if [[ "${rejections_migration_status}" -ne 0 ]]; then
+        printf '%s\n' "Ingest rejection migration checks failed on database '${database}' (exit ${rejections_migration_status})." >&2
+        exit "${rejections_migration_status}"
+    fi
+    set +e
     run_in_test_image "${TEST_ROOT}/accept-${database}.log" \
         --url-file "${urlfile}" \
         -- \

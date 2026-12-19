@@ -20,7 +20,7 @@ from sjv_db.sql_script import sql_statements
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HERE = Path(__file__).resolve().parent
 PREFLIGHT = HERE.joinpath("ingest_rejections_preflight.sql")
-HEAD = "0030_ingest_raw_queue"
+HEAD = "0031_ingest_rejections_mqtt_delivery"
 TARGET_INDEX = "uq_ingest_rejections_mqtt_delivery_sha256"
 VALID_HASH = "a" * 64
 OTHER_HASH = "b" * 64
@@ -233,9 +233,18 @@ def current_child_index(conn):
     return row[0]
 
 
+def drop_target_index(conn):
+    if parent_table_exists(conn):
+        conn.execute(f"DROP INDEX IF EXISTS public.{TARGET_INDEX}")
+
+
 def with_rollback(conn, body):
     conn.execute("BEGIN")
     try:
+        # Isolated upgrade head already applied 0031. Preflight scenarios still
+        # model the pre-migration catalog, so the target index is dropped inside
+        # the transaction and restored by ROLLBACK.
+        drop_target_index(conn)
         body()
     finally:
         conn.execute("ROLLBACK")

@@ -8,7 +8,7 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-**Aktuální Alembic head (pracovní strom):** `0030_ingest_raw_queue`. MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Aktuální Alembic head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 přidává unikátní MQTT `detail.delivery_sha256` na `ingest_rejections` a je **implementovaná, neověřená**. MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Writer E2.3 není součástí 0031. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
 
 ## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
 
@@ -66,6 +66,7 @@ Každý přijatý vstup má dohledatelný záznam.
 
 - Položka, kterou adaptér oddělil (telegram, dekódovaná hodnota, řádek importu, heartbeat, událost), má řádek v `ingest_receipts`.
 - Obálka, ze které položka nevznikla (autentizace, velikost, nečitelný formát, neúplné fragmenty), má řádek v `ingest_rejections`.
+- Od migrace `0031` databáze drží částečný unikátní index pro MQTT řádky s `detail.delivery_sha256` (64 malých hex znaků SHA-256). Hash je SHA-256 přesného MQTT topicu, oddělovače a původních bajtů payloadu; payload se kvůli tomuto indexu do DB znovu neukládá. Historické MQTT řádky bez hashe index nepokrývá a 0031 je nemění. Idempotentní zápis writeru patří až do E2.3. Stav indexu: **implementováno, neověřeno**.
 - Opakované doručení prokázané položky `(ingest_source_id, msg_key_namespace, msg_key, item_index)` má další příjem `duplicate_delivery`. Nový odečet nevznikne. Ostatní položky téže zprávy se tím nepřeskakují. Stejný hash těla bez prokázaného identifikátoru tento stav není.
 
 Příjem nese autentizované `device_id`, transport, `msg_key`, identifikátor zprávy zdroje, pokud ho poslal, `server_received_at`, odhad času zachycení a jeho nejistotu, stav a vazbu na payload. U rámce i vazbu na `raw_telegrams`. Pořadí fragmentů je na `ingest_fragments`, ne na odečtu.

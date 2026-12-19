@@ -1224,9 +1224,9 @@ def test_concurrent_p4_vs_admin(conn, stamp):
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0030_ingest_raw_queue",):
+        if version != ("0031_ingest_rejections_mqtt_delivery",):
             fail(f"alembic version is {version}")
-        print("PASS alembic head is 0030_ingest_raw_queue")
+        print("PASS alembic head is 0031_ingest_rejections_mqtt_delivery")
 
         for table, conname, column, upper in O4B_UINT_CHECKS:
             n = conn.execute(

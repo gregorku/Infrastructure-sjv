@@ -128,7 +128,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0030_ingest_raw_queue",):
+        if version != ("0031_ingest_rejections_mqtt_delivery",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 

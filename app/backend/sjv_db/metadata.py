@@ -835,6 +835,15 @@ ingest_rejections = Table(
         ["payload_id", "payload_partition_month"],
         ["ingest_payloads.id", "ingest_payloads.partition_month"],
     ),
+    Index(
+        "uq_ingest_rejections_mqtt_delivery_sha256",
+        "partition_month",
+        text("(detail->>'delivery_sha256')"),
+        unique=True,
+        postgresql_where=text(
+            "transport = 'mqtt' AND detail ? 'delivery_sha256'"
+        ),
+    ),
     postgresql_partition_by="RANGE (partition_month)",
 )
 
