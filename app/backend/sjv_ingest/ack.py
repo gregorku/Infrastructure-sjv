@@ -13,7 +13,8 @@ from sjv_ingest.esp_queue_msg_key import parse_esp_queue_msg_key
 
 # Documented application ACK literals (docs/data-ingestion.md § ACK).
 # ``duplicate_delivery`` is receipt-only (R37-O1 D2), never an ACK status.
-# ``crc_error`` mapping onto ACK remains open; it is not an ACK literal here.
+# ``crc_error`` stays an internal receipt / R20 outcome. Wire ACK maps it
+# onto the existing literal ``invalid``; it is not an ACK literal here.
 APPLICATION_ACK_STATUSES = frozenset(
     (
         "accepted",
@@ -122,8 +123,9 @@ def decide_application_ack(snapshot: DeliverySnapshot) -> ApplicationAck | None:
     Raises ``ApplicationAckWireAmbiguity`` when the same ``msg_key`` text would
     appear under more than one namespace in ``results``.
     Raises ``ApplicationAckForbiddenStatus`` when a decided status is not an
-    approved application ACK literal (including open ``crc_error`` mapping and
-    receipt-only ``duplicate_delivery``).
+    approved application ACK literal (including receipt-only
+    ``duplicate_delivery``). Internal ``crc_error`` is mapped to wire
+    ``invalid`` before this check.
     """
 
     if not isinstance(snapshot, DeliverySnapshot):
@@ -151,7 +153,7 @@ def decide_application_ack(snapshot: DeliverySnapshot) -> ApplicationAck | None:
     decided: list[tuple[str, str, str]] = []
     for identity in order:
         namespace, msg_key = identity
-        status = _status_for_identity(groups[identity])
+        status = _ack_wire_status(_status_for_identity(groups[identity]))
         _require_ack_status(status, identity)
         decided.append((namespace, msg_key, status))
 
@@ -215,6 +217,20 @@ def _status_for_identity(members: list[DeliveryItemSnapshot]) -> str:
     # Priority 4: first terminal receipt without R20.
     assert item.receipt_status is not None
     return item.receipt_status
+
+
+def _ack_wire_status(status: str) -> str:
+    """Project an internal terminal status onto the approved ACK wire literals.
+
+    ``crc_error`` remains the stored receipt status and R20 ``keys.outcome``.
+    Application ACK emits the existing literal ``invalid``. Other statuses are
+    returned unchanged so unknown values still fail closed in
+    ``_require_ack_status``.
+    """
+
+    if status == "crc_error":
+        return "invalid"
+    return status
 
 
 def _require_ack_status(status: str, identity: tuple[str, str]) -> None:

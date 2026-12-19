@@ -417,13 +417,14 @@ Pro ESP s unikátním `msg_key` na položku fronty je v `results` **jeden** záz
 | `id_collision` | stejný text `msg_key` v jiném namespace |
 | `suspect_replay` | uloženo bez fronty dekódování |
 | `unknown_meter` | měřidlo není evidované |
-| `invalid` | chybný CRC/formát/čas; **nebo** S3 duplicitní `msg_key` v envelope (R37-O1 D4) |
+| `invalid` | chybný CRC/formát/čas; **nebo** S3 duplicitní `msg_key` v envelope (R37-O1 D4). Interní receipt/`keys.outcome` `crc_error` se na wire posílá jako tento literál |
 | `content_mismatch` | stejný R20 klíč, jiný `esp_queue_immutable_v1` (R37-O1 D1); má přednost před `keys.outcome` |
 | `too_old` | starší než `INGEST_MAX_MESSAGE_AGE` |
 | `unresolved` | pozorování uložené, druhý aktivní odečet nezaložen |
 | `conflict` | pozorování s jinou hodnotou |
 
-`duplicate_delivery` **není** literál application ACK (R37-O1 D2). Je to pouze `ingest_receipts.status` opakovaného doručení se shodným immutable hashem; ACK.`status` = `ingest_message_keys.outcome`.
+`duplicate_delivery` **není** literál application ACK (R37-O1 D2). Je to pouze `ingest_receipts.status` opakovaného doručení se shodným immutable hashem; ACK.`status` = `ingest_message_keys.outcome`, s výjimkou interního `crc_error`, který se na wire mapuje na `invalid`.
+`crc_error` **není** literál application ACK. Zůstává interním `ingest_receipts.status` a R20 `ingest_message_keys.outcome`.
 
 **Pořadí sestavení ACK** (unikátní `msg_key`, po COMMIT všech TX2 doručení) — [R37-O1](decisions.md):
 
@@ -433,6 +434,8 @@ Pro ESP s unikátním `msg_key` na položku fronty je v `results` **jeden** záz
 4. terminální receipt bez R20 → ACK = `receipt.status`;
 5. neukončené TX2 → neodesílat ACK.
 
+Po krocích 3 a 4 se interní stav `crc_error` (z `keys.outcome` i z `receipt.status`) před odesláním mapuje na wire `invalid`. Krok 1 (`content_mismatch`) má dál přednost. Ostatní schválené ACK literály se nemění. Neznámý stav zůstává fail-closed.
+
 **Sestavení z databáze** (čistě read-only; bez MQTT publish):
 
 - TX1 (`accept`) uloží obálku a položky pro jedno doručení `(payload_id, partition_month)`. TX2 (`evaluate_item`) teprve zapisuje terminální `ingest_receipts` a případné `ingest_message_keys`.
@@ -441,7 +444,7 @@ Pro ESP s unikátním `msg_key` na položku fronty je v `results` **jeden** záz
 - ACK smí vzniknout jen když **každá** položka doručení má právě jeden terminální receipt. Chybí-li receipt u jedné položky, výsledek je `None` (žádný částečný ACK).
 - Po recovery stejné TX1 identity (dokončení chybějících TX2) lze ACK znovu sestavit ze stejného `(payload_id, partition_month)` bez zápisu do DB.
 
-Normalizace může uložit interní příjem se stavem `crc_error`. Mapování `crc_error` na ACK literál zůstává otevřené; R37-O1 ho nerozhoduje.
+Normalizace ukládá interní příjem se stavem `crc_error`. R20 `keys.outcome` při ESP `esp_queue_v1` ukládá totéž. Application ACK tento interní stav na wire posílá jako existující literál `invalid`. Vadný telegram nevytváří raw telegram, decode queue ani keeper. MQTT envelope, topic ani ACK literály se nemění.
 
 Zařízení smaže položku fronty až po uložení terminálního application ACK pro její `msg_key` ([R37-O1](decisions.md); [R37-O2](decisions.md) zakazuje automatic cleanup nepotvrzených položek a drop nepotvrzeného segmentu při plné LittleFS). Při `esp_queue_v1` je R20 `item_index` 0; ACK se váže na `msg_key`, ne na TX1 index. U zdroje s více položkami pod jedním `msg_key` (mimo ESP frontu) odpověď může vypisovat `item_index`; u ESP S3 platí jeden ACK na unikátní `msg_key`. `probable_duplicate`, `needs_review`, `uncertain` a `id_collision` se do `duplicate` neskládají. Bez kompletního ACK zařízení po timeoutu pošle znovu stejný `msg_key` a stejné údaje `rx`.
 
@@ -531,7 +534,7 @@ Pravidla:
 - ESP filtr výrobce a server filtr identity jsou oddělené. Změna seznamu měřidel SJV nemění firmware, pokud výrobce už prochází.
 - `unknown_meter_sightings` **neslouží** radio unknown evidence; nové plnění z radio ingressu se nezavádí.
 - Pro **povolená** měřidla: původní telegram včetně CRC (po CRC gate) → denní raw keeper 36 měsíců; dešifrované denní hodnoty trvale s carry-forward — [decisions.md](decisions.md) R39.
-- CRC: `evaluate_item` volá `wmbus_crc` před zápisem `raw_telegrams`. Vadný CRC → receipt `crc_error`, žádný raw řádek, žádná fronta, žádný denní keeper.
+- CRC: `evaluate_item` volá `wmbus_crc` před zápisem `raw_telegrams`. Vadný CRC → receipt `crc_error` a R20 `keys.outcome = crc_error`, žádný raw řádek, žádná fronta, žádný denní keeper. Application ACK posílá `invalid`.
 - Fail-closed při výpadku DB allowlistu. Souběh výměny: `FOR SHARE` v TX1 a znovu v TX2.
 - Do `meters` jen import / ruční evidence.
 
@@ -618,7 +621,7 @@ MQTT/HTTPS položka
        raw_wmbus s čitelnou DLL identitou:
          TX2 R7 FOR SHARE
          CRC A/B včetně původních bajtů
-         crc_error → receipt, bez raw / fronty / keepra
+         crc_error → receipt + R20 outcome, ACK invalid, bez raw / fronty / keepra
          original_frame zůstane na ingest_receipts (a v payloadu)
          ingest_receipts se vloží před zápisem raw řádku
          canonical_frame + frame_hash → raw_telegrams
@@ -635,7 +638,7 @@ Dva přijímače téhož rámce se sloučí, jen když se jejich uložená okna 
 
 Čas zachycení: `device_boots` epocha + `rx.uptime_ms` → `boot_epoch`; jinak `device_rx_unix_ms` → `device_clock`; jinak `server_only`. Writer epochy z heartbeatu v této etapě není; bez řádku `device_boots` a bez NTP času je kotva `server_only`. `server_only` uloží CRC-validní rámec jako `needs_review` nebo `probable_duplicate`, do `decode_queue` ho nedá a denního keepra nezapíše, protože keeper přijímá jen `boot_epoch` a `device_clock`.
 
-`ingest_message_keys.outcome` po migraci `0030` umí i `crc_error`. Mapování `crc_error` na Application ACK literál zůstává otevřené; `build_application_ack` takový stav odmítne. MQTT envelope, topic ani ACK literály se nemění.
+`ingest_message_keys.outcome` po migraci `0030` umí i `crc_error`. `build_application_ack` interní `crc_error` mapuje na wire `invalid`. Receipt i R20 outcome zůstávají `crc_error`. MQTT envelope, topic ani ACK literály se nemění.
 
 Řádek `decode_queue` vkládá `sjv_collector` jen když výsledek telegramové deduplikace je `pending`. Role má na frontu jen `INSERT`. `sjv_worker` řádek nevkládá. Bere ho `FOR UPDATE SKIP LOCKED`, zapíše zámek a počet pokusů a po vyčerpání pokusů ho smaže. Dekódovací worker tato etapa neimplementuje.
 

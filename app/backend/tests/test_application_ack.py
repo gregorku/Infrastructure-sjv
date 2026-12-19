@@ -396,13 +396,97 @@ class ApplicationAckDecisionTest(unittest.TestCase):
                 )
             )
 
-    def test_crc_error_is_not_silently_mapped(self):
-        with self.assertRaises(ApplicationAckForbiddenStatus):
-            decide_application_ack(
-                _snapshot(
-                    _item(0, _key(53), receipt_status="crc_error", r20_outcome=None)
+    def test_crc_error_without_r20_maps_to_invalid(self):
+        key = _key(53)
+        ack = decide_application_ack(
+            _snapshot(_item(0, key, receipt_status="crc_error", r20_outcome=None))
+        )
+        self.assertEqual(
+            ack,
+            ApplicationAck(results=(AckResult(msg_key=key, status="invalid"),)),
+        )
+        self.assertEqual(ack.to_wire()["results"][0]["status"], "invalid")
+        self.assertNotEqual(ack.results[0].status, "crc_error")
+        self.assertNotEqual(ack.results[0].status, "accepted")
+
+    def test_r20_outcome_crc_error_maps_to_invalid_on_first_delivery(self):
+        key = _key(58)
+        ack = decide_application_ack(
+            _snapshot(
+                _item(
+                    0,
+                    key,
+                    receipt_status="crc_error",
+                    r20_outcome="crc_error",
                 )
             )
+        )
+        self.assertEqual(ack.results[0].status, "invalid")
+        self.assertNotIn(
+            "crc_error", [row["status"] for row in ack.to_wire()["results"]]
+        )
+
+    def test_duplicate_delivery_with_r20_outcome_crc_error_maps_to_invalid(self):
+        key = _key(59)
+        ack = decide_application_ack(
+            _snapshot(
+                _item(
+                    0,
+                    key,
+                    receipt_status="duplicate_delivery",
+                    r20_outcome="crc_error",
+                )
+            )
+        )
+        self.assertEqual(ack.results[0].status, "invalid")
+        self.assertNotEqual(ack.results[0].status, "duplicate_delivery")
+        self.assertNotEqual(ack.results[0].status, "crc_error")
+
+    def test_accepted_and_crc_error_in_same_batch_build_complete_ack(self):
+        accepted_key = _key(60)
+        crc_key = _key(61)
+        ack = decide_application_ack(
+            _snapshot(
+                _item(0, accepted_key, receipt_status="accepted", r20_outcome="accepted"),
+                _item(1, crc_key, receipt_status="crc_error", r20_outcome="crc_error"),
+            )
+        )
+        self.assertEqual(
+            ack.results,
+            (
+                AckResult(msg_key=accepted_key, status="accepted"),
+                AckResult(msg_key=crc_key, status="invalid"),
+            ),
+        )
+
+    def test_crc_error_never_appears_on_wire(self):
+        ack = decide_application_ack(
+            _snapshot(
+                _item(0, _key(62), receipt_status="crc_error", r20_outcome=None),
+                _item(
+                    1,
+                    _key(63),
+                    receipt_status="duplicate_delivery",
+                    r20_outcome="crc_error",
+                ),
+            )
+        )
+        wire_statuses = [row["status"] for row in ack.to_wire()["results"]]
+        self.assertEqual(wire_statuses, ["invalid", "invalid"])
+        self.assertNotIn("crc_error", wire_statuses)
+
+    def test_content_mismatch_still_outranks_crc_error_outcome(self):
+        ack = decide_application_ack(
+            _snapshot(
+                _item(
+                    0,
+                    _key(64),
+                    receipt_status="content_mismatch",
+                    r20_outcome="crc_error",
+                )
+            )
+        )
+        self.assertEqual(ack.results[0].status, "content_mismatch")
 
     def test_duplicate_delivery_without_r20_is_forbidden_ack_literal(self):
         with self.assertRaises(ApplicationAckForbiddenStatus):

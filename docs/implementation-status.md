@@ -1,7 +1,19 @@
 # Stav implementace podle oblastí
 
-Kontrola: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · Git HEAD `5866387` (`b55db97` docs hostname + `5866387` static pojistka) na `origin/main`.
+Kontrola E1: 2026-12-19 · checkout `342a578` (`oprava`). Testy této etapy v tomto zápisu **neproběhly**.
+Historická kontrola níže: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · tehdejší Git HEAD `5866387`.
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
+
+## E1 — Application ACK pro interní `crc_error`
+
+| | |
+| --- | --- |
+| Stav | HOTOVO v kódu · OTESTOVÁNO: **NEOVĚŘENO** (testy spustí uživatel na VPS) |
+| Implementováno | `sjv_ingest.ack` mapuje interní `crc_error` (receipt i R20 `keys.outcome`) na wire `invalid` před `_require_ack_status`. Interní stavy zůstávají `crc_error`. Unit testy a ACK kontrola v `ingest_raw_queue_tests.py` jsou v checkoutu připravené |
+| Statický audit 19. 12. 2026 | Schéma 0001–0030 a TX1/TX2 knihovna dohledatelné. Produkční sběr blokují chybějící collector, ACK publish, worker, ověřená obnova a migrační obal. K2 (`crc_error` shodí ACK dávky) je v kódu E1 uzavřené; provozní ověření chybí |
+| Chybí | Provedené testy E1; MQTT collector; ACK publish; provozní E2E |
+| Navazující | E2 collector · E3 ACK publish · E4 decode/odečty · E5 obnova · E6 PG/migrace · E7 maintenance · E8 epocha/recovery/close · E9 E2E. Všechny **nezačaté** |
+| Nemění se | MQTT envelope, topic, `v`, ACK literály, SQL, migrace, firmware |
 
 ## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
 
@@ -84,22 +96,22 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | PLÁNOVÁNO |
-| Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*`; žádný `app/collector/` |
-| Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK |
-| Další krok | Etapa F po Mosquitto (E) a PG (C); nesmí duplikovat `sjv_ingest` |
-| Závislosti | Mosquitto, PostgreSQL, datový kontrakt |
+| Stav | PLÁNOVÁNO · E2/E3 po E1 **nezačaté** |
+| Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*` včetně ACK mapování `crc_error` → `invalid`; žádný `app/collector/` |
+| Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK, provozní E2E |
+| Další krok | Po ověření testů E1 na VPS: E2 collector, potom E3 ACK publish. Collector nesmí duplikovat `sjv_ingest` |
+| Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování v kódu |
 
 ## 7. Ingest knihovna a datový kontrakt
 
 | | |
 | --- | --- |
-| Stav | HOTOVO (knihovna) · OTESTOVÁNO (unit/static 2026-12-03) · izolovaný IT na head 0018: viz session-log |
-| Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, recovery, ack_sweep, …) |
-| Soubory | `app/backend/tests/test_ingest_contract.py`, IT suites v `app/backend/tests/` |
-| Chybí | Produkční proces, který kontrakt volá (collector/API); evaluator zatím **nezapisuje** `raw_telegrams` |
-| Další krok | Neměnit envelope/topic bez [decisions.md](decisions.md); ingest kontrakt beze změny po R31 |
-| Závislosti | PostgreSQL schema 0001–0017 |
+| Stav | HOTOVO (knihovna TX1/TX2 + E1 ACK mapování) · E1 testy **NEOVĚŘENO** · historické unit/static 2026-12-03 · head kódu `0030_ingest_raw_queue` |
+| Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid` |
+| Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
+| Chybí | Produkční proces, který kontrakt volá (collector/API); ACK publish; decode worker |
+| Další krok | Uživatel spustí testy E1 na VPS. Neměnit envelope/topic bez [decisions.md](decisions.md) |
+| Závislosti | PostgreSQL schema 0001–0030 |
 
 ## 8. Normalizace a ukládání odečtů
 

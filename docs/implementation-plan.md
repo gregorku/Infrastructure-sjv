@@ -118,7 +118,7 @@ K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m
 
 - **R7:** neznámá / nepovolená měřidla reject bez uložení (současný `meter_ingress_filter`); doplnit M-field + manufacturer v allowlistu; **nezavádět** unknown radio evidence / reprocess.
 - **R39 dešifrované:** provozní close/carry-forward (`meter_daily_values`), reading→enqueue, PG IT M3, web rozlišení `observed` / `carried_forward` / `measured_at`; spotřeba = rozdíl stavů.
-- **R39 raw (implementováno v TX2, ověření na VPS ještě neproběhlo):** CRC gate → `raw_telegrams` + `decode_queue` pro každý `pending` telegram; denní keeper `raw_telegram_daily` drží poslední platný telegram dne včetně `original_frame`; retence keepra 36 měsíců. `raw_telegrams` zůstávají provozní unikáty 24 měsíců a nejsou totéž co denní historie. Heartbeat writer epochy `device_boots` a mapování `crc_error` na ACK literál zůstávají otevřené.
+- **R39 raw (implementováno v TX2, ověření na VPS ještě neproběhlo):** CRC gate → `raw_telegrams` + `decode_queue` pro každý `pending` telegram; denní keeper `raw_telegram_daily` drží poslední platný telegram dne včetně `original_frame`; retence keepra 36 měsíců. `raw_telegrams` zůstávají provozní unikáty 24 měsíců a nejsou totéž co denní historie. Heartbeat writer epochy `device_boots` zůstává otevřený. Mapování `crc_error` na Application ACK je od etapy E1 uzavřené: interní receipt i R20 `keys.outcome` zůstávají `crc_error`, Application ACK posílá existující wire literál `invalid`, nový ACK literál nevzniká a MQTT kontrakt ani firmware se nemění.
 - Bez nových MQTT topics; nové tabulky jen pokud analysis v [database-design.md](database-design.md) prokáže nutnost (keeper a MDV už existují).
 
 ### 6. Dekódování (PoC na skutečných datech)

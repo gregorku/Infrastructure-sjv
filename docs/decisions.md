@@ -331,6 +331,18 @@ Wire tvar ACK zůstává položkový:
 
 Library `evaluate_item` otevírá R20 jen při `proof_basis = esp_queue_v1` (+ `mqtt` a platná identita), porovnává `esp_queue_immutable_v1` a při shodě nastaví `duplicate_delivery`, při neshodě `content_mismatch` bez změny `ingest_message_keys`. CHECK enum pro `content_mismatch` je v migraci `0005_receipt_content_mismatch`. Application ACK rozhodování (`sjv_ingest.ack`) a read-only loader (`ack_loader`) dodržují priority D1–D4. MQTT collector, Hop B `manual_ack` a Application ACK publish v repozitáři stále nejsou (T3-C.4+).
 
+## Doplnění 19. 12. 2026: Application ACK pro interní `crc_error`
+
+R37-O1 ponechávalo mapování interního `crc_error` na ACK otevřené. Schválené uzavření **nemění** MQTT envelope, topic, verzi `v` ani seznam ACK literálů:
+
+- `ingest_receipts.status` zůstává `crc_error`;
+- R20 `ingest_message_keys.outcome` zůstává `crc_error`;
+- Application ACK na wire posílá existující literál `invalid`;
+- `crc_error` není ACK literál;
+- vadný telegram nevytváří raw telegram, decode queue ani keeper.
+
+Mapování platí pro větev receipt bez R20 i pro R20 `keys.outcome`, včetně retry `duplicate_delivery`. Priorita `content_mismatch` zůstává. Firmware se tímto rozhodnutím nemění; `invalid` už je dokumentovaný terminální ACK literál. Implementace etapy E1 je v kódu; testy této etapy v tomto zápisu **nejsou** označené jako provedené. MQTT collector a ACK publish zůstávají nedokončené.
+
 ## Doplnění 28. 11. 2026: R37-O4 – trusted ESP MQTT příjem a DB pojistka P4
 
 **R37-O4 (varianta B) – Trusted-only nastavení `esp_queue_v1`, první registrace a BEFORE INSERT pojistka P4**

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 
+from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
 from sjv_ingest.evaluator import evaluate_item
 from sjv_ingest.service import accept
@@ -372,12 +373,60 @@ def main():
 
         bad = bytearray(format_b_frame(KNOWN_ID, acc=0x13))
         bad[-1] ^= 0xFF
-        crc_fail = evaluate(conn, store_item(conn, ctx, bytes(bad), seq=4))
+        crc_stored = store_item(conn, ctx, bytes(bad), seq=4)
+        crc_fail = evaluate(conn, crc_stored)
         if crc_fail.receipt_status != "crc_error":
             fail(f"bad CRC status {crc_fail.receipt_status}")
+        if crc_fail.outcome != "crc_error":
+            fail(f"bad CRC R20 outcome {crc_fail.outcome}")
         if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != baseline_raw + 2:
             fail("CRC failure created a raw telegram")
-        print("PASS CRC failure is crc_error and writes no raw row")
+        if decode_queue_count(conn) != baseline_queue + 2:
+            fail("CRC failure created a decode_queue row")
+        keeper_after_crc = bootstrap(
+            conn,
+            "SELECT original_frame FROM raw_telegram_daily WHERE meter_id = %s",
+            (ctx["known_meter"],),
+        ).fetchone()
+        if keeper_after_crc is None or keeper_after_crc[0] != later:
+            fail("CRC failure changed the daily keeper")
+        keys_outcome = conn.execute(
+            """
+            SELECT outcome
+            FROM ingest_message_keys
+            WHERE ingest_source_id = %s
+              AND msg_key_namespace = 'mqtt'
+              AND msg_key = %s
+              AND item_index = 0
+            """,
+            (ctx["source_id"], f"{INSTANCE}-17-4"),
+        ).fetchone()
+        if keys_outcome != ("crc_error",):
+            fail(f"CRC failure keys.outcome {keys_outcome!r}")
+        crc_ack = build_application_ack(
+            conn, crc_fail.payload_id, crc_fail.payload_partition_month
+        )
+        if crc_ack is None:
+            fail("CRC failure ACK was incomplete")
+        if len(crc_ack.results) != 1:
+            fail(f"CRC failure ACK results={crc_ack.results!r}")
+        if crc_ack.results[0].status != "invalid":
+            fail(f"CRC failure ACK status {crc_ack.results[0].status!r}")
+        if crc_ack.to_wire()["results"][0]["status"] == "crc_error":
+            fail("CRC failure ACK emitted crc_error on the wire")
+        print("PASS CRC failure is crc_error internally and ACK invalid")
+
+        crc_repeat = evaluate(conn, store_item(conn, ctx, bytes(bad), seq=4))
+        if crc_repeat.receipt_status != "duplicate_delivery":
+            fail(f"CRC retry receipt {crc_repeat.receipt_status}")
+        if crc_repeat.outcome != "crc_error":
+            fail(f"CRC retry R20 outcome {crc_repeat.outcome}")
+        crc_repeat_ack = build_application_ack(
+            conn, crc_repeat.payload_id, crc_repeat.payload_partition_month
+        )
+        if crc_repeat_ack is None or crc_repeat_ack.results[0].status != "invalid":
+            fail(f"CRC retry ACK {crc_repeat_ack}")
+        print("PASS CRC retry keeps keys.outcome crc_error and ACK invalid")
 
         unknown = format_b_frame(UNKNOWN_ID, acc=0x21)
         unknown_result = evaluate(conn, store_item(conn, ctx, unknown, seq=5))

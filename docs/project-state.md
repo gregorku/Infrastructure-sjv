@@ -1,8 +1,48 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Datum kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii).
-Git `main`: `2cb40a2` (R40). R31 migrace `0012`–`0018` jsou v commit `f792256` (předek R40).
-VPS provoz: produkční PG/migrace **neběží**; izolované IT jen v disposable cestě.
+**Výchozí bod pro každou novou práci.** Aktuální evidence etapy E1: 2026-12-19.
+Checkout při této úpravě: `342a578` (`oprava`). Testy, buildy, migrace ani deploy se v této etapě nespouštěly.
+
+Starší záznam níže (kontrola 2026-12-16, K2 Dynsec po R40) zůstává historický. Head kódu je `0030_ingest_raw_queue`. Historický text o headu `0018` popisuje starší kontrolu, ne aktuální checkout.
+
+## Evidence 2026-12-19 — E1 Application ACK `crc_error`
+
+Statický předprodukční audit po migraci 0030 (19. 12. 2026) označil mapování interního `crc_error` na Application ACK jako blokující nález K2. E1 ten nález v kódu uzavírá schváleným mapováním na existující wire literál `invalid`.
+
+| Položka | Stav |
+| --- | --- |
+| **E1** mapování ACK `crc_error` → `invalid` | **HOTOVO v kódu** · testy této etapy **NEOVĚŘENO** (uživatel je spustí na VPS) |
+| Interní `ingest_receipts.status` | zůstává `crc_error` |
+| Interní R20 `ingest_message_keys.outcome` | zůstává `crc_error` |
+| Wire Application ACK | `invalid`; `crc_error` není ACK literál |
+| Raw telegram / decode queue / keeper při vadném CRC | nevznikají |
+| MQTT envelope, topic, `v`, firmware, SQL, migrace | beze změny |
+| MQTT collector | **není hotový** |
+| Application ACK publish | **není hotový** |
+| Provozní E2E ESP → MQTT → TX1/TX2 → ACK | **není hotové / NEOVĚŘENO** |
+
+Výsledek statického auditu 19. 12. 2026: schéma 0001–0030 a knihovna TX1/TX2 jsou ve zdrojovém kódu dohledatelné. Projekt **není** připravený na produkční sběr. E1 odstraňuje jen ACK díru u `crc_error`. Collector, worker, ACK publish, ověřená obnova a řízený produkční migrační postup zůstávají otevřené.
+
+Navazující etapy po E1 (zatím nezačaté):
+
+| Etapa | Obsah | Stav |
+| --- | --- | --- |
+| **E2** | MQTT collector runtime + Hop B `manual_ack` po TX1 | nezačato |
+| **E3** | Application ACK publish po TX2 | nezačato |
+| **E4** | Decode worker, zápis odečtů, enqueue denní close | nezačato |
+| **E5** | Ověřená záloha a obnova před produkční migrací | nezačato |
+| **E6** | Řízený start PostgreSQL a produkční migrační obal (head 0030) | nezačato |
+| **E7** | Provozní maintenance: partitions, retence, keeper 36 m | nezačato |
+| **E8** | Heartbeat epocha `device_boots`, recovery worker, close scheduler | nezačato |
+| **E9** | Provozní E2E T3S3 → MQTT → DB → ACK | nezačato |
+
+MQTT collector, ACK publish a provozní E2E po E1 dál chybí. Collector se nemá spouštět, dokud E1 testy na VPS neprojdou a E2/E3 nejsou hotové.
+
+---
+
+Datum historické kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii).
+Git `main` tehdy: `2cb40a2` (R40). R31 migrace `0012`–`0018` jsou v commit `f792256` (předek R40).
+VPS provoz k 16. 12. 2026: produkční PG/migrace **neběží**; izolované IT jen v disposable cestě.
 
 Související: [data-contract.md](data-contract.md) · [implementation-status.md](implementation-status.md) · [next-steps.md](next-steps.md) · [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md) · [operations.md](operations.md) · [troubleshooting.md](troubleshooting.md) · [session-log.md](session-log.md) · [INSTALLATION.md](../INSTALLATION.md) · [decisions.md](decisions.md)
 

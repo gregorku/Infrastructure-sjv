@@ -228,7 +228,8 @@ Wire application ACK (`ack.py`):
 ```
 
 Schválené `status`: `accepted`, `duplicate`, `probable_duplicate`, `needs_review`, `uncertain`, `id_collision`, `suspect_replay`, `unknown_meter`, `invalid`, `content_mismatch`, `too_old`, `unresolved`, `conflict`.  
-**Ne** ACK literál: `duplicate_delivery` (jen receipt). Mapování `crc_error` na ACK zůstává otevřené.
+**Ne** ACK literál: `duplicate_delivery` (jen receipt) a `crc_error` (jen interní receipt / R20 `keys.outcome`).
+Interní `crc_error` se při sestavení Application ACK mapuje na existující wire literál `invalid`. MQTT envelope, topic, verze `v` ani seznam ACK literálů se nemění. Vadný telegram nevytváří raw telegram, decode queue ani keeper.
 
 ### 5.3 Deduplikace a retry
 
