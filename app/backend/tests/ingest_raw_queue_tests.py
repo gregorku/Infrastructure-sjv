@@ -292,7 +292,8 @@ def main():
             fail(f"first CRC-valid telegram was not accepted: {first}")
         raw_count = conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0]
         queue_count = decode_queue_count(conn)
-        daily = conn.execute(
+        daily = bootstrap(
+            conn,
             """
             SELECT original_frame, canonical_frame, meter_id
             FROM raw_telegram_daily
@@ -351,7 +352,8 @@ def main():
             fail("second unique telegram of the day was not stored")
         if decode_queue_count(conn) != 2:
             fail("daily keeper must not be the decode source; both pending telegrams need a queue row")
-        daily_frame = conn.execute(
+        daily_frame = bootstrap(
+            conn,
             "SELECT original_frame FROM raw_telegram_daily WHERE meter_id = %s",
             (ctx["known_meter"],),
         ).fetchone()[0]
