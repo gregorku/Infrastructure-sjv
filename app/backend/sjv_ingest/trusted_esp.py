@@ -314,6 +314,16 @@ def _store_trusted_payload(
             draft.items,
             proof_basis_by_index=final_basis,
         )
+        # R37 lock prefix before INSERT: devices FOR UPDATE, then active
+        # esp_instance. INSERT ingest_payloads would otherwise take FOR KEY
+        # SHARE on devices first and a concurrent TX1 of the same device
+        # deadlocks when the item trigger later asks for FOR UPDATE.
+        if any(item.proof_basis == ESP_QUEUE_PROOF_BASIS for item in envelope.items):
+            instance_id = next(iter(v_set))
+            conn.execute(
+                "SELECT sjv_esp_p4_assert(%s, %s)",
+                (envelope.device_id, instance_id),
+            )
         payload_id, payload_month = insert_payload(conn, envelope)
         insert_items_with_proof_basis(conn, envelope, payload_id, payload_month)
         return payload_id, payload_month
