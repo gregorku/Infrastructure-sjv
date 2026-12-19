@@ -314,15 +314,30 @@ EOF
         t_contains "${out}" "must be exactly"
 
     dynsec_boot_prepare_base nodocker
-    local nodocker_path="" part
+    local nodocker_path="" part shadow shadow_index=0 entry base
     mkdir -p "${T_RUN_DIR}/nodocker-bin"
     chmod 700 "${T_RUN_DIR}/nodocker-bin"
-    # Keep the existing PATH entries except directories that provide docker.
+    # Hide only the docker command. Directories that also provide it are
+    # replaced by a shadow dir of the other commands, so check_environment
+    # still finds awk, findmnt and the rest.
     IFS=':' read -r -a _path_parts <<<"${PATH}"
     for part in "${_path_parts[@]}"; do
         [[ -n "${part}" ]] || continue
-        [[ -x "${part}/docker" ]] && continue
-        nodocker_path="${nodocker_path:+${nodocker_path}:}${part}"
+        if [[ -x "${part}/docker" ]]; then
+            shadow="${T_RUN_DIR}/nodocker-shadow-${shadow_index}"
+            shadow_index=$((shadow_index + 1))
+            mkdir -p "${shadow}"
+            chmod 700 "${shadow}"
+            for entry in "${part}"/*; do
+                [[ -e "${entry}" || -L "${entry}" ]] || continue
+                base="${entry##*/}"
+                [[ "${base}" == "docker" ]] && continue
+                ln -s "${entry}" "${shadow}/${base}"
+            done
+            nodocker_path="${nodocker_path:+${nodocker_path}:}${shadow}"
+        else
+            nodocker_path="${nodocker_path:+${nodocker_path}:}${part}"
+        fi
     done
     nodocker_path="${T_RUN_DIR}/nodocker-bin:${nodocker_path}"
     t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${T_BASE}" PATH="${nodocker_path}" bash "${DYNSEC_INIT}"

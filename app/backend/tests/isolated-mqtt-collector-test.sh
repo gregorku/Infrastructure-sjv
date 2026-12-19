@@ -42,12 +42,18 @@ random_secret() {
 }
 
 # Fresh role passwords for this isolated run only. Values are never printed.
-export POSTGRES_SJV_OWNER_PASSWORD="$(random_secret)"
-export POSTGRES_SJV_API_PASSWORD="$(random_secret)"
-export POSTGRES_SJV_COLLECTOR_PASSWORD="$(random_secret)"
-export POSTGRES_SJV_WORKER_PASSWORD="$(random_secret)"
-export POSTGRES_SJV_MAINTENANCE_PASSWORD="$(random_secret)"
-export POSTGRES_SJV_READONLY_PASSWORD="$(random_secret)"
+POSTGRES_SJV_OWNER_PASSWORD="$(random_secret)"
+POSTGRES_SJV_API_PASSWORD="$(random_secret)"
+POSTGRES_SJV_COLLECTOR_PASSWORD="$(random_secret)"
+POSTGRES_SJV_WORKER_PASSWORD="$(random_secret)"
+POSTGRES_SJV_MAINTENANCE_PASSWORD="$(random_secret)"
+POSTGRES_SJV_READONLY_PASSWORD="$(random_secret)"
+export POSTGRES_SJV_OWNER_PASSWORD
+export POSTGRES_SJV_API_PASSWORD
+export POSTGRES_SJV_COLLECTOR_PASSWORD
+export POSTGRES_SJV_WORKER_PASSWORD
+export POSTGRES_SJV_MAINTENANCE_PASSWORD
+export POSTGRES_SJV_READONLY_PASSWORD
 
 cleanup() {
     local rc=$?

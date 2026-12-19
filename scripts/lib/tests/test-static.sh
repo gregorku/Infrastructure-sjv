@@ -10,8 +10,9 @@ static_shell_files() {
     find "${REPO_ROOT}/scripts" "${REPO_ROOT}/postgresql" "${REPO_ROOT}/app" -type f -name '*.sh' -print | sort
 }
 
-# Exact relative path of the disposable schema IT harness (general Docker allowlist only).
+# Exact relative paths of the disposable IT harnesses (general Docker allowlist only).
 STATIC_ISOLATED_SCHEMA_REL='app/backend/tests/isolated-schema-test.sh'
+STATIC_ISOLATED_MQTT_REL='app/backend/tests/isolated-mqtt-collector-test.sh'
 
 # Prints non-comment lines matching an extended regex as file:line: text.
 # The regex is passed through the environment because awk -v would
@@ -40,10 +41,11 @@ static_grep_code_labeled() {
 
 # Shared filters used by static_test_forbidden and Docker canaries (must stay identical).
 
-# General "any docker command" allowlist: production helper + exact IT harness path.
+# General "any docker command" allowlist: production helper + exact IT harness paths.
 static_docker_filter_general() {
     grep -v '^scripts/lib/deploy/docker.sh:' \
         | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" \
+        | grep -v "^${STATIC_ISOLATED_MQTT_REL}:" \
         || true
 }
 
@@ -66,6 +68,7 @@ static_docker_prod_destructive_re() {
 static_docker_filter_prod_destructive() {
     grep -v '^scripts/lib/deploy/docker.sh:' \
         | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" \
+        | grep -v "^${STATIC_ISOLATED_MQTT_REL}:" \
         | grep -v '^scripts/lib/tests/fixtures/dynsec/fake-docker-passwd.sh:' \
         || true
 }
@@ -213,7 +216,7 @@ static_test_forbidden() {
         printf '    %s\n' "${hits}"
     fi
 
-    hits="$(static_grep_code 'rm[[:space:]]+-[A-Za-z]*r[A-Za-z]*f|rm[[:space:]]+-[A-Za-z]*f[A-Za-z]*r' "${files[@]}" | grep -v '^scripts/test.sh:' | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" || true)"
+    hits="$(static_grep_code 'rm[[:space:]]+-[A-Za-z]*r[A-Za-z]*f|rm[[:space:]]+-[A-Za-z]*f[A-Za-z]*r' "${files[@]}" | grep -v '^scripts/test.sh:' | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" | grep -v "^${STATIC_ISOLATED_MQTT_REL}:" || true)"
     if [[ -z "${hits}" ]]; then
         t_pass "recursive rm only in the guarded test cleanup"
     else
@@ -313,12 +316,13 @@ os.close(fd)
 # Temp trees live only under T_RUN_DIR.
 static_test_docker_allowlist_canaries() {
     local docker_cmd_re="$1" docker_never_ops_re="$2" docker_prod_destructive_re="$3"
-    local canary_dir exact_it other_app scripts_evil never_in_it relocated
+    local canary_dir exact_it exact_mqtt other_app scripts_evil never_in_it relocated
     local docker_sh_ok docker_sh_bad hits
 
     print_section "Docker allowlist canaries"
     canary_dir="$(mktemp -d "${T_RUN_DIR}/docker-canary.XXXXXX")"
     exact_it="${canary_dir}/${STATIC_ISOLATED_SCHEMA_REL}"
+    exact_mqtt="${canary_dir}/${STATIC_ISOLATED_MQTT_REL}"
     other_app="${canary_dir}/app/backend/foo.sh"
     scripts_evil="${canary_dir}/scripts/lib/evil-docker.sh"
     never_in_it="${canary_dir}/never-ops-in-it.sh"
@@ -327,10 +331,12 @@ static_test_docker_allowlist_canaries() {
     docker_sh_bad="${canary_dir}/docker-sh-forbidden.sh"
     mkdir -p \
         "$(dirname "${exact_it}")" \
+        "$(dirname "${exact_mqtt}")" \
         "$(dirname "${other_app}")" \
         "$(dirname "${scripts_evil}")"
 
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_it}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_mqtt}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker compose up -d' > "${other_app}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm image' > "${scripts_evil}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --privileged image' > "${never_in_it}"
@@ -397,6 +403,31 @@ static_test_docker_allowlist_canaries() {
     hits="$(static_grep_code_labeled "app/backend/tests/isolated-schema-test-extra.sh" "${docker_cmd_re}" "${relocated}" \
         | static_docker_filter_general)"
     t_check "canary: renamed sibling under tests/ fails general check" test -n "${hits}"
+
+    # MQTT harness: same exact-path rule as the schema harness.
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_MQTT_REL}" "${docker_cmd_re}" "${exact_mqtt}" \
+        | static_docker_filter_general)"
+    t_check "canary: docker in exact isolated-mqtt path passes general check" test -z "${hits}"
+
+    hits="$(static_grep_code_labeled "app/backend/isolated-mqtt-collector-test.sh" "${docker_cmd_re}" "${relocated}" \
+        | static_docker_filter_general)"
+    t_check "canary: relocated isolated-mqtt content fails general check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "app/backend/tests/isolated-mqtt-collector-test-extra.sh" "${docker_cmd_re}" "${relocated}" \
+        | static_docker_filter_general)"
+    t_check "canary: renamed isolated-mqtt sibling fails general check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_MQTT_REL}" "${docker_prod_destructive_re}" "${exact_mqtt}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run under exact MQTT path passes prod-destructive filter" test -z "${hits}"
+
+    hits="$(static_grep_code_labeled "app/backend/foo.sh" "${docker_prod_destructive_re}" "${relocated}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run outside allowlist fails prod-destructive check for app path" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_MQTT_REL}" "${docker_never_ops_re}" "${never_in_it}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: never-allowed Docker op in isolated-mqtt harness still fails" test -n "${hits}"
 
     # 7. Never-allowed ops under docker.sh remain subject to never-ops (no blanket skip).
     hits="$(static_grep_code_labeled "scripts/lib/deploy/docker.sh" "${docker_never_ops_re}" "${never_in_it}" \

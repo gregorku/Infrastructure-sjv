@@ -66,19 +66,33 @@ run_ingest_contract_tests() {
         python3 "${REPO_ROOT}/app/backend/tests/test_ingest_contract.py"
 }
 
+# Backend unit tests use the first executable interpreter in this order:
+# app/backend/.venv, repository .venv, then system python3.
+select_backend_python() {
+    local candidate
+    for candidate in \
+        "${REPO_ROOT}/app/backend/.venv/bin/python" \
+        "${REPO_ROOT}/.venv/bin/python"
+    do
+        if [[ -x "${candidate}" ]]; then
+            printf '%s\n' "${candidate}"
+            return 0
+        fi
+    done
+    printf '%s\n' "python3"
+}
+
 run_meter_key_tests() {
     print_header "Meter key encryption"
-    if ! command -v python3 >/dev/null 2>&1; then
+    local python
+    python="$(select_backend_python)"
+    if [[ "${python}" == "python3" ]] && ! command -v python3 >/dev/null 2>&1; then
         t_fail "python3 is required for the meter key tests. Install the python3 package: apt-get install python3 shellcheck"
         return
     fi
-    # cryptography comes from app/backend/uv.lock. The checkout venv is used when present.
-    local python="${REPO_ROOT}/.venv/bin/python"
-    if [[ ! -x "${python}" ]]; then
-        python="python3"
-    fi
+    # cryptography comes from app/backend/uv.lock.
     if ! "${python}" -c 'import cryptography' >/dev/null 2>&1; then
-        t_fail "meter key tests need cryptography from app/backend/uv.lock. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
+        t_fail "meter key tests need cryptography from app/backend/uv.lock. Selected interpreter: ${python}. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
         return
     fi
     t_expect_ok "meter key encryption tests" \
@@ -88,17 +102,15 @@ run_meter_key_tests() {
 
 run_recovery_unit_tests() {
     print_header "TX1 recovery unit tests"
-    if ! command -v python3 >/dev/null 2>&1; then
+    local python
+    python="$(select_backend_python)"
+    if [[ "${python}" == "python3" ]] && ! command -v python3 >/dev/null 2>&1; then
         t_fail "python3 is required for the recovery unit tests. Install the python3 package: apt-get install python3 shellcheck"
         return
     fi
     # psycopg comes from app/backend/uv.lock (runtime dependency of sjv_ingest.recovery).
-    local python="${REPO_ROOT}/.venv/bin/python"
-    if [[ ! -x "${python}" ]]; then
-        python="python3"
-    fi
     if ! "${python}" -c 'import psycopg' >/dev/null 2>&1; then
-        t_fail "recovery unit tests need psycopg from app/backend/uv.lock. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
+        t_fail "recovery unit tests need psycopg from app/backend/uv.lock. Selected interpreter: ${python}. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
         return
     fi
     t_expect_ok "TX1 recovery unit tests" \
@@ -108,16 +120,14 @@ run_recovery_unit_tests() {
 
 run_ack_sweep_unit_tests() {
     print_header "ACK sweep unit tests"
-    if ! command -v python3 >/dev/null 2>&1; then
+    local python
+    python="$(select_backend_python)"
+    if [[ "${python}" == "python3" ]] && ! command -v python3 >/dev/null 2>&1; then
         t_fail "python3 is required for the ACK sweep unit tests. Install the python3 package: apt-get install python3 shellcheck"
         return
     fi
-    local python="${REPO_ROOT}/.venv/bin/python"
-    if [[ ! -x "${python}" ]]; then
-        python="python3"
-    fi
     if ! "${python}" -c 'import psycopg' >/dev/null 2>&1; then
-        t_fail "ACK sweep unit tests need psycopg from app/backend/uv.lock. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
+        t_fail "ACK sweep unit tests need psycopg from app/backend/uv.lock. Selected interpreter: ${python}. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
         return
     fi
     t_expect_ok "ACK sweep unit tests" \
