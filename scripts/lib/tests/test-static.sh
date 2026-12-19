@@ -13,6 +13,7 @@ static_shell_files() {
 # Exact relative paths of the disposable IT harnesses (general Docker allowlist only).
 STATIC_ISOLATED_SCHEMA_REL='app/backend/tests/isolated-schema-test.sh'
 STATIC_ISOLATED_MQTT_REL='app/backend/tests/isolated-mqtt-collector-test.sh'
+STATIC_ISOLATED_BACKEND_UNIT_REL='app/backend/tests/isolated-backend-unit-test.sh'
 
 # Prints non-comment lines matching an extended regex as file:line: text.
 # The regex is passed through the environment because awk -v would
@@ -46,6 +47,7 @@ static_docker_filter_general() {
     grep -v '^scripts/lib/deploy/docker.sh:' \
         | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" \
         | grep -v "^${STATIC_ISOLATED_MQTT_REL}:" \
+        | grep -v "^${STATIC_ISOLATED_BACKEND_UNIT_REL}:" \
         || true
 }
 
@@ -69,6 +71,7 @@ static_docker_filter_prod_destructive() {
     grep -v '^scripts/lib/deploy/docker.sh:' \
         | grep -v "^${STATIC_ISOLATED_SCHEMA_REL}:" \
         | grep -v "^${STATIC_ISOLATED_MQTT_REL}:" \
+        | grep -v "^${STATIC_ISOLATED_BACKEND_UNIT_REL}:" \
         | grep -v '^scripts/lib/tests/fixtures/dynsec/fake-docker-passwd.sh:' \
         || true
 }
@@ -316,13 +319,14 @@ os.close(fd)
 # Temp trees live only under T_RUN_DIR.
 static_test_docker_allowlist_canaries() {
     local docker_cmd_re="$1" docker_never_ops_re="$2" docker_prod_destructive_re="$3"
-    local canary_dir exact_it exact_mqtt other_app scripts_evil never_in_it relocated
+    local canary_dir exact_it exact_mqtt exact_backend_unit other_app scripts_evil never_in_it relocated
     local docker_sh_ok docker_sh_bad hits
 
     print_section "Docker allowlist canaries"
     canary_dir="$(mktemp -d "${T_RUN_DIR}/docker-canary.XXXXXX")"
     exact_it="${canary_dir}/${STATIC_ISOLATED_SCHEMA_REL}"
     exact_mqtt="${canary_dir}/${STATIC_ISOLATED_MQTT_REL}"
+    exact_backend_unit="${canary_dir}/${STATIC_ISOLATED_BACKEND_UNIT_REL}"
     other_app="${canary_dir}/app/backend/foo.sh"
     scripts_evil="${canary_dir}/scripts/lib/evil-docker.sh"
     never_in_it="${canary_dir}/never-ops-in-it.sh"
@@ -332,11 +336,13 @@ static_test_docker_allowlist_canaries() {
     mkdir -p \
         "$(dirname "${exact_it}")" \
         "$(dirname "${exact_mqtt}")" \
+        "$(dirname "${exact_backend_unit}")" \
         "$(dirname "${other_app}")" \
         "$(dirname "${scripts_evil}")"
 
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_it}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_mqtt}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_backend_unit}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker compose up -d' > "${other_app}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm image' > "${scripts_evil}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --privileged image' > "${never_in_it}"
@@ -428,6 +434,27 @@ static_test_docker_allowlist_canaries() {
     hits="$(static_grep_code_labeled "${STATIC_ISOLATED_MQTT_REL}" "${docker_never_ops_re}" "${never_in_it}" \
         | static_docker_filter_never_ops)"
     t_check "canary: never-allowed Docker op in isolated-mqtt harness still fails" test -n "${hits}"
+
+    # Backend unit harness: same exact-path rule as the other isolated harnesses.
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_BACKEND_UNIT_REL}" "${docker_cmd_re}" "${exact_backend_unit}" \
+        | static_docker_filter_general)"
+    t_check "canary: docker in exact isolated-backend-unit path passes general check" test -z "${hits}"
+
+    hits="$(static_grep_code_labeled "app/backend/isolated-backend-unit-test.sh" "${docker_cmd_re}" "${relocated}" \
+        | static_docker_filter_general)"
+    t_check "canary: relocated isolated-backend-unit content fails general check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "app/backend/tests/isolated-backend-unit-test-extra.sh" "${docker_cmd_re}" "${relocated}" \
+        | static_docker_filter_general)"
+    t_check "canary: renamed isolated-backend-unit sibling fails general check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_BACKEND_UNIT_REL}" "${docker_prod_destructive_re}" "${exact_backend_unit}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run under exact backend-unit path passes prod-destructive filter" test -z "${hits}"
+
+    hits="$(static_grep_code_labeled "${STATIC_ISOLATED_BACKEND_UNIT_REL}" "${docker_never_ops_re}" "${never_in_it}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: never-allowed Docker op in isolated-backend-unit harness still fails" test -n "${hits}"
 
     # 7. Never-allowed ops under docker.sh remain subject to never-ops (no blanket skip).
     hits="$(static_grep_code_labeled "scripts/lib/deploy/docker.sh" "${docker_never_ops_re}" "${never_in_it}" \

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Runs the offline test suite. Needs no containers, network or root, and
-# writes only to .test-tmp inside this checkout (removed afterwards).
+# Runs the repository test suite. Recovery, ACK sweep and meter-key tests
+# build a temporary Dockerfile.test image from uv.lock. Other steps write
+# only to .test-tmp inside this checkout (removed afterwards).
 set -Eeuo pipefail
 shopt -s inherit_errexit
 unset SJV_TEST_BASE_DIR
@@ -45,12 +46,53 @@ source "${SCRIPT_DIR}/lib/tests/test-dynsec.sh"
 source "${SCRIPT_DIR}/lib/tests/test-dynsec-bootstrap.sh"
 
 T_RUN_DIR=""
+BACKEND_UNIT_TEST="${REPO_ROOT}/app/backend/tests/isolated-backend-unit-test.sh"
+BACKEND_UNIT_STATE=""
+BACKEND_UNIT_READY=0
+
+cleanup_backend_unit_image() {
+    if [[ -n "${BACKEND_UNIT_STATE}" && -d "${BACKEND_UNIT_STATE}" && ! -L "${BACKEND_UNIT_STATE}" ]]; then
+        bash "${BACKEND_UNIT_TEST}" cleanup "${BACKEND_UNIT_STATE}" || return 1
+        BACKEND_UNIT_READY=0
+    fi
+    return 0
+}
 
 cleanup_run_dir() {
-    if [[ -n "${T_RUN_DIR}" && "${T_RUN_DIR}" == "${TEST_TMP_ROOT}"/run.* && ! -L "${T_RUN_DIR}" ]]; then
+    local orig_rc=$?
+    local cleanup_rc=0
+
+    if ! cleanup_backend_unit_image; then
+        cleanup_rc=1
+        error "temporary backend unit-test Docker cleanup failed; state files were kept for retry"
+    elif [[ -n "${T_RUN_DIR}" && "${T_RUN_DIR}" == "${TEST_TMP_ROOT}"/run.* && ! -L "${T_RUN_DIR}" ]]; then
         rm -rf -- "${T_RUN_DIR}"
+        rmdir -- "${TEST_TMP_ROOT}" 2>/dev/null || true
     fi
-    rmdir -- "${TEST_TMP_ROOT}" 2>/dev/null || true
+
+    if (( orig_rc != 0 )); then
+        exit "${orig_rc}"
+    fi
+    if (( cleanup_rc != 0 )); then
+        exit 1
+    fi
+    exit 0
+}
+
+prepare_backend_unit_image() {
+    if [[ "${BACKEND_UNIT_READY}" -eq 1 ]]; then
+        return 0
+    fi
+    [[ -x "${BACKEND_UNIT_TEST}" ]] || return 1
+    if [[ -z "${BACKEND_UNIT_STATE}" ]]; then
+        BACKEND_UNIT_STATE="${T_RUN_DIR}/backend-unit"
+        mkdir -m 700 "${BACKEND_UNIT_STATE}"
+    fi
+    if bash "${BACKEND_UNIT_TEST}" prepare "${BACKEND_UNIT_STATE}"; then
+        BACKEND_UNIT_READY=1
+        return 0
+    fi
+    return 1
 }
 
 run_ingest_contract_tests() {
@@ -66,73 +108,30 @@ run_ingest_contract_tests() {
         python3 "${REPO_ROOT}/app/backend/tests/test_ingest_contract.py"
 }
 
-# Backend unit tests use the first executable interpreter in this order:
-# app/backend/.venv, repository .venv, then system python3.
-select_backend_python() {
-    local candidate
-    for candidate in \
-        "${REPO_ROOT}/app/backend/.venv/bin/python" \
-        "${REPO_ROOT}/.venv/bin/python"
-    do
-        if [[ -x "${candidate}" ]]; then
-            printf '%s\n' "${candidate}"
-            return 0
-        fi
-    done
-    printf '%s\n' "python3"
+# Recovery, ACK sweep and meter-key tests need psycopg or cryptography from
+# app/backend/uv.lock. They run in a temporary Dockerfile.test container.
+# Host python3 is not used for those imports.
+run_backend_unit_suite() {
+    local header="$1" name="$2" suite="$3"
+    print_header "${header}"
+    if ! prepare_backend_unit_image; then
+        t_fail "${name} needs a temporary Dockerfile.test image built from app/backend/uv.lock. Host Python packages are not installed."
+        return
+    fi
+    t_expect_ok "${name}" \
+        bash "${BACKEND_UNIT_TEST}" run "${BACKEND_UNIT_STATE}" "${suite}"
 }
 
 run_meter_key_tests() {
-    print_header "Meter key encryption"
-    local python
-    python="$(select_backend_python)"
-    if [[ "${python}" == "python3" ]] && ! command -v python3 >/dev/null 2>&1; then
-        t_fail "python3 is required for the meter key tests. Install the python3 package: apt-get install python3 shellcheck"
-        return
-    fi
-    # cryptography comes from app/backend/uv.lock.
-    if ! "${python}" -c 'import cryptography' >/dev/null 2>&1; then
-        t_fail "meter key tests need cryptography from app/backend/uv.lock. Selected interpreter: ${python}. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
-        return
-    fi
-    t_expect_ok "meter key encryption tests" \
-        env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/app/backend" \
-        "${python}" "${REPO_ROOT}/app/backend/tests/test_meter_keys.py"
+    run_backend_unit_suite "Meter key encryption" "meter key encryption tests" "meter-keys"
 }
 
 run_recovery_unit_tests() {
-    print_header "TX1 recovery unit tests"
-    local python
-    python="$(select_backend_python)"
-    if [[ "${python}" == "python3" ]] && ! command -v python3 >/dev/null 2>&1; then
-        t_fail "python3 is required for the recovery unit tests. Install the python3 package: apt-get install python3 shellcheck"
-        return
-    fi
-    # psycopg comes from app/backend/uv.lock (runtime dependency of sjv_ingest.recovery).
-    if ! "${python}" -c 'import psycopg' >/dev/null 2>&1; then
-        t_fail "recovery unit tests need psycopg from app/backend/uv.lock. Selected interpreter: ${python}. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
-        return
-    fi
-    t_expect_ok "TX1 recovery unit tests" \
-        env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/app/backend" \
-        "${python}" "${REPO_ROOT}/app/backend/tests/test_recovery.py"
+    run_backend_unit_suite "TX1 recovery unit tests" "TX1 recovery unit tests" "recovery"
 }
 
 run_ack_sweep_unit_tests() {
-    print_header "ACK sweep unit tests"
-    local python
-    python="$(select_backend_python)"
-    if [[ "${python}" == "python3" ]] && ! command -v python3 >/dev/null 2>&1; then
-        t_fail "python3 is required for the ACK sweep unit tests. Install the python3 package: apt-get install python3 shellcheck"
-        return
-    fi
-    if ! "${python}" -c 'import psycopg' >/dev/null 2>&1; then
-        t_fail "ACK sweep unit tests need psycopg from app/backend/uv.lock. Selected interpreter: ${python}. Install with: uv sync --frozen --project ${REPO_ROOT}/app/backend. No container was started."
-        return
-    fi
-    t_expect_ok "ACK sweep unit tests" \
-        env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/app/backend" \
-        "${python}" "${REPO_ROOT}/app/backend/tests/test_ack_sweep.py"
+    run_backend_unit_suite "ACK sweep unit tests" "ACK sweep unit tests" "ack-sweep"
 }
 
 run_shellcheck_step() {
@@ -169,9 +168,18 @@ main() {
     run_recovery_unit_tests
     run_ack_sweep_unit_tests
     run_meter_key_tests
+    local backend_unit_cleanup_ok=1
+    if ! cleanup_backend_unit_image; then
+        backend_unit_cleanup_ok=0
+        t_fail "temporary backend unit-test Docker cleanup failed; state files were kept for retry"
+    fi
     run_shellcheck_step
 
-    print_footer "No container, network, ZFS or host configuration was touched."
+    if [[ "${backend_unit_cleanup_ok}" -eq 1 ]]; then
+        print_footer "Temporary backend unit-test containers and image were removed. Production containers, databases and /docker-data were not touched."
+    else
+        print_footer "Temporary backend unit-test Docker cleanup was not confirmed. Temporary Docker objects from this run may remain. Production containers, databases and /docker-data were not touched."
+    fi
     t_summary
 }
 
@@ -179,10 +187,11 @@ case "${1:---static}" in
     --static) main ;;
     --help)
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
-            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep and meter-key tests offline." \
+            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep and meter-key tests." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
-            "Optional host .venv for cryptography/psycopg unit tests: uv sync --frozen --project app/backend." \
-            "Those host tools are for tests only; they are not installed into production containers."
+            "Recovery, ACK sweep and meter-key tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
+            "That build may pull the pinned Python and uv images and locked wheels. Host uv and host Python packages are not installed." \
+            "Those test images are removed afterwards. They are not installed into production containers."
         ;;
     *) fail "Unknown option: $1" ;;
 esac
