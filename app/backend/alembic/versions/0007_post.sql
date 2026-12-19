@@ -4,7 +4,7 @@
 -- ---------------------------------------------------------------------------
 -- Ensure helper (same dual-path idea as 0006: fresh metadata vs upgrade)
 -- ---------------------------------------------------------------------------
-CREATE FUNCTION pg_temp.sjv_ensure_check(
+CREATE OR REPLACE FUNCTION pg_temp.sjv_ensure_check(
     p_table regclass,
     p_name text,
     p_check_body text
