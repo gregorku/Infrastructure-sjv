@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import threading
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -12,11 +13,13 @@ from sjv_collector.config import SUBSCRIBE_QOS, SUBSCRIBE_TOPIC, CollectorConfig
 from sjv_collector.delivery import (
     DeliveryJob,
     DeliveryOutcome,
+    DeliveryResult,
     device_code_from_topic,
     process_delivery,
     rejection_is_durable,
 )
 from sjv_collector.mqtt_client import build_client, suback_grants_qos1
+from sjv_collector.runtime import CollectorRuntime, CollectorStartError
 from sjv_ingest.auth_resolve import AuthResolveError
 from sjv_ingest.meter_ingress_filter import IngressFailClosedError
 from sjv_ingest.mqtt_rejection import (
@@ -28,6 +31,8 @@ from sjv_ingest.orchestrator import AcceptedTelegramsDelivery, EmptyTelegramsBat
 from sjv_ingest.service import IngestRejected
 from sjv_ingest.trusted_esp import TrustedEspAuth
 from sjv_ingest.wire_esp import WireParseError
+
+import sjv_collector.runtime as runtime_mod
 
 
 RECEIVED = datetime(2026, 12, 19, 16, 0, tzinfo=timezone.utc)
@@ -187,6 +192,184 @@ class PubackDecisionTests(unittest.TestCase):
     def test_qos_other_than_one_is_fail_closed(self):
         result = process_delivery(FakeConn(), _job(qos=0))
         self.assertFalse(result.puback_allowed)
+
+
+def _runtime():
+    return CollectorRuntime(
+        CollectorConfig(
+            database_url="postgresql://example",
+            mqtt_host="sjv-mosquitto",
+            mqtt_port=1883,
+            mqtt_username="sjv-collector",
+            mqtt_password="unused",
+            client_id="sjv-collector",
+            worker_count=1,
+            queue_size=2,
+            heartbeat_path=None,
+        )
+    )
+
+
+class RuntimeFailClosedTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = _runtime()
+        self.runtime._accepting.set()
+        self.acks = []
+        self._original_puback = runtime_mod.send_puback
+        runtime_mod.send_puback = lambda client, mid, qos: self.acks.append(mid) or True
+
+    def tearDown(self):
+        runtime_mod.send_puback = self._original_puback
+
+    def _handle(self, accept, conn=None):
+        original = runtime_mod.process_delivery
+
+        def process(conn_worker, job):
+            return original(conn_worker, job, accept=accept)
+
+        runtime_mod.process_delivery = process
+        try:
+            return self.runtime._handle_job(conn or FakeConn(), _job())
+        finally:
+            runtime_mod.process_delivery = original
+
+    def _assert_fail_closed_stopped(self):
+        self.assertEqual(self.acks, [])
+        self.assertTrue(self.runtime.ingress_blocked)
+        self.assertFalse(self.runtime._accepting.is_set())
+
+    def test_ingress_fail_closed_error_stops_runtime(self):
+        def boom(*args, **kwargs):
+            raise IngressFailClosedError("allowlist")
+
+        self._handle(boom)
+        self._assert_fail_closed_stopped()
+
+    def test_ingest_rejected_stops_runtime(self):
+        def boom(*args, **kwargs):
+            raise IngestRejected(())
+
+        self._handle(boom)
+        self._assert_fail_closed_stopped()
+
+    def test_endpoint_limit_invariant_stops_runtime(self):
+        def boom(*args, **kwargs):
+            raise EndpointLimitInvariantError("limit")
+
+        self._handle(boom)
+        self._assert_fail_closed_stopped()
+
+    def test_rejection_verify_error_stops_runtime(self):
+        def boom(*args, **kwargs):
+            raise WireParseError("bad json")
+
+        self._handle(boom, conn=FakeConn(error=RuntimeError("sql verify failed")))
+        self._assert_fail_closed_stopped()
+
+    def test_r7_all_reject_does_not_stop_runtime(self):
+        def accept(*args, **kwargs):
+            return _accepted(payload_id=None)
+
+        original = runtime_mod.process_delivery
+
+        def process(conn_worker, job):
+            return original(
+                conn_worker,
+                job,
+                accept=accept,
+                evaluate=lambda conn, accepted: SimpleNamespace(application_ack=object()),
+            )
+
+        runtime_mod.process_delivery = process
+        try:
+            self.runtime._handle_job(FakeConn(), _job())
+        finally:
+            runtime_mod.process_delivery = original
+        self.assertEqual(self.acks, [])
+        self.assertFalse(self.runtime.ingress_blocked)
+        self.assertTrue(self.runtime._accepting.is_set())
+
+    def test_fail_closed_skips_later_job_without_puback(self):
+        def boom(*args, **kwargs):
+            raise IngressFailClosedError("allowlist")
+
+        self._handle(boom)
+        later = _job(mid=8)
+        self.runtime._handle_job(FakeConn(), later)
+        self.assertEqual(self.acks, [])
+        self.assertTrue(self.runtime.ingress_blocked)
+
+    def test_inflight_tx1_skips_puback_after_other_worker_fail_closed(self):
+        self.runtime._client = SimpleNamespace(is_connected=lambda: True)
+        b_entered = threading.Event()
+        allow_b_tx1 = threading.Event()
+        tx2_attempted = threading.Event()
+        original_process = runtime_mod.process_delivery
+        original_tx2 = runtime_mod.finish_tx2
+
+        def process(conn_worker, job):
+            if job.mid == 11:
+                b_entered.set()
+                if not allow_b_tx1.wait(5):
+                    raise TimeoutError("worker B TX1 was not released")
+                return DeliveryResult(
+                    outcome=DeliveryOutcome.TX1_COMMITTED,
+                    puback_allowed=True,
+                    accepted=_accepted(payload_id=21),
+                )
+            if job.mid == 12:
+                if not b_entered.wait(5):
+                    raise TimeoutError("worker B did not enter process_delivery")
+                return DeliveryResult(
+                    outcome=DeliveryOutcome.FAIL_CLOSED,
+                    puback_allowed=False,
+                    error=IngressFailClosedError("allowlist"),
+                )
+            return original_process(conn_worker, job)
+
+        def finish(conn_worker, result):
+            tx2_attempted.set()
+            return None
+
+        runtime_mod.process_delivery = process
+        runtime_mod.finish_tx2 = finish
+        worker_b = threading.Thread(
+            target=self.runtime._handle_job,
+            args=(FakeConn(), _job(mid=11)),
+        )
+        worker_a = threading.Thread(
+            target=self.runtime._handle_job,
+            args=(FakeConn(), _job(mid=12)),
+        )
+        try:
+            worker_b.start()
+            self.assertTrue(b_entered.wait(5))
+            worker_a.start()
+            worker_a.join(5)
+            self.assertFalse(worker_a.is_alive())
+            self.assertTrue(self.runtime.ingress_blocked)
+            allow_b_tx1.set()
+            worker_b.join(5)
+            self.assertFalse(worker_b.is_alive())
+        finally:
+            allow_b_tx1.set()
+            runtime_mod.process_delivery = original_process
+            runtime_mod.finish_tx2 = original_tx2
+        self.assertEqual(self.acks, [])
+        self.assertTrue(tx2_attempted.is_set())
+        self.assertIn(("tx1_committed", 21), self.runtime.events)
+        self.assertFalse(any(event[0] == "puback" for event in self.runtime.events))
+        self.assertTrue(self.runtime.ingress_blocked)
+        self.assertFalse(self.runtime._accepting.is_set())
+
+    def test_reconnect_does_not_resume_blocked_ingress(self):
+        self.runtime._block_ingress(reason="test")
+        self.assertTrue(self.runtime.ingress_blocked)
+        self.assertFalse(self.runtime._accepting.is_set())
+        with self.assertRaises(CollectorStartError):
+            self.runtime._start_mqtt()
+        self.assertTrue(self.runtime.ingress_blocked)
+        self.assertFalse(self.runtime._accepting.is_set())
 
 
 class CallbackAndClientTests(unittest.TestCase):

@@ -21,14 +21,17 @@ from sjv_collector.db import (
     connection_unusable,
     reconnect_collector,
 )
-from sjv_collector.delivery import DeliveryJob, finish_tx2, process_delivery
+from sjv_collector.delivery import DeliveryJob, DeliveryOutcome, finish_tx2, process_delivery
 from sjv_collector.mqtt_client import (
     build_client,
     send_puback,
     suback_grants_qos1,
     subscribe_telegrams,
 )
+from sjv_ingest.meter_ingress_filter import IngressFailClosedError
+from sjv_ingest.mqtt_rejection import EndpointLimitInvariantError
 from sjv_ingest.recovery import RunAbort, recover_run
+from sjv_ingest.service import IngestRejected
 
 logger = logging.getLogger("sjv_collector.runtime")
 
@@ -60,6 +63,7 @@ class CollectorRuntime:
         self._accepting = threading.Event()
         self._slots = [WorkerSlot(index=i) for i in range(config.worker_count)]
         self._slot_lock = threading.Lock()
+        self._ingress_lock = threading.Lock()
         self._client: Client | None = None
         self._mqtt_ready = threading.Event()
         self._subscribe_mid: int | None = None
@@ -176,6 +180,8 @@ class CollectorRuntime:
             raise CollectorStartError("not all workers are active after handshake")
 
     def _start_mqtt(self) -> None:
+        if self.ingress_blocked:
+            raise CollectorStartError("MQTT start refused: ingress is blocked")
         if self.active_worker_count() != self.config.worker_count:
             raise CollectorStartError("MQTT start refused: workers are not ready")
         self._stop_mqtt_client()
@@ -236,6 +242,12 @@ class CollectorRuntime:
                     if self._stop.is_set():
                         self._requeue_unacked(job)
                         return
+                    if self.ingress_blocked:
+                        logger.error(
+                            "event=no_puback mid=%s reason=ingress_blocked",
+                            job.mid,
+                        )
+                        continue
                     conn = self._handle_job(conn, job)
                 except Exception:
                     logger.exception("event=worker_job_failed mid=%s", job.mid)
@@ -260,15 +272,20 @@ class CollectorRuntime:
                 self._block_ingress(reason=f"worker_{slot.index}_exited")
 
     def _handle_job(self, conn, job: DeliveryJob):
+        if self.ingress_blocked:
+            logger.error("event=no_puback mid=%s reason=ingress_blocked", job.mid)
+            return conn
         if connection_unusable(conn):
             conn = self._reconnect_db(conn)
             if conn is None:
                 self._fail_closed_without_ack(job, reason="db_reconnect_failed")
                 return conn
         result = process_delivery(conn, job)
-        if isinstance(result.error, psycopg.Error) or connection_unusable(conn):
-            self._fail_closed_without_ack(job, reason="db_error")
-            return self._reconnect_db(conn)
+        if result.outcome == DeliveryOutcome.FAIL_CLOSED:
+            self._fail_closed_without_ack(job, reason=_fail_closed_reason(result))
+            if isinstance(result.error, psycopg.Error) or connection_unusable(conn):
+                return self._reconnect_db(conn)
+            return conn
 
         if result.outcome.value == "tx1_committed" and result.accepted is not None:
             self.events.append(("tx1_committed", result.accepted.payload_id))
@@ -276,12 +293,23 @@ class CollectorRuntime:
             self.events.append(("rejection_committed", job.mid))
 
         if result.puback_allowed:
-            client = self._client
             acked = False
-            mqtt_up = client is not None and client.is_connected()
-            if mqtt_up:
-                acked = send_puback(client, job.mid, job.qos)
-            if acked:
+            permitted = False
+            with self._ingress_lock:
+                permitted = not self.ingress_blocked
+                if permitted:
+                    client = self._client
+                    mqtt_up = client is not None and client.is_connected()
+                    if mqtt_up:
+                        acked = send_puback(client, job.mid, job.qos)
+            if not permitted:
+                logger.info(
+                    "event=puback_withheld mid=%s outcome=%s ingress_blocked=%s",
+                    job.mid,
+                    result.outcome.value,
+                    True,
+                )
+            elif acked:
                 self.events.append(("puback", job.mid))
             else:
                 logger.error(
@@ -305,18 +333,23 @@ class CollectorRuntime:
                     None if result.accepted is None else result.accepted.payload_id,
                     job.mid,
                 )
+        if connection_unusable(conn) and not self._stop.is_set():
+            return self._reconnect_db(conn)
         return conn
 
     def _reconnect_db(self, conn):
         delay = 1.0
         while not self._stop.is_set():
             try:
-                return reconnect_collector(self.config.database_url, conn)
+                restored = reconnect_collector(self.config.database_url, conn)
             except Exception:
                 logger.exception("event=db_reconnect_failed")
                 time.sleep(delay)
                 delay = min(delay * 2, 30.0)
                 conn = None
+            else:
+                # DB reconnect must not resume a fail-closed ingress stop.
+                return restored
         close_quietly(conn)
         return None
 
@@ -325,11 +358,16 @@ class CollectorRuntime:
         self._block_ingress(reason=reason)
 
     def _block_ingress(self, *, reason: str) -> None:
-        self.ingress_blocked = True
-        self._accepting.clear()
+        with self._ingress_lock:
+            self.ingress_blocked = True
+            self._accepting.clear()
         logger.error("event=ingress_stopped reason=%s", reason)
         client = self._client
         if client is not None:
+            try:
+                client._reconnect_on_failure = False
+            except Exception:
+                logger.exception("event=mqtt_disable_reconnect_failed")
             try:
                 client.disconnect()
             except Exception:
@@ -385,6 +423,21 @@ class CollectorRuntime:
         target.write_text(datetime.now(timezone.utc).isoformat(), encoding="utf-8")
 
 
+def _fail_closed_reason(result) -> str:
+    """Return a log-safe FAIL_CLOSED reason without payload or credentials."""
+
+    error = result.error
+    if isinstance(error, IngressFailClosedError):
+        return "ingress_fail_closed"
+    if isinstance(error, IngestRejected):
+        return "ingest_rejected"
+    if isinstance(error, EndpointLimitInvariantError):
+        return "endpoint_limit_invariant"
+    if isinstance(error, psycopg.Error):
+        return "db_error"
+    return "fail_closed"
+
+
 def _subscribe_ok(rc) -> bool:
     try:
         return int(rc) == int(MQTT_ERR_SUCCESS)
@@ -394,6 +447,13 @@ def _subscribe_ok(rc) -> bool:
 
 def _on_connect(client, userdata, flags, reason_code, properties) -> None:
     runtime: CollectorRuntime = userdata
+    if runtime.ingress_blocked:
+        logger.error("event=mqtt_reconnect_ignored reason=ingress_blocked")
+        try:
+            client.disconnect()
+        except Exception:
+            logger.exception("event=mqtt_disconnect_after_blocked_reconnect")
+        return
     failed = getattr(reason_code, "is_failure", False)
     if failed or (isinstance(reason_code, int) and reason_code != 0):
         runtime._subscribe_error = f"MQTT CONNECT failed: {reason_code}"
@@ -442,6 +502,13 @@ def _on_subscribe(client, userdata, mid, reason_code_list, properties) -> None:
             client.disconnect()
         except Exception:
             logger.exception("event=mqtt_disconnect_after_suback_reject")
+        return
+    if runtime.ingress_blocked:
+        logger.error("event=mqtt_suback_ignored reason=ingress_blocked")
+        try:
+            client.disconnect()
+        except Exception:
+            logger.exception("event=mqtt_disconnect_after_blocked_suback")
         return
     runtime._mqtt_ready.set()
     logger.info("event=mqtt_ready subscribe_qos=%s", SUBSCRIBE_QOS)

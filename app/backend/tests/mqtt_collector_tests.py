@@ -27,6 +27,7 @@ from sjv_collector.db import connect_collector
 from sjv_collector.delivery import rejection_is_durable
 from sjv_collector.mqtt_client import build_client
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
+from sjv_ingest.meter_ingress_filter import IngressFailClosedError
 from sjv_ingest.mqtt_rejection import mqtt_delivery_sha256, previous_utc_month, utc_partition_month
 from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
@@ -934,6 +935,103 @@ def test_sigterm_inflight_job_redelivers(conn):
     print("PASS SIGTERM left unfinished job unacked and broker redelivered")
 
 
+def test_fail_closed_stops_ingress_and_skips_next_message(conn):
+    payloads = payload_count(conn)
+    rejections = rejection_count(conn)
+    original = runtime_mod.process_delivery
+
+    def process_fail_closed(conn_worker, job):
+        def boom(*args, **kwargs):
+            raise IngressFailClosedError("allowlist")
+
+        return original(conn_worker, job, accept=boom)
+
+    runtime_mod.process_delivery = process_fail_closed
+    runtime = start_runtime(client_id=f"fc-{RUN}", worker_count=1, queue_size=4)
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    first = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=301)).encode("utf-8")
+    second = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=302)).encode("utf-8")
+    try:
+        publish(TOPIC, first, client_id=f"fc-pub-1-{RUN}")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="FAIL_CLOSED ingress stop")
+        if acks:
+            fail("FAIL_CLOSED produced a PUBACK")
+        if runtime._accepting.is_set():
+            fail("FAIL_CLOSED left MQTT ingress accepting")
+        publish(TOPIC, second, client_id=f"fc-pub-2-{RUN}")
+        time.sleep(1.5)
+        if payload_count(conn) != payloads:
+            fail("FAIL_CLOSED still processed a later message")
+        if rejection_count(conn) != rejections:
+            fail("FAIL_CLOSED wrote a rejection or processed a later message")
+        if acks:
+            fail("FAIL_CLOSED produced a PUBACK after a later publish")
+    finally:
+        runtime_mod.process_delivery = original
+        stop_runtime(runtime)
+    print("PASS FAIL_CLOSED stopped ingress, skipped the next message and withheld PUBACK")
+
+
+def test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn):
+    before = payload_count(conn)
+    raw_b = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=401)).encode("utf-8")
+    raw_a = b'{"fail-closed-race":true'
+    b_entered = threading.Event()
+    allow_b_tx1 = threading.Event()
+    tx2_attempted = threading.Event()
+    original_process = runtime_mod.process_delivery
+    original_tx2 = runtime_mod.finish_tx2
+
+    def process(conn_worker, job):
+        if job.raw == raw_b:
+            b_entered.set()
+            if not allow_b_tx1.wait(15):
+                fail("worker B TX1 was not released")
+            return original_process(conn_worker, job)
+        if job.raw == raw_a:
+            if not b_entered.wait(15):
+                fail("worker B did not enter process_delivery")
+
+            def boom(*args, **kwargs):
+                raise IngressFailClosedError("allowlist")
+
+            return original_process(conn_worker, job, accept=boom)
+        return original_process(conn_worker, job)
+
+    def finish(conn_worker, result):
+        tx2_attempted.set()
+        return original_tx2(conn_worker, result)
+
+    runtime_mod.process_delivery = process
+    runtime_mod.finish_tx2 = finish
+    runtime = start_runtime(client_id=f"fcrace-{RUN}", worker_count=2, queue_size=4)
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw_b, client_id=f"fcrace-pub-b-{RUN}")
+        wait_until(b_entered.is_set, timeout=10, message="worker B in process_delivery")
+        publish(TOPIC, raw_a, client_id=f"fcrace-pub-a-{RUN}")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="worker A FAIL_CLOSED")
+        allow_b_tx1.set()
+        wait_until(lambda: payload_count(conn) == before + 1, timeout=15, message="worker B TX1")
+        wait_until(tx2_attempted.is_set, timeout=10, message="worker B TX2 attempt")
+        if acks:
+            fail("inflight TX1 sent PUBACK after FAIL_CLOSED")
+        if any(event[0] == "puback" for event in runtime.events):
+            fail("runtime recorded PUBACK after FAIL_CLOSED")
+        if not runtime.ingress_blocked or runtime._accepting.is_set():
+            fail("FAIL_CLOSED ingress stop was not preserved")
+    finally:
+        allow_b_tx1.set()
+        runtime_mod.process_delivery = original_process
+        runtime_mod.finish_tx2 = original_tx2
+        stop_runtime(runtime)
+    print("PASS FAIL_CLOSED race withheld PUBACK after inflight TX1 and still attempted TX2")
+
+
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
@@ -959,6 +1057,8 @@ def main():
         test_suback_refused_fails_startup()
         test_full_queue_no_puback_redelivery(conn)
         test_sigterm_inflight_job_redelivers(conn)
+        test_fail_closed_stops_ingress_and_skips_next_message(conn)
+        test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn)
     print("PASS mqtt_collector_tests")
 
 
