@@ -1,20 +1,28 @@
 """Isolated PostgreSQL checks for the MQTT rejection writer.
 
-Does not run migrations. Uses the disposable isolated-schema databases.
+Does not run migrations. Refuses any database that is not the disposable
+isolated-schema target used by isolated-schema-test.sh.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from urllib.parse import unquote, urlparse
 
 import psycopg
 from psycopg.errors import UniqueViolation
 
+from sjv_ingest.capture_time import MAX_MESSAGE_AGE
 from sjv_ingest.mqtt_rejection import (
+    MqttRejectionError,
+    enforce_mqtt_batch_limit,
+    enforce_mqtt_payload_limit,
+    load_mqtt_endpoint_limits,
     mqtt_delivery_sha256,
     previous_utc_month,
     utc_partition_month,
@@ -30,8 +38,15 @@ from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HEAD = "0031_ingest_rejections_mqtt_delivery"
+ISOLATED_HOST_PREFIX = "sjv-alembic-pg-"
+ISOLATED_DATABASES = frozenset({"sjv", "sjv_repeat"})
+SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
+SQLSTATE_SEQUENCE_LIMIT = "2200H"
+SQLSTATE_RAISE_EXCEPTION = "P0001"
+SQLSTATE_UNIQUE_VIOLATION = "23505"
+SQLSTATE_NO_PARTITION = "23514"
+JOIN_TIMEOUT_S = 30
 RUN = uuid.uuid4().hex[:10]
 DEVICE = f"ESP-REJ-{RUN}"
 TOPIC = f"sjv/v1/dev/{DEVICE}/telegrams"
@@ -46,6 +61,105 @@ SECRET_MARKERS = ("aes", "token", "password", "secret", "credential")
 
 def fail(message):
     raise SystemExit(message)
+
+
+def isolated_database_url():
+    raw = os.environ.get("SJV_DATABASE_URL")
+    if not raw:
+        fail("SJV_DATABASE_URL is missing")
+    url = raw.replace("postgresql+psycopg://", "postgresql://", 1)
+    parsed = urlparse(url)
+    user = unquote(parsed.username or "")
+    host = parsed.hostname or ""
+    database = unquote((parsed.path or "").lstrip("/"))
+    if parsed.scheme != "postgresql":
+        fail(f"refusing non-PostgreSQL URL scheme {parsed.scheme!r}")
+    if user != "sjv_bootstrap":
+        fail(f"refusing database user {user!r}; isolated tests require sjv_bootstrap")
+    if database not in ISOLATED_DATABASES:
+        fail(f"refusing database {database!r}; expected sjv or sjv_repeat")
+    if not host.startswith(ISOLATED_HOST_PREFIX) or host == ISOLATED_HOST_PREFIX:
+        fail(
+            "refusing database host "
+            f"{host!r}; expected isolated container {ISOLATED_HOST_PREFIX}<run-id>"
+        )
+    if parsed.query or parsed.fragment:
+        fail("refusing database URL with query or fragment")
+    return url
+
+
+URL = isolated_database_url()
+
+
+def sqlstate_of(exc):
+    state = getattr(exc, "sqlstate", None)
+    if state:
+        return state
+    diag = getattr(exc, "diag", None)
+    return getattr(diag, "sqlstate", None)
+
+
+def require_sqlstate(exc, expected, *needles):
+    state = sqlstate_of(exc)
+    if state != expected:
+        fail(f"expected SQLSTATE {expected}, got {state!r} from {exc!r}")
+    text = str(exc).lower()
+    for needle in needles:
+        if needle.lower() not in text:
+            fail(f"SQLSTATE {expected} is missing {needle!r}: {exc!r}")
+
+
+def require_collector(conn):
+    user = conn.execute("SELECT current_user").fetchone()[0]
+    if user != "sjv_collector":
+        fail(f"writer checks must run as sjv_collector, got {user}")
+
+
+def require_isolated_database(conn):
+    database, user, session_user = conn.execute(
+        "SELECT current_database(), current_user, session_user"
+    ).fetchone()
+    if database not in ISOLATED_DATABASES:
+        fail(f"connected database {database!r} is not an isolated schema target")
+    if user != "sjv_bootstrap" or session_user != "sjv_bootstrap":
+        fail(f"connected role is {user!r}/{session_user!r}, expected sjv_bootstrap")
+    collector = conn.execute(
+        "SELECT 1 FROM pg_roles WHERE rolname = 'sjv_collector'"
+    ).fetchone()
+    if collector is None:
+        fail("isolated database is missing role sjv_collector")
+    parent = conn.execute("SELECT to_regclass('public.ingest_rejections')").fetchone()[0]
+    if parent is None:
+        fail("isolated database is missing public.ingest_rejections")
+
+
+def execute_guarded(conn, setup, cleanup, body):
+    primary = None
+    try:
+        setup()
+        body()
+    except BaseException as exc:
+        primary = exc
+    cleanup_errors = []
+    for action in cleanup:
+        try:
+            action()
+        except Exception as exc:  # noqa: BLE001
+            cleanup_errors.append(exc)
+    try:
+        conn.execute("RESET ROLE")
+        conn.execute("SET ROLE sjv_collector")
+    except Exception as exc:  # noqa: BLE001
+        cleanup_errors.append(exc)
+    if primary is not None:
+        if cleanup_errors:
+            print(
+                f"CLEANUP ERRORS after primary failure: {cleanup_errors!r}",
+                file=sys.stderr,
+            )
+        raise primary
+    if cleanup_errors:
+        fail(f"cleanup failed: {cleanup_errors!r}")
 
 
 def bootstrap(conn, sql, params=None):
@@ -106,29 +220,83 @@ def ensure_esp_mqtt(conn, *, status="active"):
     return row[0]
 
 
+def ensure_device(conn, code, *, status):
+    rows = bootstrap(
+        conn,
+        "SELECT id, kind, status FROM devices WHERE code = %s ORDER BY id",
+        (code,),
+    ).fetchall()
+    if len(rows) > 1:
+        fail(f"device code {code!r} is not unique")
+    if not rows:
+        bootstrap(
+            conn,
+            "INSERT INTO devices (code, kind, status) VALUES (%s, 'esp32', %s)",
+            (code, status),
+        )
+        rows = bootstrap(
+            conn,
+            "SELECT id, kind, status FROM devices WHERE code = %s ORDER BY id",
+            (code,),
+        ).fetchall()
+    if len(rows) != 1:
+        fail(f"device {code!r} was not stored as exactly one row: {rows!r}")
+    device_id, kind, actual_status = rows[0]
+    if kind != "esp32" or actual_status != status:
+        fail(
+            f"existing device {code!r} has unexpected state "
+            f"kind={kind!r} status={actual_status!r}"
+        )
+    return device_id
+
+
+def ensure_device_source(conn, code, device_id):
+    rows = bootstrap(
+        conn,
+        """
+        SELECT id, kind, device_id
+        FROM ingest_sources
+        WHERE code = %s OR (kind = 'device' AND device_id = %s)
+        ORDER BY id
+        """,
+        (code, device_id),
+    ).fetchall()
+    unique_ids = {row[0] for row in rows}
+    if len(unique_ids) > 1:
+        fail(f"device source for {code!r} is ambiguous: {rows!r}")
+    if not rows:
+        bootstrap(
+            conn,
+            "INSERT INTO ingest_sources (code, kind, device_id) VALUES (%s, 'device', %s)",
+            (code, device_id),
+        )
+        rows = bootstrap(
+            conn,
+            """
+            SELECT id, kind, device_id
+            FROM ingest_sources
+            WHERE code = %s
+            ORDER BY id
+            """,
+            (code,),
+        ).fetchall()
+    if len(rows) != 1:
+        fail(f"device source {code!r} was not stored as exactly one row: {rows!r}")
+    source_id, kind, bound_device = rows[0]
+    if kind != "device" or bound_device != device_id:
+        fail(
+            f"existing ingest_source {code!r} has unexpected binding "
+            f"kind={kind!r} device_id={bound_device!r}"
+        )
+    return source_id
+
+
 def seed(conn):
     endpoint_id = ensure_esp_mqtt(conn, status="active")
-    bootstrap(
-        conn,
-        "INSERT INTO devices (code, kind, status) VALUES (%s, 'esp32', 'active')",
-        (DEVICE,),
-    )
-    device_id = bootstrap(
-        conn, "SELECT id FROM devices WHERE code = %s", (DEVICE,)
-    ).fetchone()[0]
-    bootstrap(
-        conn,
-        "INSERT INTO ingest_sources (code, kind, device_id) VALUES (%s, 'device', %s)",
-        (DEVICE, device_id),
-    )
-    source_id = bootstrap(
-        conn, "SELECT id FROM ingest_sources WHERE code = %s", (DEVICE,)
-    ).fetchone()[0]
-    bootstrap(
-        conn,
-        "INSERT INTO devices (code, kind, status) VALUES (%s, 'esp32', 'disabled')",
-        (f"ESP-REJ-OFF-{RUN}",),
-    )
+    device_id = ensure_device(conn, DEVICE, status="active")
+    source_id = ensure_device_source(conn, DEVICE, device_id)
+    ensure_device(conn, OTHER_DEVICE, status="active")
+    ensure_device(conn, f"ESP-REJ-OFF-{RUN}", status="disabled")
     bootstrap(
         conn,
         "INSERT INTO users (email, display_name, password_hash, status) "
@@ -183,6 +351,7 @@ def seed(conn):
         """,
         (device_id, INSTANCE, received - timedelta(seconds=30), received, received),
     )
+    assert_seed_identities(conn, device_id, source_id)
     conn.execute("SET ROLE sjv_collector")
     return {
         "device_id": device_id,
@@ -190,6 +359,52 @@ def seed(conn):
         "endpoint_id": endpoint_id,
         "received": received,
     }
+
+
+def assert_seed_identities(conn, device_id, source_id):
+    expected = (
+        (DEVICE, "active"),
+        (OTHER_DEVICE, "active"),
+        (f"ESP-REJ-OFF-{RUN}", "disabled"),
+    )
+    for code, status in expected:
+        rows = bootstrap(
+            conn,
+            "SELECT id, kind, status FROM devices WHERE code = %s ORDER BY id",
+            (code,),
+        ).fetchall()
+        if len(rows) != 1 or rows[0][1] != "esp32" or rows[0][2] != status:
+            fail(f"seed device {code!r} is not a unique expected identity: {rows!r}")
+        if code == DEVICE and rows[0][0] != device_id:
+            fail(f"seed DEVICE id mismatch: {rows!r} vs {device_id!r}")
+    source_rows = bootstrap(
+        conn,
+        """
+        SELECT id, kind, device_id
+        FROM ingest_sources
+        WHERE code = %s OR (kind = 'device' AND device_id = %s)
+        ORDER BY id
+        """,
+        (DEVICE, device_id),
+    ).fetchall()
+    if len({row[0] for row in source_rows}) != 1 or source_rows[0][0] != source_id:
+        fail(f"seed device source is not unique: {source_rows!r}")
+    meters = bootstrap(
+        conn, "SELECT id, status FROM meters WHERE wmbus_id = %s ORDER BY id", (ALLOW_ID,)
+    ).fetchall()
+    if len(meters) != 1 or meters[0][1] != "active":
+        fail(f"seed meter {ALLOW_ID!r} is not a unique active identity: {meters!r}")
+    boots = bootstrap(
+        conn,
+        """
+        SELECT boot_counter
+        FROM device_boots
+        WHERE device_id = %s AND instance_id = %s AND boot_counter = 17
+        """,
+        (device_id, INSTANCE),
+    ).fetchall()
+    if len(boots) != 1:
+        fail(f"seed boot identity is not unique: {boots!r}")
 
 
 def rejection_count(conn, digest=None):
@@ -378,15 +593,21 @@ def test_month_boundary(conn):
 
 
 def test_concurrent_writes(conn):
+    require_collector(conn)
     raw = b"concurrent-" + RUN.encode("ascii")
     digest = mqtt_delivery_sha256(TOPIC, raw)
     results = []
     errors = []
+    ready = threading.Barrier(2)
 
     def worker():
         try:
             with psycopg.connect(URL, autocommit=True) as other:
                 other.execute("SET ROLE sjv_collector")
+                user = other.execute("SELECT current_user").fetchone()[0]
+                if user != "sjv_collector":
+                    raise RuntimeError(f"concurrent writer role is {user}")
+                ready.wait(timeout=10)
                 results.append(
                     write_mqtt_rejection(
                         other,
@@ -400,13 +621,25 @@ def test_concurrent_writes(conn):
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
-    threads = [threading.Thread(target=worker) for _ in range(2)]
+    threads = [
+        threading.Thread(target=worker, name=f"mqtt-rejection-writer-{index}", daemon=True)
+        for index in range(2)
+    ]
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(JOIN_TIMEOUT_S)
+    alive = [thread.name for thread in threads if thread.is_alive()]
+    if alive:
+        fail(
+            "concurrent writes timed out after "
+            f"{JOIN_TIMEOUT_S}s; alive={alive!r} results={results!r} errors={errors!r}"
+        )
+    # Barrier only starts both writers together.
     if errors:
         fail(f"concurrent writes failed: {errors!r}")
+    if len(results) != 2:
+        fail(f"concurrent writes did not both finish: {results!r}")
     if rejection_count(conn, digest) != 1:
         fail("concurrent writes created more than one rejection")
     ids = {row.rejection_id for row in results}
@@ -443,8 +676,8 @@ def test_unique_violation_requires_existing_row(conn):
                 json.dumps({"delivery_sha256": digest, "size_bytes": 1}),
             ),
         )
-    except UniqueViolation:
-        pass
+    except UniqueViolation as exc:
+        require_sqlstate(exc, SQLSTATE_UNIQUE_VIOLATION)
     else:
         fail("direct duplicate INSERT must hit the 0031 unique index")
     reused = write_mqtt_rejection(
@@ -473,8 +706,8 @@ def test_missing_partition_fail_closed(conn):
             reason="unparseable",
             device_code=DEVICE,
         )
-    except psycopg.Error:
-        pass
+    except psycopg.Error as exc:
+        require_sqlstate(exc, SQLSTATE_NO_PARTITION, "partition")
     else:
         fail("missing partition must fail closed")
     if rejection_count(conn) != before:
@@ -537,7 +770,7 @@ def test_db_unavailable_and_rollback(conn):
             received_at=datetime.now(timezone.utc),
             reason="unparseable",
         )
-    except psycopg.Error:
+    except (psycopg.InterfaceError, psycopg.OperationalError):
         pass
     else:
         fail("closed connection must fail")
@@ -681,6 +914,54 @@ def test_missing_msg_key_is_not_rejection(conn, ctx):
     print("PASS missing msg_key is not classified as rejection")
 
 
+def assert_tx2_fixture_matches_implementation(conn, ctx, received_at, *, expect_too_old):
+    meter = bootstrap(
+        conn,
+        """
+        SELECT meters.id, meters.status, installations.id
+        FROM meters
+        JOIN meter_installations AS installations
+          ON installations.meter_id = meters.id
+         AND installations.removed_at IS NULL
+        WHERE meters.wmbus_id = %s
+        """,
+        (ALLOW_ID,),
+    ).fetchone()
+    if meter is None or meter[1] != "active":
+        fail(f"TX2 fixture meter is missing or inactive: {meter!r}")
+    boot = bootstrap(
+        conn,
+        """
+        SELECT epoch_est
+        FROM device_boots
+        WHERE device_id = %s AND instance_id = %s AND boot_counter = 17
+        """,
+        (ctx["device_id"], INSTANCE),
+    ).fetchone()
+    if boot is None:
+        fail("TX2 fixture boot epoch is missing")
+    captured = boot[0] + timedelta(milliseconds=1000)
+    age = received_at - captured
+    if expect_too_old:
+        if age <= MAX_MESSAGE_AGE:
+            fail(f"too_old fixture age {age} is not greater than {MAX_MESSAGE_AGE}")
+    elif age > MAX_MESSAGE_AGE or captured - received_at > timedelta(minutes=5):
+        fail(f"accepted fixture capture window is invalid: age={age}")
+    month = date(received_at.year, received_at.month, 1)
+    for parent in ("ingest_payloads", "ingest_receipts"):
+        partition = bootstrap(
+            conn,
+            """
+            SELECT 1
+            FROM pg_class
+            WHERE relname = %s
+            """,
+            (f"{parent}_p{month:%Y%m}",),
+        ).fetchone()
+        if partition is None:
+            fail(f"missing {parent} partition for {month}")
+
+
 def test_r7_and_tx2_do_not_write_rejections(conn, ctx):
     before = rejection_count(conn)
     unknown_raw = json.dumps(
@@ -718,6 +999,21 @@ def test_r7_and_tx2_do_not_write_rejections(conn, ctx):
 
     good = format_b_frame(ALLOW_ID)
     first_raw = json.dumps(valid_body(good.hex(), seq=23)).encode("utf-8")
+    assert_tx2_fixture_matches_implementation(
+        conn, ctx, ctx["received"], expect_too_old=False
+    )
+    existing_key = bootstrap(
+        conn,
+        """
+        SELECT 1
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %s
+          AND msg_key = %s
+        """,
+        (ctx["source_id"], f"{INSTANCE}-17-23"),
+    ).fetchone()
+    if existing_key:
+        fail("TX2 first delivery msg_key is already present")
     accepted = accept_telegrams_delivery(
         conn,
         topic=TOPIC,
@@ -729,6 +1025,8 @@ def test_r7_and_tx2_do_not_write_rejections(conn, ctx):
     if not evaluated.evaluations:
         fail("valid frame must produce a TX2 receipt")
     first_status = evaluated.evaluations[0].receipt_status
+    if first_status != "accepted":
+        fail(f"first CRC-valid delivery must be accepted, got {first_status!r}")
     second_raw = json.dumps(valid_body(good.hex(), seq=23)).encode("utf-8")
     accepted = accept_telegrams_delivery(
         conn,
@@ -739,25 +1037,31 @@ def test_r7_and_tx2_do_not_write_rejections(conn, ctx):
     )
     evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
     statuses = {row.receipt_status for row in evaluated.evaluations}
-    if "duplicate_delivery" not in statuses and first_status != "accepted":
-        # Age/CRC fixtures may not reach accepted; still require no rejection write.
-        pass
+    if statuses != {"duplicate_delivery"}:
+        fail(f"repeat delivery must be duplicate_delivery, got {statuses!r}")
     if rejection_count(conn) != before:
         fail(f"TX2 receipts wrote ingest_rejections after statuses {statuses!r}")
 
     old_received = ctx["received"]
+    too_old_received = old_received + timedelta(days=40)
     old_raw = json.dumps(valid_body(format_b_frame(ALLOW_ID, acc=0x12).hex(), seq=24)).encode(
         "utf-8"
+    )
+    assert_tx2_fixture_matches_implementation(
+        conn, ctx, too_old_received, expect_too_old=True
     )
     accepted = accept_telegrams_delivery(
         conn,
         topic=TOPIC,
         device_code=DEVICE,
         raw=old_raw,
-        received_at=old_received + timedelta(days=40),
+        received_at=too_old_received,
     )
-    if accepted.payload_id is not None:
-        evaluate_accepted_telegrams_delivery(conn, accepted)
+    if accepted.payload_id is None:
+        fail("too_old path must reach TX1 before TX2")
+    evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
+    if not evaluated.evaluations or evaluated.evaluations[0].receipt_status != "too_old":
+        fail(f"expected too_old receipt, got {evaluated.evaluations!r}")
     if rejection_count(conn) != before:
         fail("TX2 too_old path wrote ingest_rejections")
     print("PASS R7 and TX2 receipts do not write ingest_rejections")
@@ -772,6 +1076,40 @@ def restore_endpoint_limits(conn):
         WHERE code = 'esp-mqtt'
         """,
     )
+
+
+def restore_rejection_grants(conn):
+    bootstrap(conn, "GRANT SELECT, INSERT ON ingest_rejections TO sjv_collector")
+
+
+def restore_endpoint_select(conn):
+    bootstrap(conn, "REVOKE SELECT ON ingest_endpoints FROM sjv_collector")
+    bootstrap(conn, "GRANT SELECT ON ingest_endpoints TO sjv_collector")
+
+
+def cleanup_commit_fail_objects(conn):
+    bootstrap(
+        conn,
+        "DROP TRIGGER IF EXISTS sjv_test_mqtt_enqueue_commit_fail ON ingest_rejections",
+    )
+    bootstrap(conn, "DROP TABLE IF EXISTS sjv_test_mqtt_commit_fail CASCADE")
+    bootstrap(conn, "DROP FUNCTION IF EXISTS sjv_test_mqtt_enqueue_commit_fail()")
+    bootstrap(conn, "DROP FUNCTION IF EXISTS sjv_test_mqtt_fail_commit()")
+
+
+def cleanup_unmatched_23505_objects(conn):
+    bootstrap(
+        conn,
+        "DROP TRIGGER IF EXISTS sjv_test_mqtt_raise_23505 ON ingest_rejections",
+    )
+    bootstrap(conn, "DROP FUNCTION IF EXISTS sjv_test_mqtt_raise_23505()")
+
+
+def sequence_ident(seq):
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_."
+    if not seq or any(ch not in allowed for ch in seq):
+        fail(f"refusing unexpected sequence name {seq!r}")
+    return seq
 
 
 def test_null_fk_rejection_and_repeat(conn):
@@ -884,11 +1222,7 @@ def test_unknown_inactive_mismatch_and_missing_source(conn, ctx):
         fail(f"inactive device FK must be NULL or the found device: {row!r}")
 
     orphan = f"ESP-NOSOURCE-{RUN}"
-    bootstrap(
-        conn,
-        "INSERT INTO devices (code, kind, status) VALUES (%s, 'esp32', 'active')",
-        (orphan,),
-    )
+    ensure_device(conn, orphan, status="active")
     orphan_topic = f"sjv/v1/dev/{orphan}/telegrams"
     orphan_raw = json.dumps(
         valid_body(format_b_frame(ALLOW_ID).hex(), seq=34)
@@ -972,6 +1306,15 @@ class MagicRows:
 
 
 def test_endpoint_limits(conn, ctx):
+    try:
+        _test_endpoint_limits(conn, ctx)
+    finally:
+        restore_endpoint_limits(conn)
+        conn.execute("SET ROLE sjv_collector")
+    print("PASS endpoint limits NULL/positive/zero/negative")
+
+
+def _test_endpoint_limits(conn, ctx):
     checks = bootstrap(
         conn,
         """
@@ -1114,31 +1457,724 @@ def test_endpoint_limits(conn, ctx):
             fail(f"limit {bad} must not invent payload_too_large")
 
     restore_endpoint_limits(conn)
+    bootstrap(
+        conn,
+        "UPDATE ingest_endpoints SET max_payload_bytes = %s WHERE code = 'esp-mqtt'",
+        (len(raw) + 8,),
+    )
+    under = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=61)).encode("utf-8")
+    if len(under) >= len(raw) + 8:
+        fail("under-limit payload fixture is not shorter than the positive limit")
+    under_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=under,
+        received_at=ctx["received"],
+    )
+    if under_accepted.payload_id is None:
+        fail("payload under a positive max_payload_bytes must pass")
+
+    restore_endpoint_limits(conn)
+    bootstrap(
+        conn,
+        "UPDATE ingest_endpoints SET max_batch_items = 2 WHERE code = 'esp-mqtt'",
+    )
+    one_under = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=62)).encode("utf-8")
+    under_batch = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=one_under,
+        received_at=ctx["received"],
+    )
+    if under_batch.payload_id is None:
+        fail("batch under max_batch_items > 1 must pass")
+
+    independent = (
+        ("max_payload_bytes", 0, 71),
+        ("max_payload_bytes", -1, 72),
+        ("max_batch_items", 0, 73),
+        ("max_batch_items", -1, 74),
+    )
+    for column, bad, seq in independent:
+        restore_endpoint_limits(conn)
+        if column == "max_payload_bytes":
+            bootstrap(
+                conn,
+                "UPDATE ingest_endpoints SET max_payload_bytes = %s WHERE code = 'esp-mqtt'",
+                (bad,),
+            )
+        else:
+            bootstrap(
+                conn,
+                "UPDATE ingest_endpoints SET max_batch_items = %s WHERE code = 'esp-mqtt'",
+                (bad,),
+            )
+        probe = json.dumps(
+            valid_body(format_b_frame(ALLOW_ID).hex(), seq=seq)
+        ).encode("utf-8")
+        probe_digest = mqtt_delivery_sha256(TOPIC, probe)
+        before_tx1 = payload_count(conn)
+        try:
+            accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=probe,
+                received_at=ctx["received"],
+            )
+        except Exception as exc:
+            if type(exc).__name__ != "EndpointLimitInvariantError":
+                fail(f"{column}={bad} must fail closed without guessing, got {exc!r}")
+        else:
+            fail(f"{column}={bad} must not be treated as unlimited")
+        if rejection_count(conn, probe_digest) != 0:
+            fail(f"{column}={bad} must not invent ingest_rejections")
+        if payload_count(conn) != before_tx1:
+            fail(f"{column}={bad} started TX1")
+
+    restore_endpoint_limits(conn)
     if payload_count(conn) < before_payloads:
         fail("limit tests lost payload rows")
-    print("PASS endpoint limits NULL/positive/zero/negative")
+
+
+def test_utc_month_boundary_explicit(conn):
+    require_collector(conn)
+    november = date(2026, 11, 1)
+    december = date(2026, 12, 1)
+    ensure_partition(conn, november)
+    ensure_partition(conn, december)
+
+    last_november = datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc)
+    first_december = datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc)
+    raw = b"utc-boundary-" + RUN.encode("ascii")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+
+    written = write_mqtt_rejection(
+        conn,
+        topic=TOPIC,
+        raw=raw,
+        received_at=last_november,
+        reason="unparseable",
+        device_code=DEVICE,
+    )
+    if written.partition_month != november:
+        fail(f"2026-11-30T23:59:59Z must use partition {november}, got {written.partition_month}")
+    retry = write_mqtt_rejection(
+        conn,
+        topic=TOPIC,
+        raw=raw,
+        received_at=first_december,
+        reason="unparseable",
+        device_code=DEVICE,
+    )
+    if retry.created or retry.rejection_id != written.rejection_id:
+        fail(f"2026-12-01T00:00:00Z retry must reuse November row: {retry!r}")
+    if retry.partition_month != november:
+        fail(f"month-boundary lookup must return November partition, got {retry.partition_month}")
+    if rejection_count(conn, digest) != 1:
+        fail("UTC month-boundary retry inserted a second rejection")
+
+    december_raw = b"utc-december-" + RUN.encode("ascii")
+    december_row = write_mqtt_rejection(
+        conn,
+        topic=TOPIC,
+        raw=december_raw,
+        received_at=first_december,
+        reason="unparseable",
+        device_code=DEVICE,
+    )
+    if december_row.partition_month != december:
+        fail(
+            "2026-12-01T00:00:00Z must use partition "
+            f"{december}, got {december_row.partition_month}"
+        )
+
+    plus_one = timezone(timedelta(hours=1))
+    offset_to_november = datetime(2026, 12, 1, 0, 30, 0, tzinfo=plus_one)
+    if offset_to_november.astimezone(timezone.utc) != datetime(
+        2026, 11, 30, 23, 30, 0, tzinfo=timezone.utc
+    ):
+        fail("offset fixture does not convert into November UTC")
+    offset_raw = b"utc-offset-nov-" + RUN.encode("ascii")
+    offset_row = write_mqtt_rejection(
+        conn,
+        topic=TOPIC,
+        raw=offset_raw,
+        received_at=offset_to_november,
+        reason="unparseable",
+        device_code=DEVICE,
+    )
+    if offset_row.partition_month != november:
+        fail(
+            "non-zero offset that becomes November UTC must use "
+            f"{november}, got {offset_row.partition_month}"
+        )
+
+    minus_one = timezone(timedelta(hours=-1))
+    offset_to_december = datetime(2026, 11, 30, 23, 30, 0, tzinfo=minus_one)
+    if offset_to_december.astimezone(timezone.utc) != datetime(
+        2026, 12, 1, 0, 30, 0, tzinfo=timezone.utc
+    ):
+        fail("offset fixture does not convert into December UTC")
+    offset_dec_raw = b"utc-offset-dec-" + RUN.encode("ascii")
+    offset_dec_row = write_mqtt_rejection(
+        conn,
+        topic=TOPIC,
+        raw=offset_dec_raw,
+        received_at=offset_to_december,
+        reason="unparseable",
+        device_code=DEVICE,
+    )
+    if offset_dec_row.partition_month != december:
+        fail(
+            "non-zero offset that becomes December UTC must use "
+            f"{december}, got {offset_dec_row.partition_month}"
+        )
+    print("PASS explicit UTC month boundary and offset conversion")
+
+
+def test_commit_failure_rolls_back(conn):
+    require_collector(conn)
+    probe_raw = b"commit-probe-" + RUN.encode("ascii")
+    fail_raw = b"commit-fail-" + RUN.encode("ascii")
+    probe_digest = mqtt_delivery_sha256(TOPIC, probe_raw)
+    fail_digest = mqtt_delivery_sha256(TOPIC, fail_raw)
+
+    def setup():
+        cleanup_commit_fail_objects(conn)
+        bootstrap(
+            conn,
+            """
+            CREATE TABLE sjv_test_mqtt_commit_fail (
+                id bigserial PRIMARY KEY
+            )
+            """,
+        )
+        bootstrap(
+            conn,
+            """
+            CREATE FUNCTION sjv_test_mqtt_enqueue_commit_fail()
+            RETURNS trigger
+            LANGUAGE plpgsql
+            SECURITY DEFINER
+            SET search_path = public
+            AS $$
+            BEGIN
+                INSERT INTO sjv_test_mqtt_commit_fail DEFAULT VALUES;
+                RETURN NEW;
+            END;
+            $$
+            """,
+        )
+        bootstrap(
+            conn,
+            """
+            CREATE TRIGGER sjv_test_mqtt_enqueue_commit_fail
+            AFTER INSERT ON ingest_rejections
+            FOR EACH ROW
+            EXECUTE FUNCTION sjv_test_mqtt_enqueue_commit_fail()
+            """,
+        )
+
+    def body():
+        require_collector(conn)
+        written = write_mqtt_rejection(
+            conn,
+            topic=TOPIC,
+            raw=probe_raw,
+            received_at=datetime.now(timezone.utc),
+            reason="unparseable",
+            device_code=DEVICE,
+        )
+        if not written.created or rejection_count(conn, probe_digest) != 1:
+            fail("enqueue-only INSERT/COMMIT must succeed before the deferred trigger exists")
+        helper_rows = bootstrap(
+            conn, "SELECT count(*) FROM sjv_test_mqtt_commit_fail"
+        ).fetchone()[0]
+        if helper_rows != 1:
+            fail("enqueue-only INSERT did not commit the helper row")
+
+        bootstrap(
+            conn,
+            "DROP TRIGGER IF EXISTS sjv_test_mqtt_enqueue_commit_fail ON ingest_rejections",
+        )
+        bootstrap(
+            conn,
+            """
+            CREATE FUNCTION sjv_test_mqtt_fail_commit()
+            RETURNS trigger
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+                RAISE EXCEPTION 'forced mqtt rejection commit failure';
+            END;
+            $$
+            """,
+        )
+        bootstrap(
+            conn,
+            """
+            CREATE CONSTRAINT TRIGGER sjv_test_mqtt_fail_commit
+            AFTER INSERT ON sjv_test_mqtt_commit_fail
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW
+            EXECUTE FUNCTION sjv_test_mqtt_fail_commit()
+            """,
+        )
+        deferred = bootstrap(
+            conn,
+            """
+            SELECT t.tgdeferrable, t.tginitdeferred
+            FROM pg_trigger AS t
+            JOIN pg_class AS c ON c.oid = t.tgrelid
+            WHERE t.tgname = 'sjv_test_mqtt_fail_commit'
+              AND c.relname = 'sjv_test_mqtt_commit_fail'
+              AND NOT t.tgisinternal
+            """,
+        ).fetchone()
+        if deferred != (True, True):
+            fail(f"commit helper trigger is not DEFERRABLE INITIALLY DEFERRED: {deferred!r}")
+        bootstrap(
+            conn,
+            """
+            CREATE TRIGGER sjv_test_mqtt_enqueue_commit_fail
+            AFTER INSERT ON ingest_rejections
+            FOR EACH ROW
+            EXECUTE FUNCTION sjv_test_mqtt_enqueue_commit_fail()
+            """,
+        )
+        require_collector(conn)
+        try:
+            write_mqtt_rejection(
+                conn,
+                topic=TOPIC,
+                raw=fail_raw,
+                received_at=datetime.now(timezone.utc),
+                reason="unparseable",
+                device_code=DEVICE,
+            )
+        except psycopg.Error as exc:
+            require_sqlstate(
+                exc,
+                SQLSTATE_RAISE_EXCEPTION,
+                "forced mqtt rejection commit failure",
+            )
+        else:
+            fail("COMMIT failure must not return writer success")
+        if rejection_count(conn, fail_digest) != 0:
+            fail("COMMIT failure left a rejection row")
+        leftover = bootstrap(
+            conn, "SELECT count(*) FROM sjv_test_mqtt_commit_fail"
+        ).fetchone()[0]
+        if leftover != 1:
+            fail("COMMIT failure did not roll back the deferred helper row")
+
+    execute_guarded(
+        conn,
+        setup,
+        [lambda: cleanup_commit_fail_objects(conn)],
+        body,
+    )
+    print("PASS COMMIT failure rolls back the rejection row")
+
+
+def test_lookup_error_fail_closed(conn):
+    require_collector(conn)
+    raw = b"lookup-fail-" + RUN.encode("ascii")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before = bootstrap(conn, "SELECT count(*) FROM ingest_rejections").fetchone()[0]
+
+    def setup():
+        bootstrap(conn, "REVOKE SELECT ON ingest_rejections FROM sjv_collector")
+
+    def body():
+        require_collector(conn)
+        try:
+            write_mqtt_rejection(
+                conn,
+                topic=TOPIC,
+                raw=raw,
+                received_at=datetime.now(timezone.utc),
+                reason="unparseable",
+                device_code=DEVICE,
+            )
+        except psycopg.Error as exc:
+            require_sqlstate(
+                exc,
+                SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                "permission denied",
+                "ingest_rejections",
+            )
+        else:
+            fail("lookup privilege error must not return writer success")
+        after = bootstrap(conn, "SELECT count(*) FROM ingest_rejections").fetchone()[0]
+        if after != before:
+            fail("lookup failure wrote a rejection")
+        found = bootstrap(
+            conn,
+            """
+            SELECT 1 FROM ingest_rejections
+            WHERE detail->>'delivery_sha256' = %s
+            """,
+            (digest,),
+        ).fetchone()
+        if found:
+            fail("lookup failure stored the delivery hash")
+
+    execute_guarded(
+        conn,
+        setup,
+        [lambda: restore_rejection_grants(conn)],
+        body,
+    )
+    print("PASS lookup error fail-closed")
+
+
+def test_identity_sequence_error_fail_closed(conn):
+    require_collector(conn)
+    raw = b"identity-fail-" + RUN.encode("ascii")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before = rejection_count(conn, digest)
+    state = {"seq": None, "saved": None}
+
+    def setup():
+        seq = bootstrap(
+            conn,
+            "SELECT pg_get_serial_sequence('public.ingest_rejections', 'id')",
+        ).fetchone()[0]
+        if not seq:
+            fail("ingest_rejections identity sequence is missing")
+        seq = sequence_ident(seq)
+        saved = bootstrap(
+            conn,
+            """
+            SELECT last_value, is_called, start_value
+            FROM pg_sequences
+            WHERE schemaname || '.' || sequencename = %s
+               OR sequencename = %s
+            """,
+            (seq, seq.split(".")[-1]),
+        ).fetchone()
+        if saved is None:
+            fail(f"could not read identity sequence state for {seq}")
+        state["seq"] = seq
+        state["saved"] = saved
+        bootstrap(conn, "SELECT setval(%s, 9223372036854775807, true)", (seq,))
+
+    def restore_sequence():
+        if state["seq"] is None or state["saved"] is None:
+            return
+        last_value, is_called, start_value = state["saved"]
+        if last_value is None:
+            bootstrap(
+                conn,
+                "SELECT setval(%s, %s, false)",
+                (state["seq"], start_value),
+            )
+            return
+        bootstrap(
+            conn,
+            "SELECT setval(%s, %s, %s)",
+            (state["seq"], last_value, is_called),
+        )
+
+    def body():
+        require_collector(conn)
+        try:
+            write_mqtt_rejection(
+                conn,
+                topic=TOPIC,
+                raw=raw,
+                received_at=datetime.now(timezone.utc),
+                reason="unparseable",
+                device_code=DEVICE,
+            )
+        except psycopg.Error as exc:
+            require_sqlstate(exc, SQLSTATE_SEQUENCE_LIMIT, "nextval", "maximum")
+        else:
+            fail("identity sequence exhaustion must not return writer success")
+        if rejection_count(conn, digest) != before:
+            fail("identity sequence failure wrote a rejection")
+
+    execute_guarded(conn, setup, [restore_sequence], body)
+    print("PASS identity sequence error fail-closed")
+
+
+def test_limit_select_error_does_not_bypass(conn, ctx):
+    require_collector(conn)
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=81)).encode("utf-8")
+    before_payloads = payload_count(conn)
+    before_rejections = rejection_count(conn)
+
+    def setup():
+        restore_endpoint_limits(conn)
+        bootstrap(conn, "REVOKE SELECT ON ingest_endpoints FROM sjv_collector")
+        bootstrap(
+            conn,
+            """
+            GRANT SELECT (id, code, transport, adapter, status, config, description)
+            ON ingest_endpoints TO sjv_collector
+            """,
+        )
+
+    def body():
+        require_collector(conn)
+        try:
+            accepted = accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=raw,
+                received_at=ctx["received"],
+            )
+        except Exception as exc:
+            if type(exc).__name__ in {"PayloadTooLargeError", "EndpointLimitInvariantError"}:
+                fail(f"limit SELECT failure was remapped: {exc!r}")
+            require_sqlstate(exc, SQLSTATE_INSUFFICIENT_PRIVILEGE, "permission denied")
+        else:
+            fail(
+                "limit SELECT failure must not succeed as unlimited: "
+                f"{accepted!r}"
+            )
+        if payload_count(conn) != before_payloads:
+            fail("limit SELECT failure started TX1")
+        bootstrap_rejections = bootstrap(
+            conn, "SELECT count(*) FROM ingest_rejections"
+        ).fetchone()[0]
+        if bootstrap_rejections != before_rejections:
+            fail("limit SELECT failure wrote ingest_rejections")
+
+    execute_guarded(
+        conn,
+        setup,
+        [
+            lambda: restore_endpoint_select(conn),
+            lambda: restore_endpoint_limits(conn),
+        ],
+        body,
+    )
+    print("PASS endpoint limit SELECT error fail-closed")
+
+
+def test_missing_endpoint_limit_load_fail_closed(conn):
+    require_collector(conn)
+    missing_id = bootstrap(
+        conn, "SELECT COALESCE(MAX(id), 0) + 100000 FROM ingest_endpoints"
+    ).fetchone()[0]
+    raw = b"missing-endpoint-limit"
+    try:
+        load_mqtt_endpoint_limits(conn, missing_id)
+    except MqttRejectionError:
+        pass
+    else:
+        fail("missing endpoint must fail closed when loading limits")
+    try:
+        enforce_mqtt_payload_limit(conn, missing_id, raw)
+    except MqttRejectionError:
+        pass
+    else:
+        fail("missing endpoint must not treat payload limit as NULL")
+    try:
+        enforce_mqtt_batch_limit(conn, missing_id, 1)
+    except MqttRejectionError:
+        pass
+    else:
+        fail("missing endpoint must not treat batch limit as NULL")
+    print("PASS missing endpoint limit load fail-closed")
+
+
+def test_orchestrator_persist_failure(conn, ctx):
+    require_collector(conn)
+    raw = b"{persist-fail"
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before_payloads = payload_count(conn)
+    before_rejections = rejection_count(conn, digest)
+
+    def setup():
+        bootstrap(conn, "REVOKE INSERT ON ingest_rejections FROM sjv_collector")
+
+    def body():
+        require_collector(conn)
+        accepted = None
+        try:
+            accepted = accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=raw,
+                received_at=ctx["received"],
+            )
+        except Exception as exc:
+            if isinstance(exc, WireParseError):
+                fail("persist failure was masked as the original parse error")
+            require_sqlstate(
+                exc,
+                SQLSTATE_INSUFFICIENT_PRIVILEGE,
+                "permission denied",
+                "ingest_rejections",
+            )
+        else:
+            fail(f"persist failure returned success: {accepted!r}")
+        if accepted is not None:
+            fail("persist failure returned AcceptedTelegramsDelivery")
+        if payload_count(conn) != before_payloads:
+            fail("persist failure started TX1")
+        bootstrap_count = bootstrap(
+            conn,
+            """
+            SELECT count(*) FROM ingest_rejections
+            WHERE detail->>'delivery_sha256' = %s
+            """,
+            (digest,),
+        ).fetchone()[0]
+        if bootstrap_count != before_rejections:
+            fail("persist failure still stored a rejection")
+
+    execute_guarded(
+        conn,
+        setup,
+        [lambda: restore_rejection_grants(conn)],
+        body,
+    )
+    print("PASS orchestrator persist failure is not success and skips TX1")
+
+
+def test_unique_violation_without_matching_hash(conn):
+    require_collector(conn)
+    raw = b"unique-miss-" + RUN.encode("ascii")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before = rejection_count(conn, digest)
+
+    def setup():
+        cleanup_unmatched_23505_objects(conn)
+        bootstrap(
+            conn,
+            """
+            CREATE FUNCTION sjv_test_mqtt_raise_23505()
+            RETURNS trigger
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+                RAISE unique_violation USING MESSAGE = 'forced mqtt rejection 23505';
+            END;
+            $$
+            """,
+        )
+        bootstrap(
+            conn,
+            """
+            CREATE TRIGGER sjv_test_mqtt_raise_23505
+            BEFORE INSERT ON ingest_rejections
+            FOR EACH ROW
+            EXECUTE FUNCTION sjv_test_mqtt_raise_23505()
+            """,
+        )
+
+    def body():
+        require_collector(conn)
+        try:
+            write_mqtt_rejection(
+                conn,
+                topic=TOPIC,
+                raw=raw,
+                received_at=datetime.now(timezone.utc),
+                reason="unparseable",
+                device_code=DEVICE,
+            )
+        except UniqueViolation as exc:
+            require_sqlstate(
+                exc, SQLSTATE_UNIQUE_VIOLATION, "forced mqtt rejection 23505"
+            )
+        else:
+            fail("23505 without a matching current/previous hash must propagate")
+        if rejection_count(conn, digest) != before:
+            fail("unmatched 23505 stored a rejection")
+
+    execute_guarded(
+        conn,
+        setup,
+        [lambda: cleanup_unmatched_23505_objects(conn)],
+        body,
+    )
+    print("PASS unmatched 23505 is not treated as success")
+
+
+def test_payload_identity_ignores_json_and_fills_known_fks(conn, ctx):
+    require_collector(conn)
+    foreign_id = ensure_device(conn, OTHER_DEVICE, status="active")
+    body = valid_body(format_b_frame(ALLOW_ID).hex(), seq=91)
+    body["items"] = []
+    body["device_id"] = foreign_id
+    body["device_code"] = OTHER_DEVICE
+    body["ingest_source_id"] = 999999
+    body["endpoint_id"] = 999998
+    raw = json.dumps(body).encode("utf-8")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    try:
+        accept_telegrams_delivery(
+            conn,
+            topic=TOPIC,
+            device_code=DEVICE,
+            raw=raw,
+            received_at=ctx["received"],
+        )
+    except EmptyTelegramsBatchError:
+        pass
+    else:
+        fail("empty batch with foreign JSON identity must fail before TX1")
+    row = load_detail(conn, digest)
+    if row is None or row[0] != "unparseable":
+        fail(f"known-device empty batch must write unparseable: {row!r}")
+    if row[6] != ctx["device_id"]:
+        fail(f"device_id must come from authenticated device, got {row!r}")
+    if row[7] != ctx["endpoint_id"]:
+        fail(f"endpoint_id must come from esp-mqtt, got {row!r}")
+    if row[8] != ctx["source_id"]:
+        fail(f"ingest_source_id must come from authenticated device source, got {row!r}")
+    if row[6] == foreign_id:
+        fail("JSON device_id was stored as the rejection FK")
+    detail = row[5]
+    if detail.get("device_code") != DEVICE:
+        fail(f"detail.device_code must stay the authenticated caller, got {detail!r}")
+    if detail.get("device_code") == OTHER_DEVICE:
+        fail("JSON device_code leaked into rejection detail")
+    assert_safe_detail(detail, raw)
+    print("PASS JSON identity ignored; known device FKs filled")
 
 
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
+        require_isolated_database(conn)
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
         if version != (HEAD,):
             fail(f"expected alembic head {HEAD}, got {version}")
         ctx = seed(conn)
+        require_collector(conn)
         test_hash_and_idempotent_write(conn)
         test_same_payload_different_topics(conn)
         test_month_boundary(conn)
+        test_utc_month_boundary_explicit(conn)
         test_concurrent_writes(conn)
         test_unique_violation_requires_existing_row(conn)
+        test_unique_violation_without_matching_hash(conn)
         test_missing_partition_fail_closed(conn)
         test_db_unavailable_and_rollback(conn)
+        test_commit_failure_rolls_back(conn)
+        test_lookup_error_fail_closed(conn)
+        test_identity_sequence_error_fail_closed(conn)
         test_orchestrator_classifications(conn, ctx)
         test_missing_msg_key_is_not_rejection(conn, ctx)
         test_null_fk_rejection_and_repeat(conn)
         test_unknown_inactive_mismatch_and_missing_source(conn, ctx)
+        test_payload_identity_ignores_json_and_fills_known_fks(conn, ctx)
         test_ambiguous_bindings_write_null_fk(conn)
         test_r7_and_tx2_do_not_write_rejections(conn, ctx)
         test_endpoint_limits(conn, ctx)
+        test_limit_select_error_does_not_bypass(conn, ctx)
+        test_missing_endpoint_limit_load_fail_closed(conn)
+        test_orchestrator_persist_failure(conn, ctx)
     print("PASS mqtt_rejection_tests")
 
 

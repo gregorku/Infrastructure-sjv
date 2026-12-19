@@ -359,6 +359,60 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
         mock_tx1.assert_not_called()
         mock_reject.assert_called_once()
 
+    def test_persist_failure_is_not_success_and_skips_tx1(self):
+        """Unit only: persist exception must abort accept before TX1.
+
+        This is not a PostgreSQL integration test. Isolated DB coverage of
+        persist failure lives in mqtt_rejection_tests.py.
+        """
+
+        conn = MagicMock()
+        order: list[str] = []
+
+        def persist_side_effect(*_args, **_kwargs):
+            order.append("persist")
+            raise RuntimeError("persist failed")
+
+        def tx1_side_effect(*_args, **_kwargs):
+            order.append("tx1")
+            return AcceptResult(100, MONTH, awaiting_evaluation=True)
+
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                return_value=AUTH,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
+                side_effect=WireParseError("bad json"),
+            ),
+            patch(
+                "sjv_ingest.orchestrator.trusted_esp_accept",
+                side_effect=tx1_side_effect,
+            ) as mock_tx1,
+            patch(
+                "sjv_ingest.orchestrator.persist_pre_tx1_mqtt_rejection",
+                side_effect=persist_side_effect,
+            ) as mock_reject,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+        ):
+            with self.assertRaises(RuntimeError):
+                accepted = accept_telegrams_delivery(
+                    conn,
+                    topic=TOPIC,
+                    device_code=DEVICE,
+                    raw=b"{",
+                    received_at=RECEIVED,
+                )
+                self.fail(f"persist failure returned success: {accepted!r}")
+        self.assertEqual(order, ["persist"])
+        mock_reject.assert_called_once()
+        mock_tx1.assert_not_called()
+
     def test_trusted_accept_rejection_is_not_success(self):
         conn = MagicMock()
         with (
