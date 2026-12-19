@@ -8,7 +8,7 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | **IMPLEMENTOVÁNO · NEOVĚŘENO** (izolovaný test na VPS zatím nespouštěn) |
+| Stav | **IMPLEMENTOVÁNO · NEOVĚŘENO**. Izolovaný test 0031 na PostgreSQL 19.0 selhal na PL/pgSQL kolizi `idx`; oprava identifikátorů v `0031_post.sql` je v kódu a čeká na nové ověření |
 | Implementováno | `0031_ingest_rejections_mqtt_delivery` (`down_revision` `0030_ingest_raw_queue`); fail-closed preflight; unikátní index `uq_ingest_rejections_mqtt_delivery_sha256`; shodná definice v `sjv_db.metadata`; rozšíření `alembic_version.version_num` na `VARCHAR(64)` kvůli 36znakovému revision ID; izolované testy `ingest_rejections_migration_tests.py` |
 | Chybí | Ověření izolovaným během; E2.3 writer; collector |
 | Nemění se | MQTT envelope, topics, TX1/TX2, R7, R39, R41, R42, historická data |

@@ -19,7 +19,7 @@ DECLARE
     historical_without_hash integer;
     mqtt_without_hash integer;
     existing_ok boolean;
-    idx record;
+    existing_index record;
     key2_norm text;
     pred_norm text;
 BEGIN
@@ -174,42 +174,42 @@ BEGIN
         historical_without_hash, mqtt_without_hash;
 
     SELECT
-        idx.relkind,
-        i.indrelid,
-        i.indisunique,
-        i.indisvalid,
-        i.indisready,
-        i.indislive,
-        i.indnkeyatts,
-        i.indnatts,
-        i.indpred,
-        am.amname,
-        pg_get_indexdef(i.indexrelid, 1, true) AS key1,
-        lower(regexp_replace(regexp_replace(coalesce(pg_get_indexdef(i.indexrelid, 2, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS key2_norm,
-        lower(regexp_replace(regexp_replace(coalesce(pg_get_expr(i.indpred, i.indrelid, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS pred_norm
-      INTO idx
-      FROM pg_class AS idx
-      JOIN pg_namespace AS nsp ON nsp.oid = idx.relnamespace
-      LEFT JOIN pg_index AS i ON i.indexrelid = idx.oid
-      LEFT JOIN pg_am AS am ON am.oid = idx.relam
-     WHERE nsp.nspname = 'public'
-       AND idx.relname = 'uq_ingest_rejections_mqtt_delivery_sha256';
+        index_class.relkind,
+        index_data.indrelid,
+        index_data.indisunique,
+        index_data.indisvalid,
+        index_data.indisready,
+        index_data.indislive,
+        index_data.indnkeyatts,
+        index_data.indnatts,
+        index_data.indpred,
+        access_method.amname,
+        pg_get_indexdef(index_data.indexrelid, 1, true) AS key1,
+        lower(regexp_replace(regexp_replace(coalesce(pg_get_indexdef(index_data.indexrelid, 2, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS key2_norm,
+        lower(regexp_replace(regexp_replace(coalesce(pg_get_expr(index_data.indpred, index_data.indrelid, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS pred_norm
+      INTO existing_index
+      FROM pg_class AS index_class
+      JOIN pg_namespace AS namespace_data ON namespace_data.oid = index_class.relnamespace
+      LEFT JOIN pg_index AS index_data ON index_data.indexrelid = index_class.oid
+      LEFT JOIN pg_am AS access_method ON access_method.oid = index_class.relam
+     WHERE namespace_data.nspname = 'public'
+       AND index_class.relname = 'uq_ingest_rejections_mqtt_delivery_sha256';
 
     IF FOUND THEN
-        key2_norm := idx.key2_norm;
-        pred_norm := idx.pred_norm;
+        key2_norm := existing_index.key2_norm;
+        pred_norm := existing_index.pred_norm;
         existing_ok :=
-            idx.relkind = 'I'
-            AND idx.indrelid = parent_oid
-            AND idx.indisunique
-            AND idx.indisvalid
-            AND idx.indisready
-            AND idx.indislive
-            AND idx.amname = 'btree'
-            AND idx.indnkeyatts = 2
-            AND idx.indnatts = 2
-            AND idx.indpred IS NOT NULL
-            AND idx.key1 = 'partition_month'
+            existing_index.relkind = 'I'
+            AND existing_index.indrelid = parent_oid
+            AND existing_index.indisunique
+            AND existing_index.indisvalid
+            AND existing_index.indisready
+            AND existing_index.indislive
+            AND existing_index.amname = 'btree'
+            AND existing_index.indnkeyatts = 2
+            AND existing_index.indnatts = 2
+            AND existing_index.indpred IS NOT NULL
+            AND existing_index.key1 = 'partition_month'
             AND key2_norm = 'detail->>''delivery_sha256'''
             AND pred_norm IN (
                 'transport=''mqtt''anddetail?''delivery_sha256''',
@@ -240,7 +240,7 @@ DECLARE
     child_count integer;
     attached_count integer;
     bad_link text;
-    idx record;
+    existing_index record;
     key2_norm text;
     pred_norm text;
 BEGIN
@@ -255,43 +255,43 @@ BEGIN
     END IF;
 
     SELECT
-        idx.relkind,
-        i.indrelid,
-        i.indisunique,
-        i.indisvalid,
-        i.indisready,
-        i.indislive,
-        i.indnkeyatts,
-        i.indnatts,
-        i.indpred,
-        am.amname,
-        pg_get_indexdef(i.indexrelid, 1, true) AS key1,
-        lower(regexp_replace(regexp_replace(coalesce(pg_get_indexdef(i.indexrelid, 2, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS key2_norm,
-        lower(regexp_replace(regexp_replace(coalesce(pg_get_expr(i.indpred, i.indrelid, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS pred_norm
-      INTO idx
-      FROM pg_class AS idx
-      JOIN pg_index AS i ON i.indexrelid = idx.oid
-      JOIN pg_am AS am ON am.oid = idx.relam
-     WHERE idx.oid = parent_index_oid;
+        index_class.relkind,
+        index_data.indrelid,
+        index_data.indisunique,
+        index_data.indisvalid,
+        index_data.indisready,
+        index_data.indislive,
+        index_data.indnkeyatts,
+        index_data.indnatts,
+        index_data.indpred,
+        access_method.amname,
+        pg_get_indexdef(index_data.indexrelid, 1, true) AS key1,
+        lower(regexp_replace(regexp_replace(coalesce(pg_get_indexdef(index_data.indexrelid, 2, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS key2_norm,
+        lower(regexp_replace(regexp_replace(coalesce(pg_get_expr(index_data.indpred, index_data.indrelid, true), ''), '::[a-zA-Z_][a-zA-Z0-9_]*', '', 'g'), '[[:space:]()]', '', 'g')) AS pred_norm
+      INTO existing_index
+      FROM pg_class AS index_class
+      JOIN pg_index AS index_data ON index_data.indexrelid = index_class.oid
+      JOIN pg_am AS access_method ON access_method.oid = index_class.relam
+     WHERE index_class.oid = parent_index_oid;
 
     IF NOT FOUND THEN
         RAISE EXCEPTION '0031 verify: parent index catalog row is missing';
     END IF;
 
-    key2_norm := idx.key2_norm;
-    pred_norm := idx.pred_norm;
+    key2_norm := existing_index.key2_norm;
+    pred_norm := existing_index.pred_norm;
 
-    IF idx.relkind IS DISTINCT FROM 'I'
-       OR idx.indrelid IS DISTINCT FROM parent_oid
-       OR NOT idx.indisunique
-       OR NOT idx.indisvalid
-       OR NOT idx.indisready
-       OR NOT idx.indislive
-       OR idx.amname IS DISTINCT FROM 'btree'
-       OR idx.indnkeyatts IS DISTINCT FROM 2
-       OR idx.indnatts IS DISTINCT FROM 2
-       OR idx.indpred IS NULL
-       OR idx.key1 IS DISTINCT FROM 'partition_month'
+    IF existing_index.relkind IS DISTINCT FROM 'I'
+       OR existing_index.indrelid IS DISTINCT FROM parent_oid
+       OR NOT existing_index.indisunique
+       OR NOT existing_index.indisvalid
+       OR NOT existing_index.indisready
+       OR NOT existing_index.indislive
+       OR existing_index.amname IS DISTINCT FROM 'btree'
+       OR existing_index.indnkeyatts IS DISTINCT FROM 2
+       OR existing_index.indnatts IS DISTINCT FROM 2
+       OR existing_index.indpred IS NULL
+       OR existing_index.key1 IS DISTINCT FROM 'partition_month'
        OR key2_norm IS DISTINCT FROM 'detail->>''delivery_sha256'''
        OR pred_norm NOT IN (
             'transport=''mqtt''anddetail?''delivery_sha256''',
