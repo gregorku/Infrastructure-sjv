@@ -63,7 +63,7 @@ W-MBus RX
   → [1] filtr výrobce (ESP32 / přijímač)  ← konfigurovatelný; výchozí pass-all
   → queue (flash) → MQTT/TLS → VPS
   → [2] filtr evidence SJV (server)      ← výrobce + výrobní číslo vs registr
-       ├─ známé + povolené → TX1 / odečty / denní historie / raw keeper
+       ├─ známé + povolené → TX1 uložení obálky → TX2 CRC / raw / denní keeper / decode_queue
        └─ neznámé / nepovolené → odmítnout; do DB SJV se neukládají
                                     (ACK unknown_meter jen pro frontu ESP)
 ```
@@ -76,14 +76,14 @@ W-MBus RX
 Zásady:
 
 - Filtr výrobce na přijímači je **konfigurovatelný** a rozšiřitelný (Apator/Sontex nejsou pevný strop).
-- Výrobce z **M-field**, ne z prefixu výrobního čísla. Konkrétní kódy ověřit z EN 13757 / reálných rámců; server dnes v `meter_ingress_filter` čte zatím jen A-field `wmbus_id`.
+- Výrobce z **M-field**, ne z prefixu výrobního čísla. Server v `meter_ingress_filter` čte M-field i A-field `wmbus_id`.
 - Výchozí režim ESP: `pass_all`, po ověření allowlist; diagnostické počty dle výrobce.
 - Filtr na ESP **nesmí** měnit původní telegram, `msg_key`, CRC ani `fmt`/`crc`.
 - **Neznámá měřidla se odmítnou a neukládají.** Evidence neznámých rádiových měřidel ani jejich pozdější reprocess **nejsou** schválený cíl (R7). Dřívější dokumentační náčrt „uchovat unknown“ je zrušen.
 - Změna seznamu měřidel SJV nevyžaduje firmware, pokud přijímač výrobce už propouští.
 - Detail: [firmware-design.md](firmware-design.md), [data-ingestion.md](data-ingestion.md). Denní historie a raw 36 měsíců: [decisions.md](decisions.md) R39.
 
-**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7.
+**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` po CRC uloží původní rámec na receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Denní keeper není zdroj fronty. Dekódovací worker, AES a MQTT collector v této etapě nejsou.
 
 ## Služby
 

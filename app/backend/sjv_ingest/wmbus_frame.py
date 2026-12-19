@@ -1,0 +1,107 @@
+"""Canonical Wireless M-Bus frame after a successful CRC check.
+
+Original received bytes stay unchanged. Canonical form strips CRC blocks and
+recomputes the L-field. This is not a new wire format.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+from sjv_ingest.wmbus_crc import may_create_raw_telegram
+from sjv_ingest.wmbus_dll import extract_wmbus_dll_identity
+
+NORMALIZER_VERSION = "wmbus-canonical-v1"
+_LONG_HEADER_CI = frozenset({0x72, 0x5B, 0x7C})
+
+
+@dataclass(frozen=True)
+class CanonicalTelegram:
+    original_frame: bytes
+    canonical_frame: bytes
+    frame_hash: bytes
+    meter_key: bytes
+    access_number: int
+    ci_field: int | None
+    frame_format: str
+    manufacturer_code: str
+    wmbus_id: str
+
+
+def canonicalize_crc_valid_frame(
+    frame: bytes | None,
+    *,
+    frame_format: str | None,
+    crc_included: bool | None,
+    meter_key: bytes | None = None,
+) -> CanonicalTelegram | None:
+    """Return canonical telegram fields, or None when CRC/identity is unusable."""
+
+    if not may_create_raw_telegram(
+        frame, frame_format=frame_format, crc_included=crc_included
+    ):
+        return None
+    if frame is None or frame_format is None:
+        return None
+    identity = extract_wmbus_dll_identity(frame)
+    if identity is None:
+        return None
+    fmt = frame_format.upper()
+    canonical = _strip_crc(frame, fmt)
+    if canonical is None or len(canonical) < 10:
+        return None
+    ci_field = canonical[10] if len(canonical) > 10 else None
+    access_number = _access_number(canonical, ci_field)
+    resolved_key = meter_key if meter_key else canonical[2:8]
+    return CanonicalTelegram(
+        original_frame=frame,
+        canonical_frame=canonical,
+        frame_hash=hashlib.sha256(canonical).digest(),
+        meter_key=bytes(resolved_key),
+        access_number=access_number,
+        ci_field=None if ci_field is None else int(ci_field),
+        frame_format=fmt,
+        manufacturer_code=identity.manufacturer_code,
+        wmbus_id=identity.wmbus_id,
+    )
+
+
+def _strip_crc(frame: bytes, frame_format: str) -> bytes | None:
+    if frame_format == "B":
+        if len(frame) < 4:
+            return None
+        body = bytearray(frame[:-2])
+        body[0] = len(body) - 1
+        return bytes(body)
+    if frame_format != "A":
+        return None
+    chunks: list[bytes] = []
+    pos = 0
+    length = len(frame)
+    while pos < length:
+        remaining = length - pos
+        if remaining <= 2:
+            return None
+        block_data_len = min(16, remaining - 2)
+        if block_data_len <= 0:
+            return None
+        chunks.append(frame[pos : pos + block_data_len])
+        pos += block_data_len + 2
+    body = bytearray(b"".join(chunks))
+    if not body:
+        return None
+    body[0] = len(body) - 1
+    return bytes(body)
+
+
+def _access_number(canonical: bytes, ci_field: int | None) -> int:
+    if ci_field is None:
+        return -1
+    if ci_field in _LONG_HEADER_CI:
+        if len(canonical) > 15:
+            return canonical[15]
+        return -1
+    if len(canonical) > 11:
+        return canonical[11]
+    return -1

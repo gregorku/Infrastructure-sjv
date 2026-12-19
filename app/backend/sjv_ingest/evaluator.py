@@ -1,7 +1,8 @@
 """Evaluate one item that was already durably stored by ``accept``.
 
 The evaluator owns the receipt and message-key transaction.  It deliberately
-does not send a transport response and it does not enqueue decoder work.
+does not send a transport response.  A CRC-valid known telegram is stored and,
+when decode_status is pending, enqueued in the same TX2.
 """
 
 from dataclasses import dataclass, replace
@@ -9,6 +10,12 @@ from datetime import date
 
 from sjv_ingest.esp_queue_immutable import esp_queue_immutable_v1
 from sjv_ingest.restore import load_envelope
+from sjv_ingest.telegram_persist import (
+    apply_receipt_telegram_fields,
+    attach_duplicate_delivery_raw,
+    insert_dedup_candidates,
+    persist_evaluated_telegram,
+)
 from sjv_ingest.tx import ingest_transaction
 from sjv_ingest.validate import INVALID_ITEM_INDEX, ValidationIssue, validate
 
@@ -144,6 +151,23 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
             first_status = "invalid"
             outcome = first_status
 
+        persist_ready = (
+            first_status == "accepted"
+            and not envelope_duplicate
+            and item.message_kind == "raw_wmbus"
+        )
+        preview = None
+        if persist_ready:
+            preview = persist_evaluated_telegram(
+                conn, envelope, item, persist=False
+            )
+            if preview is None:
+                persist_ready = False
+            else:
+                first_status = preview.receipt_status
+                outcome = first_status
+                persist_ready = preview.receipt_status == "accepted"
+
         receipt_id, receipt_month = _insert_receipt(
             conn,
             envelope,
@@ -154,6 +178,10 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
         )
 
         if envelope_duplicate or not allows_r20 or key_kind is None:
+            if persist_ready:
+                first_status, outcome = _persist_first_telegram(
+                    conn, envelope, item, receipt_id, receipt_month
+                )
             return _result_without_key(
                 payload_id,
                 payload_partition_month,
@@ -203,6 +231,29 @@ def evaluate_item(conn, payload_id, payload_partition_month, item_index):
 
         if inserted is not None:
             original_receipt_id, original_receipt_month, _, original_outcome = inserted
+            if persist_ready:
+                first_status, outcome = _persist_first_telegram(
+                    conn, envelope, item, receipt_id, receipt_month
+                )
+                original_outcome = outcome
+                updated_key = conn.execute(
+                    """
+                    UPDATE ingest_message_keys
+                    SET outcome = %(outcome)s
+                    WHERE ingest_source_id = %(ingest_source_id)s
+                      AND msg_key_namespace = %(msg_key_namespace)s
+                      AND msg_key = %(msg_key)s
+                      AND item_index = %(item_index)s
+                    """,
+                    {
+                        "outcome": outcome,
+                        "ingest_source_id": envelope.ingest_source_id,
+                        "msg_key_namespace": item.msg_key_namespace,
+                        "msg_key": item.msg_key,
+                        "item_index": _ESP_QUEUE_R20_ITEM_INDEX,
+                    },
+                )
+                _require_one_row(updated_key, "ingest_message_keys outcome update")
             return EvaluationResult(
                 payload_id,
                 payload_partition_month,
@@ -304,19 +355,49 @@ def _resolve_r20_conflict(
     else:
         receipt_status = "content_mismatch"
 
-    updated_receipt = conn.execute(
-        """
-        UPDATE ingest_receipts
-        SET status = %(status)s
-        WHERE id = %(receipt_id)s
-          AND partition_month = %(receipt_partition_month)s
-        """,
-        {
-            "status": receipt_status,
-            "receipt_id": receipt_id,
-            "receipt_partition_month": receipt_month,
-        },
-    )
+    if receipt_status == "duplicate_delivery":
+        original_raw = attach_duplicate_delivery_raw(
+            conn, original_receipt_id, original_receipt_month
+        )
+        updated_receipt = conn.execute(
+            """
+            UPDATE ingest_receipts
+            SET status = %(status)s,
+                raw_telegram_id = %(raw_telegram_id)s,
+                raw_partition_month = %(raw_partition_month)s,
+                captured_at_est = %(captured_at_est)s,
+                time_source = %(time_source)s,
+                time_uncertainty_ms = %(time_uncertainty_ms)s,
+                time_flags = %(time_flags)s
+            WHERE id = %(receipt_id)s
+              AND partition_month = %(receipt_partition_month)s
+            """,
+            {
+                "status": receipt_status,
+                "raw_telegram_id": original_raw[0],
+                "raw_partition_month": original_raw[1],
+                "captured_at_est": original_raw[2],
+                "time_source": original_raw[3],
+                "time_uncertainty_ms": original_raw[4],
+                "time_flags": original_raw[5],
+                "receipt_id": receipt_id,
+                "receipt_partition_month": receipt_month,
+            },
+        )
+    else:
+        updated_receipt = conn.execute(
+            """
+            UPDATE ingest_receipts
+            SET status = %(status)s
+            WHERE id = %(receipt_id)s
+              AND partition_month = %(receipt_partition_month)s
+            """,
+            {
+                "status": receipt_status,
+                "receipt_id": receipt_id,
+                "receipt_partition_month": receipt_month,
+            },
+        )
     _require_one_row(updated_receipt, "ingest_receipts status update")
     return EvaluationResult(
         payload_id,
@@ -620,6 +701,21 @@ def _require_collector(conn):
     role = conn.execute("SELECT current_user").fetchone()[0]
     if role != "sjv_collector":
         raise PermissionError("evaluate_item runs only as sjv_collector")
+
+
+def _persist_first_telegram(conn, envelope, item, receipt_id, receipt_month):
+    persisted = persist_evaluated_telegram(conn, envelope, item, persist=True)
+    if persisted is None:
+        raise RuntimeError("telegram persist disappeared after CRC preview")
+    apply_receipt_telegram_fields(conn, receipt_id, receipt_month, persisted)
+    if persisted.dedup_candidates:
+        insert_dedup_candidates(
+            conn,
+            receipt_id,
+            receipt_month,
+            persisted.dedup_candidates,
+        )
+    return persisted.receipt_status, persisted.receipt_status
 
 
 def _insert_receipt(

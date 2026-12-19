@@ -8,7 +8,7 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-**Historie k 20. 11. 2026:** v repozitáři byla jen migrace `0001_ingest_schema`. **Aktuální Alembic head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (řetěz 0001–0017 včetně R39 M1–M3 a R31; viz [INSTALLATION.md](../INSTALLATION.md)). MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Aktuální Alembic head (pracovní strom):** `0030_ingest_raw_queue`. MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
 
 ## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
 
@@ -27,9 +27,10 @@ Tato pravidla doplňují existující ingest kontrakt; nemění wire formát ESP
 
 ### Původní wM-Bus telegramy (R39 vs současný kontrakt)
 
-- Ingest kontrakt ukládá původní binární rámec do `raw_telegrams.canonical_frame` (kde rámec existuje) a deduplikuje v okně — **ne** „jen poslední za den“.
-- **Historie:** původně všechny telegramy / 24 měsíců. **Platné R39:** poslední telegram měřidla za kalendářní den / **36 měsíců**; binární payload + metadata ([data-contract.md](data-contract.md)).
-- Současná retence SQL/návrh: unikáty / **24 měsíců** kotvy. To je **nesoulad** s R39; SQL se zde nemění.
+- Původní bajty včetně CRC zůstávají v `ingest_payloads` / `ingest_receipts.original_frame` a v denním keeperu `raw_telegram_daily.original_frame`. `raw_telegrams.canonical_frame` je kanonická podoba po CRC, bez CRC bloků.
+- `raw_telegrams` drží unikátní telegramy pro dekódování a deduplikaci v okně. Denní historie R39 je `raw_telegram_daily`: poslední platný telegram měřidla a pražského dne, retence 36 měsíců, bez carry-forward.
+- `raw_telegram_daily` není zdroj `decode_queue`. Každý `pending` telegram má vlastní řádek fronty.
+- SQL retence unikátů `raw_telegrams` zůstává 24 měsíců. To je provozní vrstva, ne denní 36měsíční keeper.
 
 ## Vstupní zdroje
 
@@ -530,11 +531,11 @@ Pravidla:
 - ESP filtr výrobce a server filtr identity jsou oddělené. Změna seznamu měřidel SJV nemění firmware, pokud výrobce už prochází.
 - `unknown_meter_sightings` **neslouží** radio unknown evidence; nové plnění z radio ingressu se nezavádí.
 - Pro **povolená** měřidla: původní telegram včetně CRC (po CRC gate) → denní raw keeper 36 měsíců; dešifrované denní hodnoty trvale s carry-forward — [decisions.md](decisions.md) R39.
-- CRC: modul `wmbus_crc` existuje; zapojení do raw writeru zatím ne. Vadný CRC ≠ platný odečet / platný denní raw.
-- Fail-closed při výpadku DB allowlistu. Souběh výměny: `FOR SHARE` v TX1.
+- CRC: `evaluate_item` volá `wmbus_crc` před zápisem `raw_telegrams`. Vadný CRC → receipt `crc_error`, žádný raw řádek, žádná fronta, žádný denní keeper.
+- Fail-closed při výpadku DB allowlistu. Souběh výměny: `FOR SHARE` v TX1 a znovu v TX2.
 - Do `meters` jen import / ruční evidence.
 
-**Implementace:** `sjv_ingest.meter_ingress_filter` — REJECT před TX1, bez zápisu do TX1 / `raw_telegrams` / sightings; zatím jen A-field `wmbus_id` (ne M-field).
+**Implementace:** `sjv_ingest.meter_ingress_filter` — REJECT před TX1 podle M-field výrobce a A-field `wmbus_id`, bez zápisu do TX1 / `raw_telegrams` / sightings. TX2 allowlist znovu ověří.
 
 ### Transakce jedné přijaté zprávy
 
@@ -580,14 +581,17 @@ BEGIN  — transakce 2 (evaluate_item jedné položky i)
             status accepted|invalid, keys.outcome = tento výsledek, delivery_count = 1
           existující klíč + shodný esp_queue_immutable_v1:
             receipt.status = duplicate_delivery; delivery_count += 1;
-            outcome a receipt_* beze změny (ACK = outcome, D2)
+            outcome a receipt_* beze změny (ACK = outcome, D2);
+            receipt převezme raw_telegram_id původního příjmu; nový telegram ani fronta nevznikne
           existující klíč + jiný immutable:
             receipt.status = content_mismatch; keys beze změny (ACK = content_mismatch, D1)
       bez důkazu (NULL/neplatná basis, včetně S3 duplicitního msg_key v dávce):
         first_delivery = true, bez ingest_message_keys;
         S3 → receipt invalid, ACK invalid na unikátní msg_key (D4)
-      Současný evaluate_item do raw_telegrams / device_events / device_telemetry
-        nezapisuje; to je pozdější krok mimo tento evaluator.
+      První doručení raw_wmbus s čitelnou DLL identitou v téže TX2:
+        R7 allowlist → CRC → original_frame na receiptu → canonical_frame v raw_telegrams
+        → při pending INSERT decode_queue → při důvěryhodném čase sjv_raw_telegram_daily_upsert.
+        device_events / device_telemetry evaluate_item stále nezapisuje.
       MQTT collector / Hop B manual_ack / Application ACK publish: ještě ne (T3-C.4+).
       COMMIT
 Application ACK až po COMMIT všech TX2 položek doručení (R37-O1):
@@ -600,7 +604,38 @@ Rozlišení opakování:
 - **Opakované evaluate stejné TX1 položky** (stejný `payload_id` + měsíc + `item_index`): nejvýše jeden receipt; short-circuit vrátí stejný `EvaluationResult` a nezvýší `delivery_count`. Volající může být ruční zásah, test, nebo `sjv_ingest.recovery` / `python -m sjv_ingest.recovery`, které nedokončené položky dohledají a předají do `evaluate_item`.
 - **Nové transportní doručení** (znovu `accept`, typicky po ztraceném application ACK): nový `payload_id`, i když bajty nebo `msg_key` sedí. Při `esp_queue_v1` a shodném immutable: receipt `duplicate_delivery`, `delivery_count++`, `outcome` beze změny, ACK = `outcome`. Při jiném immutable: receipt `content_mismatch`, keys beze změny, ACK = `content_mismatch`. To není TX1 recovery stejné uložené položky.
 
-Pozdější kroky dekódování (`telegram_dedup_keys`, `decode_queue`, `raw_telegrams`) zůstávají popsané v sekcích o telegramu a workerovi. Řádek `decode_queue` vkládá role přijímajícího procesu jen když výsledek telegramové deduplikace je `pending`. U MQTT je to `sjv_collector`, u HTTPS `sjv_api`. Obě role mají na frontu jen `INSERT`. `sjv_worker` řádek nevkládá. Bere ho `FOR UPDATE SKIP LOCKED`, zapíše zámek a počet pokusů a po vyčerpání pokusů ho smaže.
+## Tok ingest → raw → decode_queue (implementovaný stav)
+
+`raw_telegram_daily` není zdroj dekódovací fronty. Keeper drží jen poslední platný telegram měřidla a pražského dne. Každý jednotlivý `pending` telegram má vlastní řádek `raw_telegrams` a vlastní `decode_queue`.
+
+```text
+MQTT/HTTPS položka
+  → R7 meter_ingress_filter (výrobce + wmbus_id, active + otevřená instalace)
+       reject → žádný TX1 zápis, ACK unknown_meter
+  → TX1 accept / trusted_esp_accept: ingest_payloads + ingest_payload_items
+  → TX2 evaluate_item (jedna transakce):
+       strukturální validace
+       raw_wmbus s čitelnou DLL identitou:
+         TX2 R7 FOR SHARE
+         CRC A/B včetně původních bajtů
+         crc_error → receipt, bez raw / fronty / keepra
+         original_frame zůstane na ingest_receipts (a v payloadu)
+         canonical_frame + frame_hash → raw_telegrams
+         telegram_dedup_keys při důvěryhodné kotvě
+         pending → decode_queue
+         boot_epoch|device_clock → raw_telegram_daily (poslední telegram dne)
+       ingest_receipts + případné ingest_message_keys
+```
+
+Identita zprávy zůstává `(ingest_source_id, msg_key_namespace, msg_key, item_index)` v `ingest_message_keys`. ESP fronta používá R20 `item_index = 0`. Opakované `evaluate_item` stejné TX1 trojice nic dalšího nezapisuje. Nové doručení stejného `msg_key` se shodným immutable je `duplicate_delivery` a nevytvoří druhý telegram ani druhou úlohu.
+
+Čas zachycení: `device_boots` epocha + `rx.uptime_ms` → `boot_epoch`; jinak `device_rx_unix_ms` → `device_clock`; jinak `server_only`. Writer epochy z heartbeatu v této etapě není; bez řádku `device_boots` a bez NTP času je kotva `server_only`. `server_only` uloží CRC-validní rámec jako `needs_review` nebo `probable_duplicate`, do `decode_queue` ho nedá a denního keepra nezapíše, protože keeper přijímá jen `boot_epoch` a `device_clock`.
+
+`ingest_message_keys.outcome` po migraci `0030` umí i `crc_error`. Mapování `crc_error` na Application ACK literál zůstává otevřené; `build_application_ack` takový stav odmítne. MQTT envelope, topic ani ACK literály se nemění.
+
+Řádek `decode_queue` vkládá `sjv_collector` jen když výsledek telegramové deduplikace je `pending`. Role má na frontu jen `INSERT`. `sjv_worker` řádek nevkládá. Bere ho `FOR UPDATE SKIP LOCKED`, zapíše zámek a počet pokusů a po vyčerpání pokusů ho smaže. Dekódovací worker tato etapa neimplementuje.
+
+Při chybě TX2 se celá transakce vrátí: receipt, raw řádek, dedup klíč, fronta i keeper z této položky nevzniknou. Payload z TX1 zůstane a recovery znovu zavolá `evaluate_item`.
 
 Zařízení smí frontu smazat až po application ACK, ve kterém má uložený výsledek každá unikátní `msg_key` dávky. Receipt `duplicate_delivery` sám o sobě ACK literál není; ESP dostane `keys.outcome`. Stejný `content_hash` bez prokázaného identifikátoru `duplicate_delivery` nezaloží.
 

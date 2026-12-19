@@ -128,7 +128,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0029_daily_close_gapfill",):
+        if version != ("0030_ingest_raw_queue",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
@@ -437,10 +437,12 @@ def main():
                 has_table_privilege('sjv_collector', 'ingest_receipts', 'UPDATE'),
                 has_column_privilege('sjv_collector', 'ingest_receipts', 'status', 'UPDATE'),
                 has_column_privilege('sjv_collector', 'ingest_receipts', 'message_kind', 'UPDATE'),
-                has_column_privilege('sjv_collector', 'ingest_receipts', 'payload_id', 'UPDATE')
+                has_column_privilege('sjv_collector', 'ingest_receipts', 'payload_id', 'UPDATE'),
+                has_column_privilege('sjv_collector', 'ingest_receipts', 'raw_telegram_id', 'UPDATE'),
+                has_column_privilege('sjv_collector', 'ingest_receipts', 'captured_at_est', 'UPDATE')
             """
         ).fetchone()
-        if receipt_privileges != (False, True, False, False):
+        if receipt_privileges != (False, True, False, False, True, True):
             fail(f"ingest_receipts update privileges are {receipt_privileges}")
         with conn.transaction():
             conn.execute("SET LOCAL ROLE sjv_collector")
@@ -465,7 +467,7 @@ def main():
             "UPDATE ingest_receipts SET payload_id = 0",
             "42501",
         )
-        print("PASS collector may update only ingest_receipts.status")
+        print("PASS collector may update ingest_receipts.status and telegram provenance")
         expect_sqlstate(
             conn,
             "sjv_collector",

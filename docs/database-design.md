@@ -15,7 +15,8 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 | Vrstva | Kde | Účel |
 | --- | --- | --- |
 | Původní přijatý payload | `ingest_payloads` / `ingest_payload_items` | nezměněné bajty obálky a položek |
-| Původní binární telegram | `raw_telegrams.canonical_frame` | wM-Bus rámec pro opětovné zpracování |
+| Původní binární telegram | `ingest_receipts.original_frame` a `raw_telegram_daily.original_frame` | přesné přijaté bajty včetně CRC |
+| Kanonický telegram | `raw_telegrams.canonical_frame` | rámec po ověření CRC, bez CRC bloků, s přepočítaným L; vstup dekódování |
 | Metadata příjmu | `ingest_receipts`, časy, transport, RSSI/… | kdy/jak dorazilo |
 | Identita koncentrátoru | `devices`, `device_external_ids`, `ingest_sources` | kdo přijal / kdo doručil |
 | Identita měřidla | `meters`, `meter_external_ids`, `meter_key` | ke kterému měřidlu patří |
@@ -23,7 +24,7 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 | Denní historie (R39) | `meter_daily_values` + `raw_telegram_daily` + close (`0008`–`0011`) | dešifrované trvale + carry-forward; raw poslední/den 36m; unknown radio **ne** |
 | Audit | `audit_logs`, opravy | kdo změnil projekci |
 
-**Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011` (M1–M3, commit `d6b219b`); PG IT M3 **NEOVĚŘENO**; writer reading→enqueue chybí; `raw_telegrams` v SQL drží unikáty 24 měsíců místo „poslední za den / 36 měsíců“ (M4); evaluator zatím `raw_telegrams` nezapisuje. Detaily: [data-contract.md](data-contract.md).
+**Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011`; PG IT M3 **NEOVĚŘENO**; writer reading→enqueue chybí; `raw_telegrams` v SQL dál drží unikáty 24 měsíců (provozní vrstva pro dekódování), denní keeper `raw_telegram_daily` drží poslední platný telegram dne a retenci 36 měsíců (`sjv_retain_raw_telegram_daily`). TX2 `evaluate_item` zapisuje `raw_telegrams`, `telegram_dedup_keys`, `raw_telegram_daily` a `decode_queue`. Dekódovací worker není. Detaily toku: [data-ingestion.md](data-ingestion.md#tok-ingest--raw--decode_queue-implementovaný-stav).
 
 ## Partitioning a globální unikátnost
 
@@ -544,7 +545,8 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 - **R7:** řádky jen pro **evidovaná** měřidla po úspěšném ingressu. Neznámá ID se sem (ani jinam) neukládají.
 - Řádek vznikne jen ze skutečného wM-Bus rámce. JSON, CSV ani odpověď API sem nepatří a fiktivní rámec se pro ně nevytváří.
 - **R39 cíl:** dlouhodobá denní evidence je `raw_telegram_daily` (poslední platný telegram dne / 36 měsíců), ne nekonečná sada unikátů v `raw_telegrams`.
-- `canonical_frame` je kanonická podoba po ověření CRC. Původní bajty obálky jsou v `ingest_payloads`, vyříznutý rámec na příjmu. Kanonická podoba původní data nenahrazuje.
+- `canonical_frame` je kanonická podoba po ověření CRC. Původní bajty obálky jsou v `ingest_payloads`, vyříznutý rámec včetně CRC v `ingest_receipts.original_frame` a v denním keeperu. Kanonická podoba původní data nenahrazuje.
+- `raw_telegram_daily` není zdroj `decode_queue`. Fronta ukazuje na jednotlivý `raw_telegrams` řádek se `decode_status = pending`.
 - `needs_review` a `ambiguous` rámec ukládají a do `decode_queue` ho nedávají. `ambiguous` se nepřipojí k staršímu telegramu se stejným `access_number` a `frame_hash`. Starší řádek se kvůli němu nemění. Osmibitové `access_number` se ve 60 dnech přetočí, takže shoda mimo `dedup_window` není důkaz stejného vysílání.
 
 ### `ingest_receipts` (měsíční partitions, 36 měsíců) — vrstva B
@@ -738,9 +740,9 @@ Detail: [decisions.md](decisions.md) R39. Stav implementace: schema M1–M3 ano;
 | Nahrazení novější hodnotou / souběh | **Částečně** — close + `row_version` + fronta; provozní ověření a reading→enqueue chybí |
 | Carry-forward + odlišení | **OK ve DDL** — `value_origin`, `carried_from_day`, `measured_at` |
 | Oddělení raw vs dešifrované | **OK** — dvě tabulky |
-| Původní telegram včetně CRC | **Mezera** — keeper má `canonical_frame` (normalizovaný); důkazní „včetně CRC“ může vyžadovat sloupec originálu (ne nutně nová tabulka) |
-| CRC gate před platným raw | **Mezera** — `wmbus_crc` v kódu, nezapojeno do writeru |
-| Retence raw 36 měsíců | **Mezera** — M4; SQL `raw_telegrams` stále 24m unikáty |
+| Původní telegram včetně CRC | **OK** — `0020` přidalo `original_frame` / `frame_format` / `crc_included`; writer TX2 je plní |
+| CRC gate před platným raw | **OK v TX2** — `evaluate_item` + `wmbus_crc`; vadný CRC nezaloží raw ani frontu |
+| Retence raw 36 měsíců | **Keeper 36 měsíců**; `raw_telegrams` unikáty zůstávají 24 měsíců jako provozní vrstva dekódování |
 | Evidence unknown radio | **Není cíl** — nezavádět; reject bez uložení (R7) |
 | Záloha denní historie | **OK koncepčně** — trvalé tabulky v pgBackRest / Restic; provozní ověření zálohy otevřené |
 
@@ -912,8 +914,8 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
-- **Aktuální head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (řetěz `0001`…`0017`; R39 M1–M3 = `0008`…`0011`; R31 = `0012`…`0017`; detail v [INSTALLATION.md](../INSTALLATION.md)). `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
+- **Aktuální head (pracovní strom):** `0030_ingest_raw_queue`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
 - Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36/R41 dokumentační cíl).
 - Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh R41 (`alert_*`, `meter_diagnostic_*`, `meter_coverage_expectations`, rozšířené `notifications`) zatím také **není** v migracích — jen dokumentace.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.
-- V existující migraci `sjv_collector` dostává `SELECT` na `devices`, `ingest_endpoints` a `device_external_ids`, `UPDATE (last_seen_at)` na `devices`, `SELECT` a `INSERT` do implementovaných ingest tabulek včetně payloadů, položek payloadů, příjmů, odmítnutí, klíčů, fragmentů, sad, kandidátů, `telegram_dedup_keys`, `raw_telegrams`, `decoded_observations`, `unknown_meter_sightings`, `device_boots`, `device_events`, `device_firmware_history` a `device_capabilities`, sloupcové `UPDATE` jen u sloupců, které schválený postup mění (od `0004_receipt_status_update` včetně `UPDATE (status)` na `ingest_receipts`), a `SELECT` sloupců `meters` kromě `aes_key_enc` a `aes_key_fingerprint`. `USAGE` a `SELECT` má na sekvenci `raw_telegrams`. Na `decode_queue` má jen `INSERT`. Na `device_external_ids` **nemá** `UPDATE` (ani sloupcové); budoucí R37-O4 zámky P4 a první registraci zajišťují DEFINER funkce, ne grant `UPDATE` collectoru. `endpoint_credentials`, `device_credentials`, `meter_readings` a `reading_provenance` nedostává. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte. `sjv_api` dostává na `decode_queue` jen `INSERT`; cílové oprávnění k `device_telemetry` je součástí R36, nikoli aktuální migrace. `sjv_worker` dostává na `decode_queue` `SELECT`, sloupcový `UPDATE` u `attempts`, `next_attempt_at`, `locked_by`, `locked_at` a `last_error` a `DELETE`. `INSERT` do fronty, `secret_enc`, `meter_readings` a zápis `raw_telegrams.decode_status` nedostává. `sjv_maintenance` smí spouštět `sjv_create_month_partition`, `sjv_retain_ingest_month`, `sjv_retention_record_failure` a `sjv_retention_release_lock`. Do `retention_log` přímo nezapisuje. `sjv_readonly` má na `endpoint_credentials` jen sloupcové `SELECT` metadat řádku a `secret_enc` nečte.
+- V existující migraci `sjv_collector` dostává `SELECT` na `devices`, `ingest_endpoints` a `device_external_ids`, `UPDATE (last_seen_at)` na `devices`, `SELECT` a `INSERT` do implementovaných ingest tabulek včetně payloadů, položek payloadů, příjmů, odmítnutí, klíčů, fragmentů, sad, kandidátů, `telegram_dedup_keys`, `raw_telegrams`, `decoded_observations`, `unknown_meter_sightings`, `device_boots`, `device_events`, `device_firmware_history` a `device_capabilities`, sloupcové `UPDATE` jen u sloupců, které schválený postup mění (od `0004` `UPDATE (status)` na `ingest_receipts`; od `0030` také `raw_telegram_id`, `raw_partition_month`, `captured_at_est`, `time_source`, `time_uncertainty_ms`, `time_flags` a `UPDATE (receipt_count, capture_device_ids)` na `raw_telegrams`; `EXECUTE` na `sjv_ensure_raw_telegram_partition` a `sjv_raw_telegram_daily_upsert`), a `SELECT` sloupců `meters` kromě `aes_key_enc` a `aes_key_fingerprint`. `USAGE` a `SELECT` má na sekvenci `raw_telegrams`. Na `decode_queue` má jen `INSERT`. Na `device_external_ids` **nemá** `UPDATE` (ani sloupcové); budoucí R37-O4 zámky P4 a první registraci zajišťují DEFINER funkce, ne grant `UPDATE` collectoru. `endpoint_credentials`, `device_credentials`, `meter_readings` a `reading_provenance` nedostává. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte. `sjv_api` dostává na `decode_queue` jen `INSERT`; cílové oprávnění k `device_telemetry` je součástí R36, nikoli aktuální migrace. `sjv_worker` dostává na `decode_queue` `SELECT`, sloupcový `UPDATE` u `attempts`, `next_attempt_at`, `locked_by`, `locked_at` a `last_error` a `DELETE`. `INSERT` do fronty, `secret_enc`, `meter_readings` a zápis `raw_telegrams.decode_status` nedostává. `sjv_maintenance` smí spouštět `sjv_create_month_partition`, `sjv_retain_ingest_month`, `sjv_retention_record_failure` a `sjv_retention_release_lock`. Do `retention_log` přímo nezapisuje. `sjv_readonly` má na `endpoint_credentials` jen sloupcové `SELECT` metadat řádku a `secret_enc` nečte.

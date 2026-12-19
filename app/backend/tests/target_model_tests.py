@@ -5,7 +5,7 @@ import os
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0029_daily_close_gapfill"
+HEAD = "0030_ingest_raw_queue"
 
 
 def fail(message):
@@ -155,6 +155,7 @@ def main():
             "sjv_retain_device_events_month",
             "sjv_retention_raw_keeper_ready",
             "sjv_raw_telegram_daily_upsert",
+            "sjv_ensure_raw_telegram_partition",
             "sjv_retain_notifications",
             "sjv_retain_resolved_alert_instances",
             "sjv_retain_meter_diagnostic_history",

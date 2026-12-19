@@ -656,6 +656,7 @@ ingest_message_keys = Table(
             "id_collision",
             "suspect_replay",
             "unknown_meter",
+            "crc_error",
             "invalid",
             "too_old",
             "unresolved",
