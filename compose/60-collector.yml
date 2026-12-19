@@ -1,0 +1,39 @@
+###############################################################################
+#
+# MQTT collector. Prepared for a later explicit start.
+# This file is not included by compose.yml and deploy.sh does not start it.
+#
+###############################################################################
+
+services:
+  sjv-collector:
+    build:
+      context: ..
+      dockerfile: app/collector/Dockerfile
+    image: sjv-collector:local
+    container_name: sjv-collector
+    hostname: sjv-collector
+    restart: unless-stopped
+    init: true
+    user: "10002:10002"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      TZ: ${TZ:?TZ}
+      MQTT_HOST: sjv-mosquitto
+      MQTT_PORT: "1883"
+      MQTT_COLLECTOR_USER: ${MQTT_COLLECTOR_USER:?MQTT_COLLECTOR_USER}
+      MQTT_COLLECTOR_PASSWORD: ${MQTT_COLLECTOR_PASSWORD:?MQTT_COLLECTOR_PASSWORD}
+      MQTT_CLIENT_ID: ${MQTT_COLLECTOR_USER:?MQTT_COLLECTOR_USER}
+      SJV_DATABASE_URL: postgresql://${PG_COLLECTOR_USER:?PG_COLLECTOR_USER}:${PG_COLLECTOR_PASSWORD:?PG_COLLECTOR_PASSWORD}@sjv-postgresql:5432/${PG_DB:?PG_DB}
+      COLLECTOR_HEARTBEAT_PATH: /tmp/sjv-collector.heartbeat
+    networks:
+      - sjv-internal
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/sjv-collector.heartbeat"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

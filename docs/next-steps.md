@@ -29,7 +29,14 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 - **Hotovo v kódu:** hash, idempotentní zápis i bez identity, klasifikace pre-TX1, limity s `NULL` = bez limitu, dokumentace. Isolated testy writeru běží jako `sjv_collector` a samy odmítnou jinou než izolovanou DB. Identity test čte `last_value` a `is_called` přímo ze sekvence.
 - **Připravené, neověřené:** `mqtt_rejection_tests.py` včetně cleanupu, SQLSTATE, TX2 fixture kontrol a opravy čtení identity sekvence.
 - **Otevřené:** schéma nemá CHECK pro nulu a záporné `max_payload_bytes` / `max_batch_items`. Knihovna je nebere jako bez limitu a TX1 nespustí.
-- **Další:** spustit připravené testy a teprve po úspěchu je označit za ověřené. Collector, TX1/TX2, ACK, PUBACK a MQTT envelope se v této etapě nemění.
+- **Další:** spustit připravené testy writeru a teprve po úspěchu je označit za ověřené.
+
+## E2.4.2-B — MQTT collector
+
+- **Stav:** implementováno ve zdrojovém kódu. Isolated MQTT testy P1–P10 jsou připravené, v této etapě **nespuštěné** a **neověřené**.
+- **Hotovo v kódu:** `paho-mqtt==2.2.0`, callback bez DB, bounded workers, PUBACK až po TX1 nebo durable rejection, R7 all-reject bez PUBACK, recovery před subscribe, Application ACK bez publish.
+- **Nepřidáno do produkčního startu:** `compose.yml` a `deploy.sh` collector nespouštějí. `compose/60-collector.yml` je jen připravený fragment.
+- **Další:** spustit `app/backend/tests/isolated-mqtt-collector-test.sh` a teprve po úspěchu označit Hop B za ověřený. E3 publish ACK zůstává další etapa.
 
 ## Nejbližší úkoly
 
@@ -96,7 +103,7 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 **Neověřeno K4:** ESP32, ESP ACL v provozu, ingest telegramů, collector/ACK, E2E rádio→DB.
 
-- **Další:** K1 PostgreSQL; N1/N2 zálohy; Etapa F collector; ESP provisioning.
+- **Další:** K1 PostgreSQL; N1/N2 zálohy; ověřit připravené collector testy; ESP provisioning.
 
 ## Dokončené (dokumentace)
 

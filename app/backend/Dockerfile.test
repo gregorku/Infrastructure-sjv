@@ -50,6 +50,7 @@ COPY alembic.ini ./
 COPY alembic/ ./alembic/
 COPY sjv_db/ ./sjv_db/
 COPY sjv_ingest/ ./sjv_ingest/
+COPY sjv_collector/ ./sjv_collector/
 COPY sjv_keys/ ./sjv_keys/
 COPY tests/ ./tests/
 COPY pyproject.toml uv.lock ./

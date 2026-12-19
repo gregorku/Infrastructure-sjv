@@ -1,0 +1,248 @@
+"""One MQTT telegrams delivery: TX1/rejection, PUBACK decision, then TX2.
+
+This module does not import Paho. The caller supplies ``ack`` after a durable
+COMMIT. Application ACK is assembled and returned, never published.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+
+import psycopg
+
+from sjv_ingest.auth_resolve import AuthResolveError
+from sjv_ingest.meter_ingress_filter import IngressFailClosedError
+from sjv_ingest.mqtt_rejection import (
+    EndpointLimitInvariantError,
+    PayloadTooLargeError,
+    mqtt_delivery_sha256,
+)
+from sjv_ingest.orchestrator import (
+    AcceptedTelegramsDelivery,
+    EmptyTelegramsBatchError,
+    EvaluatedTelegramsDelivery,
+    accept_telegrams_delivery,
+    evaluate_accepted_telegrams_delivery,
+)
+from sjv_ingest.service import IngestRejected
+from sjv_ingest.wire_esp import WireParseError
+
+logger = logging.getLogger("sjv_collector.delivery")
+
+_TELEGRAMS_TOPIC = re.compile(r"^sjv/v1/dev/([^/]+)/telegrams$")
+CLASSIFIED_PRE_TX1 = (
+    AuthResolveError,
+    WireParseError,
+    EmptyTelegramsBatchError,
+    PayloadTooLargeError,
+)
+FAIL_CLOSED = (
+    IngressFailClosedError,
+    IngestRejected,
+    EndpointLimitInvariantError,
+)
+
+
+class DeliveryOutcome(Enum):
+    TX1_COMMITTED = "tx1_committed"
+    REJECTION_COMMITTED = "rejection_committed"
+    R7_ALL_REJECT = "r7_all_reject"
+    FAIL_CLOSED = "fail_closed"
+
+
+@dataclass(frozen=True)
+class DeliveryJob:
+    topic: str
+    raw: bytes
+    mid: int
+    qos: int
+    received_at: datetime
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    outcome: DeliveryOutcome
+    puback_allowed: bool
+    accepted: AcceptedTelegramsDelivery | None = None
+    evaluated: EvaluatedTelegramsDelivery | None = None
+    error: BaseException | None = None
+
+
+def device_code_from_topic(topic: str) -> str:
+    """Return the topic device segment. Dynsec ``%u`` is the P2 broker check."""
+
+    if not isinstance(topic, str):
+        return ""
+    match = _TELEGRAMS_TOPIC.fullmatch(topic)
+    if match is None:
+        return ""
+    return match.group(1)
+
+
+def process_delivery(
+    conn,
+    job: DeliveryJob,
+    *,
+    accept=accept_telegrams_delivery,
+    evaluate=evaluate_accepted_telegrams_delivery,
+) -> DeliveryResult:
+    """Run existing ingest for one delivery. Does not send MQTT PUBACK."""
+
+    if job.qos != 1:
+        return DeliveryResult(
+            outcome=DeliveryOutcome.FAIL_CLOSED,
+            puback_allowed=False,
+            error=ValueError("telegrams collector accepts QoS 1 only"),
+        )
+    if not isinstance(job.raw, bytes):
+        return DeliveryResult(
+            outcome=DeliveryOutcome.FAIL_CLOSED,
+            puback_allowed=False,
+            error=TypeError("raw payload must be bytes"),
+        )
+
+    device_code = device_code_from_topic(job.topic)
+    try:
+        accepted = accept(
+            conn,
+            topic=job.topic,
+            device_code=device_code,
+            raw=job.raw,
+            received_at=job.received_at,
+        )
+    except CLASSIFIED_PRE_TX1 as exc:
+        # Orchestrator writes the rejection and re-raises only after COMMIT.
+        if not rejection_is_durable(conn, job.topic, job.raw):
+            logger.error(
+                "event=rejection_not_durable topic=%s mid=%s error=%s",
+                job.topic,
+                job.mid,
+                type(exc).__name__,
+            )
+            return DeliveryResult(
+                outcome=DeliveryOutcome.FAIL_CLOSED,
+                puback_allowed=False,
+                error=exc,
+            )
+        logger.info(
+            "event=rejection_committed topic=%s mid=%s reason=%s",
+            job.topic,
+            job.mid,
+            type(exc).__name__,
+        )
+        return DeliveryResult(
+            outcome=DeliveryOutcome.REJECTION_COMMITTED,
+            puback_allowed=True,
+            error=exc,
+        )
+    except FAIL_CLOSED as exc:
+        logger.error(
+            "event=fail_closed topic=%s mid=%s error=%s",
+            job.topic,
+            job.mid,
+            type(exc).__name__,
+        )
+        return DeliveryResult(
+            outcome=DeliveryOutcome.FAIL_CLOSED,
+            puback_allowed=False,
+            error=exc,
+        )
+    except psycopg.Error as exc:
+        logger.error(
+            "event=db_error topic=%s mid=%s sqlstate=%s",
+            job.topic,
+            job.mid,
+            getattr(exc, "sqlstate", None),
+        )
+        return DeliveryResult(
+            outcome=DeliveryOutcome.FAIL_CLOSED,
+            puback_allowed=False,
+            error=exc,
+        )
+    except Exception as exc:
+        logger.exception("event=unclassified_error topic=%s mid=%s", job.topic, job.mid)
+        return DeliveryResult(
+            outcome=DeliveryOutcome.FAIL_CLOSED,
+            puback_allowed=False,
+            error=exc,
+        )
+
+    if not accepted.tx1_committed:
+        evaluated = None
+        try:
+            evaluated = evaluate(conn, accepted)
+        except Exception as exc:
+            logger.exception(
+                "event=r7_all_reject_ack_build_failed topic=%s mid=%s",
+                job.topic,
+                job.mid,
+            )
+            return DeliveryResult(
+                outcome=DeliveryOutcome.R7_ALL_REJECT,
+                puback_allowed=False,
+                accepted=accepted,
+                error=exc,
+            )
+        logger.info(
+            "event=r7_all_reject topic=%s mid=%s ack_built=%s",
+            job.topic,
+            job.mid,
+            evaluated.application_ack is not None,
+        )
+        return DeliveryResult(
+            outcome=DeliveryOutcome.R7_ALL_REJECT,
+            puback_allowed=False,
+            accepted=accepted,
+            evaluated=evaluated,
+        )
+
+    logger.info(
+        "event=tx1_committed topic=%s mid=%s payload_id=%s",
+        job.topic,
+        job.mid,
+        accepted.payload_id,
+    )
+    return DeliveryResult(
+        outcome=DeliveryOutcome.TX1_COMMITTED,
+        puback_allowed=True,
+        accepted=accepted,
+    )
+
+
+def rejection_is_durable(conn, topic: str, raw: bytes) -> bool:
+    """Confirm the MQTT rejection row exists before Hop B PUBACK."""
+
+    digest = mqtt_delivery_sha256(topic, raw)
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM ingest_rejections
+        WHERE detail->>'delivery_sha256' = %s
+        LIMIT 1
+        """,
+        (digest,),
+    ).fetchone()
+    return row is not None
+
+
+def finish_tx2(
+    conn,
+    result: DeliveryResult,
+    *,
+    evaluate=evaluate_accepted_telegrams_delivery,
+) -> EvaluatedTelegramsDelivery | None:
+    """Run TX2 after a durable TX1. Application ACK stays unpublished."""
+
+    if result.accepted is None or not result.accepted.tx1_committed:
+        return result.evaluated
+    evaluated = evaluate(conn, result.accepted)
+    logger.info(
+        "event=tx2_finished payload_id=%s ack_built=%s",
+        result.accepted.payload_id,
+        evaluated.application_ack is not None,
+    )
+    return evaluated

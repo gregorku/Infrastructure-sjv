@@ -8,7 +8,7 @@ Sběrná zařízení navazují spojení směrem k VPS. Výjimka je dotaz na ciz�
 
 Tabulky jsou v [database-design.md](database-design.md), firmware vlastního ESP v [firmware-design.md](firmware-design.md), bezpečnost příjmu v [security.md](security.md).
 
-**Aktuální Alembic head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 přidává unikátní MQTT `detail.delivery_sha256` na `ingest_rejections` a je **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**. MQTT klient, HTTPS API, worker a dekodér v provozu stále nejsou. Writer E2.3 je knihovní vrstva nad 0031. Isolated testy jsou **připravené ve zdrojovém kódu**. Poslední isolated běh skončil chybou identity sequence a oprava E2.3.9 je zatím **neověřená**. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
+**Aktuální Alembic head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 přidává unikátní MQTT `detail.delivery_sha256` na `ingest_rejections` a je **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**. HTTPS API, decode worker a dekodér v provozu stále nejsou. Writer E2.3 je knihovní vrstva nad 0031. MQTT collector E2.4.2-B je **implementovaný ve zdrojovém kódu**, isolated MQTT testy jsou **připravené a v této etapě nespuštěné**. Isolated testy writeru jsou **připravené ve zdrojovém kódu**. Poslední isolated běh writeru skončil chybou identity sequence a oprava E2.3.9 je zatím **neověřená**. Fragment bez prokázaného `message_ref` umí databáze uložit jako novou sadu `isolated` a trigger odmítne změnu jejího stavu. `repeat` a `conflict` pustí jen sada, která je v tom okamžiku `collecting`. Skládání, spojení podle `group_key` a záznam doručení po `timed_out` tato etapa nezavádí. Schéma pro ten záznam dál není určené. `device_events.partition_month` je měsíc `received_at` v UTC.
 
 ## Platný odečet, denní uzávěrka a převzatá hodnota (R39)
 
@@ -311,7 +311,7 @@ Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně 
 1. **`accept_telegrams_delivery(conn, *, topic, device_code, raw, received_at)`** — topic → `resolve_trusted_auth` → `max_payload_bytes` nad raw bytes → `parse_esp_telegrams_payload` → prázdná dávka → `max_batch_items` nad počtem `items` → **meter ingress filter před TX1** → `trusted_esp_accept` jen pro ALLOW. Při `AuthResolveError`, `WireParseError`, `EmptyTelegramsBatchError` nebo `PayloadTooLargeError` se před znovuvyhozením chyby zapíše MQTT rejection (`unparseable`, `auth_failed`, `endpoint_disabled`, `payload_too_large`), i když identita chybí nebo je nejednoznačná. REJECT (neznámé / nepovolené) se **neukládají** (R7). CRC, `too_old`, `duplicate_delivery` a ostatní TX2 stavy rejection nezapisují. `original` = nezměněné MQTT bytes. Prázdné `items` → `EmptyTelegramsBatchError` a `unparseable`. Chybějící ani nekanonický `msg_key` se jako rejection neklasifikuje. Fail-closed při chybě DB allowlistu, při chybě rejection writeru a při limitu 0 nebo záporném.
 2. **`evaluate_accepted_telegrams_delivery(conn, accepted)`** — TX2 + `build_application_ack`; pre-TX1 rejecty jako ACK `unknown_meter` (terminální pro ESP frontu; stejný wire JSON). MQTT se nevolá.
 
-**Hop B:** budoucí MQTT adaptér (T3-C.4) provede `manual_ack(mid)` **mezi** fází A a B, až po TX1 COMMIT a před TX2. Application ACK se v T3-C.1 **pouze vrací** volajícímu; nepublikuje se.
+**Hop B:** `sjv_collector` provede `client.ack(mid, 1)` **mezi** fází A a B, až po TX1 COMMIT nebo po durable rejection COMMITu a před TX2. Application ACK se **pouze sestaví**; nepublikuje se. R7 all-reject TX1 nezakládá a PUBACK nedostane. Chování je implementované a v této etapě **neověřené**.
 
 #### ACK sweep (T3-C.2a / T3-C.2b)
 
@@ -324,11 +324,11 @@ Modul `sjv_ingest.orchestrator` skládá T3-B/T2 knihovny do **dvou samostatně 
 
 **T3-C.2b — orchestrace:** `list_ack_sweep_months(conn)` zjistí existující měsíční partition `ingest_payloads_pYYYYMM` přes `pg_inherits`/`pg_class` (vzestupně; **bez** vlastního 24/36měsíčního cutoffu a **bez** TX1 hot-path okna). `sweep_ack_month` / `sweep_ack_run` pro každého kandidáta volají `build_application_ack`. Metriky: months, candidates, built, incomplete (`None`), candidate_errors (`DeliverySnapshotError` / `ApplicationAckError` — pokračovat). `psycopg.Error` přeruší běh. Žádný zápis do DB, žádný MQTT publish. Modul neotevírá transakci; konzistentní snapshot (např. REPEATABLE READ) je odpovědnost volajícího. Duplicitní receipts SQL nemaskuje — fail-closed na builderu.
 
-**Ještě ne (T3-C.4+):** MQTT Application ACK publish / Hop B adaptér.
+**Ještě ne:** MQTT Application ACK publish (E3). Hop B adaptér je v `sjv_collector` implementovaný a **neověřený**.
 
 ### Telemetrie
 
-Tato kapitola sjednocuje datový kontrakt R36, doplněný R41/M4 o identitu telemetrie. Jde o dokumentační návrh pro budoucí firmware, MQTT collector a HTTPS API; MQTT klient, collector ani HTTPS endpoint zatím v repozitáři nejsou. **MQTT topics a envelope se R41 nemění.**
+Tato kapitola sjednocuje datový kontrakt R36, doplněný R41/M4 o identitu telemetrie. Jde o dokumentační návrh pro firmware, MQTT collector a HTTPS API. Collector kód E2.4.2-B je v repozitáři a zatím neověřený; HTTPS endpoint v provozu není. **MQTT topics a envelope se R41 nemění.**
 
 Telemetrie používá samostatný topic `sjv/v1/dev/{device}/telemetry` s QoS 1 a také HTTPS endpoint `POST /api/v1/ingest/telemetry`. Obě transportní cesty převádějí zprávu na stejný interní kontrakt `message_kind = telemetry`. Nevzniká paralelní ingest ani nový deduplikační mechanismus. Cesta je `ingest_payloads` (původní obálka) → `ingest_payload_items` (položka) → `ingest_receipts` (příjem a výsledek validace/deduplikace) → `device_telemetry` (normalizovaný vzorek přijímače). `meter_readings` ani diagnostika měřidel z telemetrie nevzniká (R41/M7).
 
@@ -452,13 +452,13 @@ Zařízení smaže položku fronty až po uložení terminálního application A
 
 ### Doručení až po COMMIT
 
-1. Collector má persistentní sezení (`clean_start = false`, QoS 1). MQTT klient / Paho adaptér v repozitáři ještě nejsou; library TX1/wire/auth a pure orchestrátor T3-C.1 už ano (`trusted_esp`, `wire_esp`, `auth_resolve`, `orchestrator`).
+1. Collector má persistentní sezení (MQTT 3.1.1 `clean_session = false`, QoS 1, pevný `client_id`). Implementace je `sjv_collector` nad `paho-mqtt==2.2.0`. MQTT 5 `clean_start` zůstává otevřené rozhodnutí. Library TX1/wire/auth a orchestrátor T3-C.1 se znovu používají (`trusted_esp`, `wire_esp`, `auth_resolve`, `orchestrator`).
 2. **MQTT PUBACK** ≠ **application ACK** (R37-O1 D7, upřesnění hopů):
    - **Hop A (broker ↔ ESP):** standardní MQTT QoS 1 — broker potvrdí ESP podle MQTT, nezávisle na zpracování collectorem.
-   - **Hop B (collector ↔ broker):** collector používá `manual_ack` a potvrzuje brokeru **až po TX1 COMMIT** (mezi `accept_telegrams_delivery` a `evaluate_accepted_telegrams_delivery`; T3-C.4).
-   - Application ACK potvrzuje výsledek položky fronty a smí se odeslat **až po terminálním COMMIT všech TX2** položek daného doručení. T3-C.1 ACK pouze sestaví a vrátí volajícímu; publish je až v MQTT adaptéru. ESP maže položku LittleFS **výhradně** po terminálním Application ACK (při ztrátě ACK opakuje stejný `msg_key`). PUBACK ani Hop B **nejsou** potvrzením zpracování odečtu.
+   - **Hop B (collector ↔ broker):** collector používá `manual_ack` a volá `client.ack(mid, 1)` až po TX1 COMMIT, nebo po durable COMMITu klasifikované pre-TX1 rejection. R7 all-reject PUBACK nedostane. Při DB chybě, `IngressFailClosedError`, `IngestRejected` a `EndpointLimitInvariantError` PUBACK neodchází.
+   - Application ACK potvrzuje výsledek položky fronty a smí se odeslat **až po terminálním COMMIT všech TX2** položek daného doručení. Collector ACK pouze sestaví; publish je E3. ESP maže položku LittleFS **výhradně** po terminálním Application ACK (při ztrátě ACK opakuje stejný `msg_key`). PUBACK ani Hop B **nejsou** potvrzením zpracování odečtu.
 3. Dva odlišné pády se nesmí slévat:
-   - **Pád mezi TX1 a TX2** (payload a položky jsou potvrzené, receipt ještě ne): položka zůstává v DB. Stejnou TX1 trojici `(payload_id, payload_partition_month, item_index)` dokončí `evaluate_item` (první běh nebo short-circuit). Výběr položek bez receiptu dělá knihovna `sjv_ingest.recovery` a one-shot CLI `python -m sjv_ingest.recovery` (hot-path: aktuální a předchozí UTC měsíc). Periodický worker, host timer ani historický backfill **zatím nejsou** zapojené; spouštění a rozsah backfillu zůstávají otevřené. Shoda bajtů nebo `msg_key` sama o sobě TX1 identitu nenahrazuje. Application ACK se neodesílá, dokud nejsou všechny položky doručení hotové.
+   - **Pád mezi TX1 a TX2** (payload a položky jsou potvrzené, receipt ještě ne): položka zůstává v DB. Stejnou TX1 trojici `(payload_id, payload_partition_month, item_index)` dokončí `evaluate_item` (první běh nebo short-circuit). Výběr položek bez receiptu dělá knihovna `sjv_ingest.recovery` a one-shot CLI `python -m sjv_ingest.recovery` (hot-path: aktuální a předchozí UTC měsíc). Collector při startu spouští stejné `recover_run` **před** MQTT subscribe; pokud recovery selže, zprávy nepřijímá. Periodický worker, host timer ani historický backfill **zatím nejsou** zapojené. Startup recovery je implementované a v této etapě **neověřené**. Shoda bajtů nebo `msg_key` sama o sobě TX1 identitu nenahrazuje. Application ACK se neodesílá, dokud nejsou všechny položky doručení hotové.
    - **Pád po COMMIT TX2 před application ACK** (receipt už je): bez PUBACK broker znovu doručí, nebo ESP po timeoutu znovu publikuje. Nové přijetí jde znovu přes `accept` a může založit **nový** `payload_id`. To už není stejná TX1 položka a není to úloha `sjv_ingest.recovery`. `evaluate_item` na nové trojici podléhá R20 + R37-O1: shodný immutable → receipt `duplicate_delivery`, ACK = `keys.outcome`; jiný immutable → receipt a ACK `content_mismatch`, keys beze změny.
 4. Později lze přidat více collectorů přes `$share/collectors/...`. Idempotence TX1 i R20 je v DB, ne v paměti collectoru.
 
@@ -550,7 +550,7 @@ První vloží původní bajty do `ingest_payloads` a každý řádek `ingest_pa
 
 Druhá transakce (`evaluate_item`) vyhodnotí **jednu** uloženou TX1 položku a atomicky uloží její konečný receipt a případný stav `ingest_message_keys`. TX1 identita položky je `(payload_id, payload_partition_month, item_index)`. R20 identita prokázané zprávy je `(ingest_source_id, msg_key_namespace, msg_key, item_index)`. Rollback TX2 už potvrzený payload ani položky nesmaže. Application ACK až po COMMIT **všech** TX2 položek doručení (R37-O1 D7). MQTT PUBACK je oddělený (po TX1, smí po TX2).
 
-`load_envelope` skládá obálku z uloženého payloadu a položek a nic nezapisuje. Obnova konkrétní nedokončené TX1 položky vždy končí voláním stejného `evaluate_item` nad **stejnou** TX1 trojicí. Finder položek bez receiptu je `sjv_ingest.recovery` (včetně one-shot CLI); periodická orchestrace po restartu collectoru / host timer **zatím není**. Opakované MQTT doručení po ztraceném ACK nepoužívá tuto cestu: znovu volá `accept` a dostane nový `payload_id`.
+`load_envelope` skládá obálku z uloženého payloadu a položek a nic nezapisuje. Obnova konkrétní nedokončené TX1 položky vždy končí voláním stejného `evaluate_item` nad **stejnou** TX1 trojicí. Finder položek bez receiptu je `sjv_ingest.recovery` (včetně one-shot CLI). Collector E2.4.2-B volá `recover_run` při startu před MQTT; periodický host timer a historický backfill **zatím nejsou**. Opakované MQTT doručení po ztraceném ACK nepoužívá tuto cestu: znovu volá `accept` a dostane nový `payload_id`.
 
 ```text
 BEGIN  — transakce 1 (accept)
@@ -597,7 +597,7 @@ BEGIN  — transakce 2 (evaluate_item jedné položky i)
         R7 allowlist → CRC → original_frame na receiptu → canonical_frame v raw_telegrams
         → při pending INSERT decode_queue → při důvěryhodném čase sjv_raw_telegram_daily_upsert.
         device_events / device_telemetry evaluate_item stále nezapisuje.
-      MQTT collector / Hop B manual_ack / Application ACK publish: ještě ne (T3-C.4+).
+      MQTT collector / Hop B `manual_ack`: implementováno v `sjv_collector`, neověřeno. Application ACK publish: ještě ne (E3).
       COMMIT
 Application ACK až po COMMIT všech TX2 položek doručení (R37-O1):
   sestavení dle pořadí content_mismatch → S3 invalid → keys.outcome → receipt.status;

@@ -13,6 +13,17 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Chybí | Collector |
 | Nemění se | MQTT envelope, topics, TX1/TX2, R7, R39, R41, R42, historická data |
 
+## E2.4.2-B — MQTT collector
+
+| | |
+| --- | --- |
+| Stav | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO**. Tato etapa testy, build, migrace, DB ani broker nespouštěla |
+| Implementováno | `paho-mqtt==2.2.0`; `sjv_collector` s `CallbackAPIVersion.VERSION2`, `manual_ack=True`, QoS 1, persistent session, pevným `client_id`, subscribe jen `sjv/v1/dev/+/telegrams`; omezená fronta; jedno DB spojení na workera; TX1/rejection COMMIT před `client.ack(mid, 1)`; TX2 přes existující orchestrátor; Application ACK se jen sestaví; R7 all-reject bez PUBACK; recovery před MQTT |
+| Testy připravené, nespuštěné | Unit `tests/test_collector.py`; izolované P1–P10 `tests/mqtt_collector_tests.py` + `tests/isolated-mqtt-collector-test.sh` proti disposable Mosquitto a PostgreSQL |
+| Testy úspěšně ověřené | žádné |
+| Chybí | Spuštění připravených testů; Application ACK publish (E3); Compose collector není v `compose.yml` ani v `deploy.sh` |
+| Nemění se | MQTT envelope, topics, Dynsec ACL, Mosquitto conf, TX1/TX2, R7, R39, R42, schéma DB |
+
 ## E2.3 — MQTT rejection writer
 
 | | |
@@ -118,10 +129,10 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | PLÁNOVÁNO · E2/E3 po E1 **nezačaté** |
-| Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*` včetně ACK mapování `crc_error` → `invalid`; žádný `app/collector/` |
-| Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK, provozní E2E |
-| Další krok | E1 izolovaný test prošel. Migrace 0031 je ověřená izolovanými testy. E2.3 writer je v knihovně; isolated běh spadl na čtení identity sekvence a oprava E2.3.9 je zatím neověřená. Collector zatím nezačínat. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
+| Stav | **E2.4.2-B IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO** · E3 ACK publish **nezačaté** |
+| Implementováno | `app/backend/sjv_collector` volá existující `sjv_ingest` orchestrátor. Image `app/collector/Dockerfile` a `compose/60-collector.yml` jsou připravené. `compose.yml` collector neincluduje a `deploy.sh` ho nespouští |
+| Chybí | Ověření izolovaných MQTT testů; publish Application ACK; provozní E2E; epoch wait; ostatní uplink topics |
+| Další krok | Spustit připravené collector testy. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · OTESTOVÁNO |
 
 ## 7. Ingest knihovna a datový kontrakt
