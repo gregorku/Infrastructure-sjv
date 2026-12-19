@@ -50,15 +50,37 @@ export POSTGRES_SJV_MAINTENANCE_PASSWORD="$(random_secret)"
 export POSTGRES_SJV_READONLY_PASSWORD="$(random_secret)"
 
 cleanup() {
+    local rc=$?
+
+    if [[ "$rc" -ne 0 ]]; then
+        echo
+        echo "=== DIAGNOSTICS: EXIT_CODE=$rc ==="
+
+        echo
+        echo "=== CONTAINERS ==="
+        docker ps -a --no-trunc \
+            --filter "name=${PG_CONTAINER}" \
+            --filter "name=${MQTT_CONTAINER}" || true
+
+        echo
+        echo "=== POSTGRES LOG ==="
+        docker logs "${PG_CONTAINER}" 2>&1 || true
+
+        echo
+        echo "=== MOSQUITTO LOG ==="
+        docker logs "${MQTT_CONTAINER}" 2>&1 || true
+
+        echo
+        echo "=== NETWORK ==="
+        docker network inspect "${NETWORK}" 2>&1 || true
+    fi
+
     docker rm -f "${PG_CONTAINER}" "${MQTT_CONTAINER}" >/dev/null 2>&1 || true
     docker network rm "${NETWORK}" >/dev/null 2>&1 || true
     docker rmi -f "${TEST_IMAGE}" >/dev/null 2>&1 || true
-    if [[ -n "${WORKDIR-}" && -d "${WORKDIR}" ]]; then
-        docker run --rm --network none --user root --entrypoint /bin/rm \
-            -v "${WORKDIR}:/work" \
-            "${MQTT_IMAGE}" -rf /work/mosquitto >/dev/null 2>&1 || true
-        rm -rf "${WORKDIR}"
-    fi
+    if [[ -n "${WORKDIR-}" && -d "${WORKDIR}" ]]; then rm -rf "${WORKDIR}"; fi
+
+    return "$rc"
 }
 trap cleanup EXIT
 
