@@ -204,9 +204,18 @@ def _load_meter(conn, meter_id: int) -> dict:
 
 
 def _store_trusted(conn, envelope, item, meter, canonical, capture, window):
-    replay = conn.execute(
+    half = window / 2
+    matches = conn.execute(
         """
-        SELECT raw_telegram_id, raw_partition_month, anchor_at
+        SELECT
+            raw_telegram_id,
+            raw_partition_month,
+            anchor_at,
+            dedup_window && tstzrange(
+                %s::timestamptz - %s::interval,
+                %s::timestamptz + %s::interval,
+                '[]'
+            ) AS overlaps
         FROM telegram_dedup_keys
         WHERE meter_key = %s
           AND access_number = %s
@@ -214,26 +223,18 @@ def _store_trusted(conn, envelope, item, meter, canonical, capture, window):
           AND created_at >= (%s::timestamptz - interval '60 days')
         """,
         (
+            capture.captured_at_est,
+            half,
+            capture.captured_at_est,
+            half,
             canonical.meter_key,
             canonical.access_number,
             canonical.frame_hash,
             envelope.server_received_at,
         ),
     ).fetchall()
-    half = window / 2
-    outside_window = [
-        row
-        for row in replay
-        if abs((row[2] - capture.captured_at_est).total_seconds())
-        > half.total_seconds()
-    ]
-    in_window = [
-        row
-        for row in replay
-        if abs((row[2] - capture.captured_at_est).total_seconds())
-        <= half.total_seconds()
-    ]
-    if outside_window and not in_window:
+    overlapping = [row for row in matches if row[3]]
+    if matches and not overlapping:
         raw_id, raw_month = _insert_raw_telegram(
             conn,
             meter,
@@ -369,12 +370,23 @@ def _attach_window_duplicate(conn, envelope, canonical, capture, window):
     )
     if locked[4] == "pending":
         _enqueue_pending(conn, raw_id, raw_month)
-    meter_id = conn.execute(
-        "SELECT meter_id FROM raw_telegrams WHERE id = %s AND partition_month = %s",
+    telegram = conn.execute(
+        """
+        SELECT meter_id, capture_device_ids, partition_month
+        FROM raw_telegrams
+        WHERE id = %s AND partition_month = %s
+        """,
         (raw_id, raw_month),
-    ).fetchone()[0]
+    ).fetchone()
     _upsert_daily_keeper(
-        conn, meter_id, canonical, capture, raw_id, raw_month, envelope
+        conn,
+        telegram[0],
+        canonical,
+        capture,
+        raw_id,
+        raw_month,
+        envelope,
+        capture_device_ids=telegram[1],
     )
     return TelegramPersistResult(
         receipt_status="duplicate",
@@ -487,10 +499,28 @@ def _insert_raw_telegram(
     return row[0], row[1]
 
 
-def _upsert_daily_keeper(conn, meter_id, canonical, capture, raw_id, raw_month, envelope):
+def _upsert_daily_keeper(
+    conn,
+    meter_id,
+    canonical,
+    capture,
+    raw_id,
+    raw_month,
+    envelope,
+    capture_device_ids=None,
+):
     if capture.time_source not in TRUSTED_SOURCES:
         return
-    device_ids = [envelope.device_id] if envelope.device_id is not None else None
+    capture_month = conn.execute(
+        "SELECT date_trunc('month', %s::timestamptz AT TIME ZONE 'UTC')::date",
+        (capture.captured_at_est,),
+    ).fetchone()[0]
+    if capture_month != raw_month:
+        return
+    if capture_device_ids is None:
+        device_ids = [envelope.device_id] if envelope.device_id is not None else None
+    else:
+        device_ids = list(capture_device_ids)
     conn.execute(
         """
         SELECT sjv_raw_telegram_daily_upsert(

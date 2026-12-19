@@ -8,6 +8,7 @@ when decode_status is pending, enqueued in the same TX2.
 from dataclasses import dataclass, replace
 from datetime import date
 
+from sjv_ingest.capture_time import estimate_capture_time
 from sjv_ingest.esp_queue_immutable import esp_queue_immutable_v1
 from sjv_ingest.restore import load_envelope
 from sjv_ingest.telegram_persist import (
@@ -359,6 +360,7 @@ def _resolve_r20_conflict(
         original_raw = attach_duplicate_delivery_raw(
             conn, original_receipt_id, original_receipt_month
         )
+        capture = estimate_capture_time(conn, envelope, item)
         updated_receipt = conn.execute(
             """
             UPDATE ingest_receipts
@@ -376,10 +378,10 @@ def _resolve_r20_conflict(
                 "status": receipt_status,
                 "raw_telegram_id": original_raw[0],
                 "raw_partition_month": original_raw[1],
-                "captured_at_est": original_raw[2],
-                "time_source": original_raw[3],
-                "time_uncertainty_ms": original_raw[4],
-                "time_flags": original_raw[5],
+                "captured_at_est": capture.captured_at_est,
+                "time_source": capture.time_source,
+                "time_uncertainty_ms": capture.time_uncertainty_ms,
+                "time_flags": list(capture.time_flags) if capture.time_flags else None,
                 "receipt_id": receipt_id,
                 "receipt_partition_month": receipt_month,
             },

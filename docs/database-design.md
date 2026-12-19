@@ -547,6 +547,9 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 - **R39 cíl:** dlouhodobá denní evidence je `raw_telegram_daily` (poslední platný telegram dne / 36 měsíců), ne nekonečná sada unikátů v `raw_telegrams`.
 - `canonical_frame` je kanonická podoba po ověření CRC. Původní bajty obálky jsou v `ingest_payloads`, vyříznutý rámec včetně CRC v `ingest_receipts.original_frame` a v denním keeperu. Kanonická podoba původní data nenahrazuje.
 - `raw_telegram_daily` není zdroj `decode_queue`. Fronta ukazuje na jednotlivý `raw_telegrams` řádek se `decode_status = pending`.
+- `receipt_count` je počet rádiových příjmů připojených k telegramu. První přijetí ho nastaví na 1, potvrzená duplicita uvnitř okna ho zvýší o 1. `duplicate_delivery` stejné R20 položky `receipt_count` nemění.
+- `capture_device_ids` je seznam přijímačů, které tento telegram zachytily. Potvrzená duplicita doplní `device_id` nového příjmu, pokud v seznamu ještě není. Opakované doručení stejné položky seznam nemění.
+- Potvrzená duplicita vznikne jen při překryvu uložených oken `telegram_dedup_keys.dedup_window`. Shodný obsah mimo tento překryv se k původnímu telegramu nepřipojí.
 - `needs_review` a `ambiguous` rámec ukládají a do `decode_queue` ho nedávají. `ambiguous` se nepřipojí k staršímu telegramu se stejným `access_number` a `frame_hash`. Starší řádek se kvůli němu nemění. Osmibitové `access_number` se ve 60 dnech přetočí, takže shoda mimo `dedup_window` není důkaz stejného vysílání.
 
 ### `ingest_receipts` (měsíční partitions, 36 měsíců) — vrstva B
@@ -565,6 +568,7 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 - `content_hash` je `sha256` kanonického těla položky. Není to identifikátor zprávy ani primární klíč. U příjmu s `item_index = -1` tělo položky není, takže `content_hash` je `sha256` původních bajtů celé obálky. Ani tento hash identita zprávy není.
 - Identita doručení je `(id, partition_month)`. Identita prokázané položky je `(ingest_source_id, msg_key_namespace, msg_key, item_index)`. Bez prokázaného `msg_key` je položka totožná s tímto doručením a s řádkem pozorování, který z něj vznikl.
 - Prokázané opakované doručení se shodným immutable obsahem vloží další příjem `duplicate_delivery` do měsíce svého `server_received_at`, zvýší `delivery_count` a nevloží telegram, pozorování ani odečet. Odkaz na původní výsledek jsou sloupce bez cizího klíče (`keys.outcome` beze změny). Při jiném immutable hashu vznikne receipt `content_mismatch` bez změny keys (R37-O1).
+- Každý příjem má vlastní řádek `ingest_receipts`. Sloupce `device_id`, `server_received_at`, `captured_at_est`, `time_source`, `time_uncertainty_ms` a `time_flags` patří tomuto doručení. Připojení k existujícímu `raw_telegrams` ani `duplicate_delivery` je nepřepisují hodnotami dřívějšího příjmu.
 - `original_frame` je vyříznutý wM-Bus rámec. U dekódovaného JSON zůstane NULL. Chybějící rámec se nevytváří.
 - Údaje času od zařízení se ukládají, jen když je zdroj poslal. Chybějící `rx_uptime` se nevymýšlí.
 - `device_attribution` je `authenticated` z účtu zařízení, `mapped` přes `device_external_ids`, nebo `unattributed`, když platforma pošle identifikátor, který v evidenci není. Poslední případ zařízení nezaloží.

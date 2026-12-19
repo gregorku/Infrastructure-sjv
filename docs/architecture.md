@@ -83,7 +83,7 @@ Zásady:
 - Změna seznamu měřidel SJV nevyžaduje firmware, pokud přijímač výrobce už propouští.
 - Detail: [firmware-design.md](firmware-design.md), [data-ingestion.md](data-ingestion.md). Denní historie a raw 36 měsíců: [decisions.md](decisions.md) R39.
 
-**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` po CRC uloží původní rámec na receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Denní keeper není zdroj fronty. Dekódovací worker, AES a MQTT collector v této etapě nejsou.
+**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker, AES a MQTT collector v této etapě nejsou. CRC neplatný telegram zůstane `crc_error` bez raw řádku.
 
 ## Služby
 

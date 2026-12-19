@@ -19,6 +19,7 @@ from sjv_ingest.wmbus_dll import encode_manufacturer_code
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HEAD = "0030_ingest_raw_queue"
 INSTANCE = "9f3c51a07be2d410"
+INSTANCE_B = "1a2b3c4d5e6f7081"
 MANUF = "TST"
 KNOWN_ID = "a1b2c3d4"
 OTHER_ID = "a1b2c3d5"
@@ -155,12 +156,75 @@ def seed(conn):
     }
 
 
-def store_item(conn, ctx, frame, *, seq, msg_key=None, unix_ms=None, boot_epoch=True):
-    key = msg_key or f"{INSTANCE}-17-{seq}"
+def add_boot(conn, device_id, instance, boot, epoch_est, seen):
+    bootstrap(
+        conn,
+        """
+        INSERT INTO device_boots (
+            device_id, instance_id, boot_counter, epoch_est, epoch_uncertainty_ms,
+            first_seen_at, last_seen_at
+        ) VALUES (%s, %s, %s, %s, 500, %s, %s)
+        """,
+        (device_id, instance, boot, epoch_est, seen, seen),
+    )
+
+
+def seed_second_receiver(conn, stamp, received):
+    bootstrap(
+        conn,
+        "INSERT INTO devices (code, kind, status) VALUES (%s, 'esp32', 'active')",
+        (f"ESP-RAW-B-{stamp}",),
+    )
+    device_id = bootstrap(
+        conn, "SELECT id FROM devices WHERE code = %s", (f"ESP-RAW-B-{stamp}",)
+    ).fetchone()[0]
+    bootstrap(
+        conn,
+        "INSERT INTO ingest_endpoints (code, transport, status) VALUES (%s, 'mqtt', 'active')",
+        (f"ep-raw-b-{stamp}",),
+    )
+    endpoint_id = bootstrap(
+        conn, "SELECT id FROM ingest_endpoints WHERE code = %s", (f"ep-raw-b-{stamp}",)
+    ).fetchone()[0]
+    conn.execute("SET ROLE sjv_collector")
+    conn.execute(
+        """
+        INSERT INTO ingest_sources (code, kind, device_id)
+        VALUES (%s, 'device', %s)
+        """,
+        (f"src-raw-b-{stamp}", device_id),
+    )
+    source_id = conn.execute(
+        "SELECT id FROM ingest_sources WHERE code = %s",
+        (f"src-raw-b-{stamp}",),
+    ).fetchone()[0]
+    return {
+        "source_id": source_id,
+        "endpoint_id": endpoint_id,
+        "device_id": device_id,
+        "received": received,
+    }
+
+
+def store_item(
+    conn,
+    ctx,
+    frame,
+    *,
+    seq,
+    msg_key=None,
+    unix_ms=None,
+    boot_epoch=True,
+    received=None,
+    instance=INSTANCE,
+    rx_boot=17,
+    uptime_ms=104233,
+):
+    key = msg_key or f"{instance}-{rx_boot}-{seq}"
     source_time = SourceTime(
-        rx_instance_id=INSTANCE,
-        rx_boot=17,
-        rx_uptime_ms=104233,
+        rx_instance_id=instance,
+        rx_boot=rx_boot,
+        rx_uptime_ms=uptime_ms,
         device_rx_unix_ms=unix_ms,
     )
     if not boot_epoch:
@@ -169,7 +233,7 @@ def store_item(conn, ctx, frame, *, seq, msg_key=None, unix_ms=None, boot_epoch=
         Envelope(
             ctx["source_id"],
             "mqtt",
-            ctx["received"],
+            received if received is not None else ctx["received"],
             frame,
             (
                 Item(
@@ -326,6 +390,164 @@ def main():
         if conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0] != 2:
             fail("short-circuit enqueued again")
         print("PASS repeated evaluate of the same TX1 item does not enqueue again")
+
+        multi = format_b_frame(KNOWN_ID, acc=0x41, payload=b"\x50\x60")
+        base = ctx["received"].replace(microsecond=0) - timedelta(minutes=20)
+        add_boot(conn, ctx["device_id"], "aa11bb22cc33dd44", 3, base, ctx["received"])
+        first_rx = evaluate(
+            conn,
+            store_item(
+                conn,
+                ctx,
+                multi,
+                seq=7,
+                received=base + timedelta(seconds=20),
+                instance="aa11bb22cc33dd44",
+                rx_boot=3,
+                uptime_ms=0,
+            ),
+        )
+        if first_rx.receipt_status != "accepted":
+            fail(f"first multi-receiver capture was {first_rx.receipt_status}")
+        stamp = datetime.now(timezone.utc).strftime("%H%M%S%f")
+        receiver_b = seed_second_receiver(conn, stamp, base + timedelta(minutes=6, seconds=20))
+        add_boot(
+            conn,
+            receiver_b["device_id"],
+            INSTANCE_B,
+            4,
+            base + timedelta(minutes=6),
+            receiver_b["received"],
+        )
+        second_rx = evaluate(
+            conn,
+            store_item(
+                conn,
+                receiver_b,
+                multi,
+                seq=8,
+                received=receiver_b["received"],
+                instance=INSTANCE_B,
+                rx_boot=4,
+                uptime_ms=0,
+            ),
+        )
+        if second_rx.receipt_status != "duplicate":
+            fail(f"second receiver inside the window was {second_rx.receipt_status}")
+        first_receipt = conn.execute(
+            """
+            SELECT device_id, server_received_at, captured_at_est, time_source,
+                   time_uncertainty_ms, time_flags, raw_telegram_id, status
+            FROM ingest_receipts
+            WHERE payload_id = %s
+            """,
+            (first_rx.payload_id,),
+        ).fetchone()
+        second_receipt = conn.execute(
+            """
+            SELECT device_id, server_received_at, captured_at_est, time_source,
+                   time_uncertainty_ms, time_flags, raw_telegram_id, status
+            FROM ingest_receipts
+            WHERE payload_id = %s
+            """,
+            (second_rx.payload_id,),
+        ).fetchone()
+        if first_receipt is None or second_receipt is None:
+            fail("multi-receiver captures did not keep separate receipts")
+        if first_receipt[0] != ctx["device_id"] or second_receipt[0] != receiver_b["device_id"]:
+            fail(f"receipts lost their own device_id: {first_receipt[0]} / {second_receipt[0]}")
+        if first_receipt[1] != base + timedelta(seconds=20):
+            fail(f"first receipt server_received_at {first_receipt[1]}")
+        if second_receipt[1] != receiver_b["received"]:
+            fail(f"second receipt server_received_at {second_receipt[1]}")
+        if first_receipt[2] != base or second_receipt[2] != base + timedelta(minutes=6):
+            fail(f"receipts lost their own captured_at_est: {first_receipt[2]} / {second_receipt[2]}")
+        if first_receipt[3] != "boot_epoch" or second_receipt[3] != "boot_epoch":
+            fail(f"receipt time_source {first_receipt[3]} / {second_receipt[3]}")
+        if first_receipt[4] != 500 or second_receipt[4] != 500:
+            fail(f"receipt uncertainty {first_receipt[4]} / {second_receipt[4]}")
+        if first_receipt[5] not in (None, [], ()) or second_receipt[5] not in (None, [], ()):
+            fail(f"receipt time_flags {first_receipt[5]} / {second_receipt[5]}")
+        if first_receipt[6] is None or first_receipt[6] != second_receipt[6]:
+            fail("multi-receiver captures did not share one raw telegram")
+        if first_receipt[7] != "accepted" or second_receipt[7] != "duplicate":
+            fail(f"receipt statuses {first_receipt[7]} / {second_receipt[7]}")
+        telegram = conn.execute(
+            """
+            SELECT receipt_count, capture_device_ids, decode_status
+            FROM raw_telegrams
+            WHERE id = %s
+            """,
+            (first_receipt[6],),
+        ).fetchone()
+        if telegram[0] != 2:
+            fail(f"receipt_count {telegram[0]} does not match two radio captures")
+        if set(telegram[1] or []) != {ctx["device_id"], receiver_b["device_id"]}:
+            fail(f"capture_device_ids {telegram[1]}")
+        queue_rows = conn.execute(
+            "SELECT count(*) FROM decode_queue WHERE raw_telegram_id = %s",
+            (first_receipt[6],),
+        ).fetchone()[0]
+        if queue_rows != 1 or telegram[2] != "pending":
+            fail("multi-receiver duplicate created another decode job")
+        print("PASS two receivers keep separate receipts and one telegram")
+
+        replay = evaluate(
+            conn,
+            store_item(
+                conn,
+                ctx,
+                multi,
+                seq=9,
+                received=base + timedelta(minutes=12, seconds=20),
+                instance="aa11bb22cc33dd44",
+                rx_boot=3,
+                uptime_ms=12 * 60 * 1000,
+            ),
+        )
+        if replay.receipt_status != "suspect_replay":
+            fail(f"retransmission outside the window was {replay.receipt_status}")
+        replay_receipt = conn.execute(
+            """
+            SELECT raw_telegram_id, status, captured_at_est, device_id
+            FROM ingest_receipts
+            WHERE payload_id = %s
+            """,
+            (replay.payload_id,),
+        ).fetchone()
+        if replay_receipt[0] == first_receipt[6] or replay_receipt[1] != "suspect_replay":
+            fail(f"out-of-window retransmission merged with the original telegram: {replay_receipt}")
+        if replay_receipt[2] != base + timedelta(minutes=12):
+            fail(f"retransmission lost its own captured_at_est {replay_receipt[2]}")
+        original_after = conn.execute(
+            """
+            SELECT receipt_count, capture_device_ids
+            FROM raw_telegrams
+            WHERE id = %s
+            """,
+            (first_receipt[6],),
+        ).fetchone()
+        if original_after[0] != 2 or set(original_after[1] or []) != {
+            ctx["device_id"],
+            receiver_b["device_id"],
+        }:
+            fail("out-of-window retransmission changed the original telegram counters")
+        replay_raw = conn.execute(
+            """
+            SELECT decode_status, receipt_count
+            FROM raw_telegrams
+            WHERE id = %s
+            """,
+            (replay_receipt[0],),
+        ).fetchone()
+        if replay_raw != ("suspect_replay", 1):
+            fail(f"retransmission raw row {replay_raw}")
+        if conn.execute(
+            "SELECT count(*) FROM decode_queue WHERE raw_telegram_id = %s",
+            (replay_receipt[0],),
+        ).fetchone()[0]:
+            fail("suspect_replay retransmission was enqueued")
+        print("PASS retransmission outside the dedup window is not merged")
         print("PASS ingest raw queue suite")
 
 

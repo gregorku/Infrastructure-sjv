@@ -485,8 +485,8 @@ Platí, i když konkrétní datagram, topic nebo JSON ACRIOS ještě nejsou zná
 
 ### Cíle
 
-- Každý příjem se eviduje zvlášť (`ingest_receipts`) v měsíci svého `server_received_at`, včetně opakovaného doručení prokázané položky `(ingest_source_id, msg_key_namespace, msg_key, item_index)`.
-- Stejný rádiový telegram zachycený více zdroji, nebo opakovaně jedním v nové zprávě, má jeden `raw_telegrams` a nejvýš jeden aktivní odečet, když je shoda potvrzená uvnitř `dedup_window` a kotva je důvěryhodná. Mimo ni se rámec uloží znovu a odečet se nezaloží.
+- Každý příjem se eviduje zvlášť (`ingest_receipts`) v měsíci svého `server_received_at`, včetně opakovaného doručení prokázané položky `(ingest_source_id, msg_key_namespace, msg_key, item_index)`. Příjem se vloží dřív, než se rozhodne o duplicitě. Každý receipt si ponechá vlastní `device_id`, `server_received_at`, `captured_at_est`, `time_source`, `time_uncertainty_ms` a `time_flags`.
+- Stejný rádiový telegram zachycený více zdroji, nebo opakovaně jedním v nové zprávě, má jeden `raw_telegrams` a nejvýš jeden aktivní odečet, když je shoda potvrzená uvnitř `dedup_window` a kotva je důvěryhodná. Druhý příjem se připojí ke stejnému telegramu, `receipt_count` se zvýší o jeden rádiový příjem a `capture_device_ids` doplní přijímač. Druhá úloha `decode_queue` nevznikne. `duplicate_delivery` je další receipt, ne další rádiový příjem: `receipt_count` ani `capture_device_ids` kvůli němu nerostou. Mimo překryv oken se rámec uloží znovu jako `suspect_replay` a s původním přenosem se nesloučí.
 - Dva různé telegramy se stejnou hodnotou spotřeby se nesloučí. Stejná hodnota není deduplikační klíč.
 - Deduplikace funguje pro opožděné doručení z fronty ESP, i když jiný přijímač poslal stejný telegram už dříve, a funguje při souběžném zpracování.
 - Pravidla jsou společná pro ESP i pro každý koncentrátor, který předá skutečný rámec, včetně budoucího ACRIOS. Zařízení, které předá jen JSON, touto větou neprojde a rámec se pro něj nevytvoří.
@@ -620,14 +620,18 @@ MQTT/HTTPS položka
          CRC A/B včetně původních bajtů
          crc_error → receipt, bez raw / fronty / keepra
          original_frame zůstane na ingest_receipts (a v payloadu)
+         ingest_receipts se vloží před zápisem raw řádku
          canonical_frame + frame_hash → raw_telegrams
          telegram_dedup_keys při důvěryhodné kotvě
          pending → decode_queue
          boot_epoch|device_clock → raw_telegram_daily (poslední telegram dne)
-       ingest_receipts + případné ingest_message_keys
+         duplicitní rádiový příjem → stejný raw_telegram, vlastní časy receiptu
+       ingest_message_keys
 ```
 
-Identita zprávy zůstává `(ingest_source_id, msg_key_namespace, msg_key, item_index)` v `ingest_message_keys`. ESP fronta používá R20 `item_index = 0`. Opakované `evaluate_item` stejné TX1 trojice nic dalšího nezapisuje. Nové doručení stejného `msg_key` se shodným immutable je `duplicate_delivery` a nevytvoří druhý telegram ani druhou úlohu.
+Identita zprávy zůstává `(ingest_source_id, msg_key_namespace, msg_key, item_index)` v `ingest_message_keys`. ESP fronta používá R20 `item_index = 0`. Opakované `evaluate_item` stejné TX1 trojice nic dalšího nezapisuje. Nové doručení stejného `msg_key` se shodným immutable je `duplicate_delivery` a nevytvoří druhý telegram ani druhou úlohu. I tento další receipt si spočítá vlastní čas zachycení z údajů právě doručené položky a nepřepisuje je časy prvního receiptu.
+
+Dva přijímače téhož rámce se sloučí, jen když se jejich uložená okna překrývají. Při výchozím W = 10 minut to platí i při rozdílu kotvy 6 minut. Rozdíl 12 minut už překryv nemá: vznikne nový telegram `suspect_replay`, původní `receipt_count` a `capture_device_ids` zůstanou.
 
 Čas zachycení: `device_boots` epocha + `rx.uptime_ms` → `boot_epoch`; jinak `device_rx_unix_ms` → `device_clock`; jinak `server_only`. Writer epochy z heartbeatu v této etapě není; bez řádku `device_boots` a bez NTP času je kotva `server_only`. `server_only` uloží CRC-validní rámec jako `needs_review` nebo `probable_duplicate`, do `decode_queue` ho nedá a denního keepra nezapíše, protože keeper přijímá jen `boot_epoch` a `device_clock`.
 
