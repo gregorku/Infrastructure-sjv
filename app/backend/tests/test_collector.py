@@ -4,22 +4,26 @@ from __future__ import annotations
 
 import ast
 import unittest
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
-from sjv_collector.config import SUBSCRIBE_QOS, SUBSCRIBE_TOPIC
+from sjv_collector.config import SUBSCRIBE_QOS, SUBSCRIBE_TOPIC, CollectorConfig
 from sjv_collector.delivery import (
     DeliveryJob,
     DeliveryOutcome,
     device_code_from_topic,
     process_delivery,
+    rejection_is_durable,
 )
-from sjv_collector.mqtt_client import build_client
-from sjv_collector.config import CollectorConfig
+from sjv_collector.mqtt_client import build_client, suback_grants_qos1
 from sjv_ingest.auth_resolve import AuthResolveError
 from sjv_ingest.meter_ingress_filter import IngressFailClosedError
-from sjv_ingest.mqtt_rejection import EndpointLimitInvariantError
+from sjv_ingest.mqtt_rejection import (
+    EndpointLimitInvariantError,
+    previous_utc_month,
+    utc_partition_month,
+)
 from sjv_ingest.orchestrator import AcceptedTelegramsDelivery, EmptyTelegramsBatchError
 from sjv_ingest.service import IngestRejected
 from sjv_ingest.trusted_esp import TrustedEspAuth
@@ -29,6 +33,9 @@ from sjv_ingest.wire_esp import WireParseError
 RECEIVED = datetime(2026, 12, 19, 16, 0, tzinfo=timezone.utc)
 TOPIC = "sjv/v1/dev/ESP-SJV-001/telegrams"
 RAW = b'{"v":1}'
+CURRENT_MONTH = utc_partition_month(RECEIVED)
+PREVIOUS_MONTH = previous_utc_month(CURRENT_MONTH)
+OLDER_MONTH = date(2026, 10, 1)
 
 
 def _job(**overrides):
@@ -49,13 +56,21 @@ def _accepted(*, payload_id):
 
 
 class FakeConn:
-    def __init__(self, durable=True):
+    def __init__(self, durable=True, *, partition_month=CURRENT_MONTH, error=None):
         self.durable = durable
+        self.partition_month = partition_month
+        self.error = error
         self.queries = []
 
     def execute(self, sql, params=None):
         self.queries.append((sql, params))
-        return SimpleNamespace(fetchone=lambda: (1,) if self.durable else None)
+        if self.error is not None:
+            raise self.error
+        if not self.durable:
+            return SimpleNamespace(fetchone=lambda: None)
+        if params is not None and self.partition_month not in params[1:]:
+            return SimpleNamespace(fetchone=lambda: None)
+        return SimpleNamespace(fetchone=lambda: (self.partition_month,))
 
 
 class DeviceCodeTests(unittest.TestCase):
@@ -87,6 +102,35 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertTrue(allowed.puback_allowed)
         self.assertEqual(denied.outcome, DeliveryOutcome.FAIL_CLOSED)
         self.assertFalse(denied.puback_allowed)
+
+    def test_rejection_hash_only_in_older_partition_withholds_puback(self):
+        def boom(*args, **kwargs):
+            raise WireParseError("bad json")
+
+        conn = FakeConn(durable=True, partition_month=OLDER_MONTH)
+        result = process_delivery(conn, _job(), accept=boom)
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
+        sql, params = conn.queries[0]
+        self.assertIn("partition_month", sql)
+        self.assertEqual(params[1], CURRENT_MONTH)
+        self.assertEqual(params[2], PREVIOUS_MONTH)
+
+    def test_rejection_in_previous_month_is_durable(self):
+        digest_conn = FakeConn(durable=True, partition_month=PREVIOUS_MONTH)
+        self.assertTrue(rejection_is_durable(digest_conn, TOPIC, RAW, RECEIVED))
+
+    def test_sql_error_during_rejection_verify_is_fail_closed(self):
+        def boom(*args, **kwargs):
+            raise WireParseError("bad json")
+
+        result = process_delivery(
+            FakeConn(error=RuntimeError("sql verify failed")),
+            _job(),
+            accept=boom,
+        )
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
 
     def test_r7_all_reject_withholds_puback(self):
         result = process_delivery(
@@ -159,6 +203,22 @@ class CallbackAndClientTests(unittest.TestCase):
         for forbidden in ("accept_telegrams_delivery", "psycopg", "process_delivery"):
             self.assertNotIn(forbidden, text)
 
+    def test_sigterm_handler_stops_runtime(self):
+        source = (
+            Path(__file__).resolve().parents[1] / "sjv_collector" / "runtime.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("signal.SIGTERM", source)
+        self.assertIn("runtime.stop()", source)
+
+    def test_runtime_waits_for_workers_and_suback(self):
+        source = (
+            Path(__file__).resolve().parents[1] / "sjv_collector" / "runtime.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("on_subscribe", source)
+        self.assertIn("_wait_for_workers", source)
+        self.assertIn("MQTT SUBACK QoS 1 was not received", source)
+        self.assertNotIn("MQTT CONNACK was not received", source)
+
     def test_client_uses_manual_ack_and_persistent_session(self):
         config = CollectorConfig(
             database_url="postgresql://example",
@@ -175,8 +235,15 @@ class CallbackAndClientTests(unittest.TestCase):
         self.assertTrue(client._manual_ack)
         self.assertFalse(client._clean_session)
         self.assertEqual(client._client_id, b"sjv-collector")
+        self.assertFalse(client.suppress_exceptions)
         self.assertEqual(SUBSCRIBE_TOPIC, "sjv/v1/dev/+/telegrams")
         self.assertEqual(SUBSCRIBE_QOS, 1)
+
+    def test_suback_requires_granted_qos1(self):
+        self.assertTrue(suback_grants_qos1([SimpleNamespace(value=1, is_failure=False)]))
+        self.assertFalse(suback_grants_qos1([SimpleNamespace(value=0, is_failure=False)]))
+        self.assertFalse(suback_grants_qos1([SimpleNamespace(value=0x80, is_failure=True)]))
+        self.assertFalse(suback_grants_qos1([]))
 
 
 if __name__ == "__main__":

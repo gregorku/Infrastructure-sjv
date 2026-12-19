@@ -20,6 +20,8 @@ from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
     PayloadTooLargeError,
     mqtt_delivery_sha256,
+    previous_utc_month,
+    utc_partition_month,
 )
 from sjv_ingest.orchestrator import (
     AcceptedTelegramsDelivery,
@@ -116,7 +118,21 @@ def process_delivery(
         )
     except CLASSIFIED_PRE_TX1 as exc:
         # Orchestrator writes the rejection and re-raises only after COMMIT.
-        if not rejection_is_durable(conn, job.topic, job.raw):
+        try:
+            durable = rejection_is_durable(conn, job.topic, job.raw, job.received_at)
+        except Exception as verify_exc:
+            logger.exception(
+                "event=rejection_verify_failed topic=%s mid=%s error=%s",
+                job.topic,
+                job.mid,
+                type(verify_exc).__name__,
+            )
+            return DeliveryResult(
+                outcome=DeliveryOutcome.FAIL_CLOSED,
+                puback_allowed=False,
+                error=verify_exc,
+            )
+        if not durable:
             logger.error(
                 "event=rejection_not_durable topic=%s mid=%s error=%s",
                 job.topic,
@@ -213,18 +229,28 @@ def process_delivery(
     )
 
 
-def rejection_is_durable(conn, topic: str, raw: bytes) -> bool:
-    """Confirm the MQTT rejection row exists before Hop B PUBACK."""
+def rejection_is_durable(conn, topic: str, raw: bytes, received_at: datetime) -> bool:
+    """Confirm the MQTT rejection row exists in the writer's idempotency window.
+
+    The writer treats a hash as already stored when it exists in the UTC month
+    of ``received_at`` or the previous UTC month. A match only in an older
+    partition is not durable for this delivery.
+    """
 
     digest = mqtt_delivery_sha256(topic, raw)
+    month = utc_partition_month(received_at)
+    prior = previous_utc_month(month)
     row = conn.execute(
         """
-        SELECT 1
+        SELECT partition_month
         FROM ingest_rejections
-        WHERE detail->>'delivery_sha256' = %s
+        WHERE transport = 'mqtt'
+          AND detail->>'delivery_sha256' = %s
+          AND partition_month IN (%s, %s)
+        ORDER BY partition_month ASC, id ASC
         LIMIT 1
         """,
-        (digest,),
+        (digest, month, prior),
     ).fetchone()
     return row is not None
 

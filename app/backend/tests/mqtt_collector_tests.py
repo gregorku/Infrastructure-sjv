@@ -1,4 +1,4 @@
-"""Isolated MQTT collector checks P1–P10.
+"""Isolated MQTT collector checks P1–P10 and E2.4.2-C.
 
 Uses only the disposable Mosquitto and PostgreSQL started by
 ``isolated-mqtt-collector-test.sh``. Refuses production hosts, databases and
@@ -20,9 +20,15 @@ import psycopg
 from paho.mqtt.client import CallbackAPIVersion, Client
 from paho.mqtt.enums import MQTTProtocolVersion
 
+import sjv_collector.delivery as delivery_mod
+import sjv_collector.runtime as runtime_mod
 from sjv_collector.config import CollectorConfig
-from sjv_collector.runtime import CollectorRuntime
-from sjv_ingest.mqtt_rejection import mqtt_delivery_sha256
+from sjv_collector.db import connect_collector
+from sjv_collector.delivery import rejection_is_durable
+from sjv_collector.mqtt_client import build_client
+from sjv_collector.runtime import CollectorRuntime, CollectorStartError
+from sjv_ingest.mqtt_rejection import mqtt_delivery_sha256, previous_utc_month, utc_partition_month
+from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
@@ -346,6 +352,15 @@ def test_p2_commit_before_puback(conn):
         raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=2)).encode("utf-8")
         publish(TOPIC, raw, client_id=f"p2-pub-{RUN}")
         wait_until(lambda: payload_count(conn) == before + 1, message="P2 TX1 row")
+        wait_until(
+            lambda: any(event[0] == "puback" for event in runtime.events),
+            message="P2 PUBACK event",
+        )
+        names = [event[0] for event in runtime.events]
+        if "tx1_committed" not in names or "puback" not in names:
+            fail(f"P2 missing instrumented events: {names}")
+        if names.index("tx1_committed") > names.index("puback"):
+            fail("P2 recorded PUBACK before TX1 COMMIT")
     finally:
         stop_runtime(runtime)
     runtime = start_runtime(client_id=f"p2-{RUN}")
@@ -365,19 +380,19 @@ def test_p3_callback_exception_does_not_ack():
         seen["count"] += 1
         raise RuntimeError("callback failed")
 
-    client = Client(
-        CallbackAPIVersion.VERSION2,
-        client_id=f"p3-{RUN}",
-        clean_session=False,
-        protocol=MQTTProtocolVersion.MQTTv311,
-        manual_ack=True,
-    )
-    client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
-    client.on_connect = lambda cli, userdata, flags, rc, props: cli.subscribe(
-        "sjv/v1/dev/+/telegrams", qos=1
-    )
-    client.on_message = boom
-    client.suppress_exceptions = True
+    def make_client():
+        client = build_client(collector_config(client_id=f"p3-{RUN}"))
+        if client.suppress_exceptions:
+            fail("P3 build_client() must keep suppress_exceptions=False")
+        if not client._manual_ack:
+            fail("P3 build_client() must keep manual_ack=True")
+        client.on_connect = lambda cli, userdata, flags, rc, props: cli.subscribe(
+            "sjv/v1/dev/+/telegrams", qos=1
+        )
+        client.on_message = boom
+        return client
+
+    client = make_client()
     client.connect(MQTT_HOST, MQTT_PORT, 30)
     client.loop_start()
     wait_until(lambda: client.is_connected(), message="P3 connect")
@@ -385,7 +400,8 @@ def test_p3_callback_exception_does_not_ack():
     wait_until(lambda: seen["count"] >= 1, message="P3 callback")
     client.disconnect()
     client.loop_stop()
-    client.reconnect()
+    client = make_client()
+    client.connect(MQTT_HOST, MQTT_PORT, 30)
     client.loop_start()
     wait_until(lambda: seen["count"] >= 2, message="P3 redelivery after callback exception")
     client.disconnect()
@@ -590,12 +606,25 @@ def test_p9_rejection_idempotent(conn):
 def test_p10_worker_concurrency(conn):
     before = payload_count(conn)
     runtime = start_runtime(client_id=f"p10-{RUN}", worker_count=2, queue_size=8)
+    hold = threading.Event()
+    original = runtime_mod.process_delivery
+
+    def slow(conn_worker, job, **kwargs):
+        if not hold.wait(15):
+            fail("P10 hold was not released")
+        return original(conn_worker, job, **kwargs)
+
+    runtime_mod.process_delivery = slow
     try:
         for seq in (101, 102):
             raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=seq)).encode("utf-8")
             publish(TOPIC, raw, client_id=f"p10-pub-{seq}-{RUN}")
+        wait_until(lambda: runtime.max_inflight >= 2, timeout=15, message="P10 concurrent inflight")
+        hold.set()
         wait_until(lambda: payload_count(conn) >= before + 2, timeout=15, message="P10 TX1 rows")
     finally:
+        hold.set()
+        runtime_mod.process_delivery = original
         stop_runtime(runtime)
     print("PASS P10 concurrent workers stored both deliveries")
 
@@ -617,6 +646,294 @@ def test_r7_all_reject_no_puback_no_rows(conn):
     print("PASS R7 all-reject wrote neither TX1 nor ingest_rejections")
 
 
+def _older_month(received):
+    current = utc_partition_month(received)
+    previous = previous_utc_month(current)
+    return previous_utc_month(previous)
+
+
+def test_older_partition_hash_withholds_puback(conn):
+    received = datetime.now(timezone.utc)
+    older = _older_month(received)
+    raw = b'{"older-partition":true'
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    older_received = datetime(older.year, older.month, 15, 12, 0, tzinfo=timezone.utc)
+    bootstrap(
+        conn,
+        "SELECT sjv_create_month_partition(%s::regclass, %s)",
+        ("ingest_rejections", older),
+    )
+    bootstrap(
+        conn,
+        """
+        INSERT INTO ingest_rejections (
+            partition_month, received_at, transport, reason, detail
+        ) VALUES (
+            %s, %s, 'mqtt', 'unparseable', %s::jsonb
+        )
+        """,
+        (older, older_received, json.dumps({"delivery_sha256": digest, "size_bytes": len(raw)})),
+    )
+    collector_conn = connect_collector(URL)
+    try:
+        if rejection_is_durable(collector_conn, TOPIC, raw, received):
+            fail("older-only rejection hash was treated as durable")
+    finally:
+        collector_conn.close()
+
+    acks = []
+    original_process = runtime_mod.process_delivery
+
+    def boom(*args, **kwargs):
+        raise WireParseError("older partition probe")
+
+    def process_without_writer(conn_worker, job):
+        return original_process(conn_worker, job, accept=boom)
+
+    runtime_mod.process_delivery = process_without_writer
+    runtime = start_runtime(client_id=f"older-{RUN}")
+    original_ack = runtime._client.ack
+
+    def tracking_ack(mid, qos):
+        acks.append(mid)
+        return original_ack(mid, qos)
+
+    runtime._client.ack = tracking_ack
+    try:
+        publish(TOPIC, raw, client_id=f"older-pub-{RUN}")
+        time.sleep(2)
+        if acks:
+            fail("older-only rejection hash produced a PUBACK")
+    finally:
+        runtime._client.ack = original_ack
+        runtime_mod.process_delivery = original_process
+        stop_runtime(runtime)
+    print("PASS older partition hash withheld PUBACK")
+
+
+def test_rejection_verify_sql_error_fail_closed(conn):
+    raw = b'{"verify-sql":true'
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before = rejection_count(conn, digest)
+    original = delivery_mod.rejection_is_durable
+
+    def boom(*args, **kwargs):
+        raise psycopg.OperationalError("rejection verify failed")
+
+    delivery_mod.rejection_is_durable = boom
+    runtime = start_runtime(client_id=f"verify-{RUN}")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw, client_id=f"verify-pub-{RUN}")
+        wait_until(lambda: rejection_count(conn, digest) == before + 1, message="verify rejection row")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="verify fail-closed")
+        if acks:
+            fail("SQL error during rejection verify produced a PUBACK")
+    finally:
+        delivery_mod.rejection_is_durable = original
+        stop_runtime(runtime)
+    print("PASS rejection verify SQL error stayed FAIL_CLOSED without PUBACK")
+
+
+def test_worker_db_unavailable_does_not_connect_mqtt():
+    real_connect = runtime_mod.connect_collector
+    calls = {"n": 0}
+
+    def wrapped(url):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise psycopg.OperationalError("worker database unavailable")
+        return real_connect(url)
+
+    runtime_mod.connect_collector = wrapped
+    runtime = CollectorRuntime(collector_config(client_id=f"wdb-{RUN}"))
+    try:
+        try:
+            runtime.start()
+            fail("collector started despite worker DB failure")
+        except CollectorStartError:
+            pass
+        if runtime._client is not None:
+            fail("MQTT client was created after worker DB failure")
+        if runtime._mqtt_connected.is_set():
+            fail("MQTT was marked ready after worker DB failure")
+    finally:
+        runtime_mod.connect_collector = real_connect
+        runtime.stop()
+    print("PASS worker DB failure prevented MQTT connect")
+
+
+def test_unexpected_worker_exit_stops_ingress(conn):
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"wexit-{RUN}", worker_count=2)
+    original_get = runtime.jobs.get
+
+    def crash(*args, **kwargs):
+        runtime.jobs.get = original_get
+        raise RuntimeError("worker died")
+
+    runtime.jobs.get = crash
+    try:
+        wait_until(lambda: runtime.worker_exit_seen, timeout=10, message="worker exit")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="ingress stopped")
+        raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=210)).encode("utf-8")
+        publish(TOPIC, raw, client_id=f"wexit-pub-{RUN}")
+        time.sleep(1.5)
+        if payload_count(conn) != before:
+            fail("collector stored a delivery after unexpected worker exit")
+    finally:
+        stop_runtime(runtime)
+    print("PASS unexpected worker exit stopped ingress")
+
+
+def test_subscribe_error_fails_startup():
+    original = runtime_mod.subscribe_telegrams
+    runtime_mod.subscribe_telegrams = lambda client: (1, None)
+    runtime = CollectorRuntime(collector_config(client_id=f"suberr-{RUN}"))
+    try:
+        try:
+            runtime.start()
+            fail("collector started after subscribe() error")
+        except CollectorStartError:
+            pass
+        if runtime._mqtt_connected.is_set():
+            fail("MQTT was marked ready after subscribe() error")
+    finally:
+        runtime_mod.subscribe_telegrams = original
+        runtime.stop()
+    print("PASS subscribe() error failed collector startup")
+
+
+def test_suback_lower_qos_fails_startup():
+    original = runtime_mod.subscribe_telegrams
+
+    def subscribe_qos0(client):
+        rc, mid = client.subscribe("sjv/v1/dev/+/telegrams", qos=0)
+        return int(rc), mid
+
+    runtime_mod.subscribe_telegrams = subscribe_qos0
+    runtime = CollectorRuntime(collector_config(client_id=f"subqos-{RUN}"))
+    try:
+        try:
+            runtime.start()
+            fail("collector started after SUBACK QoS 0")
+        except CollectorStartError:
+            pass
+        if runtime._mqtt_connected.is_set():
+            fail("MQTT was marked ready after SUBACK QoS 0")
+    finally:
+        runtime_mod.subscribe_telegrams = original
+        runtime.stop()
+    print("PASS SUBACK with lower QoS failed collector startup")
+
+
+def test_suback_refused_fails_startup():
+    original = runtime_mod.suback_grants_qos1
+    runtime_mod.suback_grants_qos1 = lambda reason_code_list: False
+    runtime = CollectorRuntime(collector_config(client_id=f"subdeny-{RUN}"))
+    try:
+        try:
+            runtime.start()
+            fail("collector started after refused SUBACK")
+        except CollectorStartError:
+            pass
+        if runtime._mqtt_connected.is_set():
+            fail("MQTT was marked ready after refused SUBACK")
+    finally:
+        runtime_mod.suback_grants_qos1 = original
+        runtime.stop()
+    print("PASS refused SUBACK failed collector startup")
+
+
+def test_full_queue_no_puback_redelivery(conn):
+    runtime = start_runtime(client_id=f"qfull-{RUN}", worker_count=1, queue_size=1)
+    hold = threading.Event()
+    original = runtime_mod.process_delivery
+    acks = []
+
+    def slow(conn_worker, job, **kwargs):
+        if not hold.wait(40):
+            fail("queue-full hold was not released")
+        return original(conn_worker, job, **kwargs)
+
+    runtime_mod.process_delivery = slow
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    raws = [b'{"qfull":1', b'{"qfull":2', b'{"qfull":3']
+    try:
+        publish(TOPIC, raws[0], client_id=f"qfull-pub-1-{RUN}")
+        wait_until(lambda: runtime.max_inflight >= 1, message="queue-full inflight")
+        publish(TOPIC, raws[1], client_id=f"qfull-pub-2-{RUN}")
+        publish(TOPIC, raws[2], client_id=f"qfull-pub-3-{RUN}")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="queue full")
+        if acks:
+            fail("full queue produced a PUBACK")
+    finally:
+        stop_runtime(runtime)
+        hold.set()
+        runtime_mod.process_delivery = original
+
+    runtime = start_runtime(client_id=f"qfull-{RUN}", worker_count=1, queue_size=8)
+    try:
+        wait_until(
+            lambda: all(rejection_count(conn, mqtt_delivery_sha256(TOPIC, raw)) >= 1 for raw in raws),
+            timeout=15,
+            message="queue-full redelivery",
+        )
+    finally:
+        stop_runtime(runtime)
+    print("PASS full queue withheld PUBACK and broker redelivered")
+
+
+def test_sigterm_inflight_job_redelivers(conn):
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"term-{RUN}", worker_count=1, queue_size=2)
+    hold = threading.Event()
+    original = runtime_mod.process_delivery
+    acks = []
+
+    def slow(conn_worker, job, **kwargs):
+        if not hold.wait(40):
+            fail("SIGTERM hold was not released")
+        return original(conn_worker, job, **kwargs)
+
+    runtime_mod.process_delivery = slow
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=220)).encode("utf-8")
+    stopper = None
+    try:
+        publish(TOPIC, raw, client_id=f"term-pub-{RUN}")
+        wait_until(lambda: runtime.max_inflight >= 1, message="SIGTERM inflight")
+        stopper = threading.Thread(target=runtime.stop, name="sigterm-stop")
+        stopper.start()
+        stopper.join(timeout=25)
+        if stopper.is_alive():
+            fail("SIGTERM stop path did not finish within the bounded wait")
+        if acks:
+            fail("SIGTERM path PUBACKed an unfinished job")
+        hold.set()
+        wait_until(lambda: not runtime._has_inflight(), timeout=10, message="SIGTERM job release")
+        if acks:
+            fail("unfinished job received PUBACK after shutdown disconnect")
+    finally:
+        hold.set()
+        runtime_mod.process_delivery = original
+        if stopper is not None:
+            stopper.join(timeout=15)
+        else:
+            stop_runtime(runtime)
+
+    runtime = start_runtime(client_id=f"term-{RUN}")
+    try:
+        wait_until(lambda: payload_count(conn) >= before + 2, timeout=15, message="SIGTERM redelivery")
+    finally:
+        stop_runtime(runtime)
+    print("PASS SIGTERM left unfinished job unacked and broker redelivered")
+
+
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
@@ -633,6 +950,15 @@ def main():
         test_p9_rejection_idempotent(conn)
         test_p10_worker_concurrency(conn)
         test_r7_all_reject_no_puback_no_rows(conn)
+        test_older_partition_hash_withholds_puback(conn)
+        test_rejection_verify_sql_error_fail_closed(conn)
+        test_worker_db_unavailable_does_not_connect_mqtt()
+        test_unexpected_worker_exit_stops_ingress(conn)
+        test_subscribe_error_fails_startup()
+        test_suback_lower_qos_fails_startup()
+        test_suback_refused_fails_startup()
+        test_full_queue_no_puback_redelivery(conn)
+        test_sigterm_inflight_job_redelivers(conn)
     print("PASS mqtt_collector_tests")
 
 

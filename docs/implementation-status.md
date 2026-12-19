@@ -24,6 +24,17 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Chybí | Spuštění připravených testů; Application ACK publish (E3); Compose collector není v `compose.yml` ani v `deploy.sh` |
 | Nemění se | MQTT envelope, topics, Dynsec ACL, Mosquitto conf, TX1/TX2, R7, R39, R42, schéma DB |
 
+## E2.4.2-C — Oprava MQTT collector
+
+| | |
+| --- | --- |
+| Stav | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO**. Tato etapa testy, build, migrace, DB ani broker nespouštěla |
+| Implementováno | `rejection_is_durable()` ověřuje hash jen v UTC měsíci `received_at` a předchozím měsíci; SQL chyba ověření je FAIL_CLOSED bez PUBACK; workeři handshake před MQTT; MQTT ready až po SUBACK QoS 1; kontrola `subscribe()`; dohled workerů; SIGTERM zastaví příjem a nenechá nedokončený job s PUBACK |
+| Testy připravené, nespuštěné | Rozšířené unit testy a izolované MQTT testy: starší partition, SQL verify, start bez DB workera, pád workera, subscribe/SUBACK, P2 pořadí COMMIT→PUBACK, P3 `build_client()`, plná fronta, SIGTERM, P10 souběh |
+| Testy úspěšně ověřené | žádné |
+| Chybí | Skutečný běh připravených testů; Application ACK publish (E3) |
+| Nemění se | MQTT envelope, topics, TX1/TX2, rejection writer, R7, R39, R41, R42, schéma DB |
+
 ## E2.3 — MQTT rejection writer
 
 | | |
@@ -129,8 +140,8 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | **E2.4.2-B IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO** · E3 ACK publish **nezačaté** |
-| Implementováno | `app/backend/sjv_collector` volá existující `sjv_ingest` orchestrátor. Image `app/collector/Dockerfile` a `compose/60-collector.yml` jsou připravené. `compose.yml` collector neincluduje a `deploy.sh` ho nespouští |
+| Stav | **E2.4.2-C IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO** · E3 ACK publish **nezačaté** |
+| Implementováno | `app/backend/sjv_collector` volá existující `sjv_ingest` orchestrátor. E2.4.2-C zpřesňuje rejection durability, worker handshake, SUBACK a shutdown. Image `app/collector/Dockerfile` a `compose/60-collector.yml` jsou připravené. `compose.yml` collector neincluduje a `deploy.sh` ho nespouští |
 | Chybí | Ověření izolovaných MQTT testů; publish Application ACK; provozní E2E; epoch wait; ostatní uplink topics |
 | Další krok | Spustit připravené collector testy. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · OTESTOVÁNO |

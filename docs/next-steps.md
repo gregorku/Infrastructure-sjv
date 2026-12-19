@@ -36,7 +36,13 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 - **Stav:** implementováno ve zdrojovém kódu. Isolated MQTT testy P1–P10 jsou připravené, v této etapě **nespuštěné** a **neověřené**.
 - **Hotovo v kódu:** `paho-mqtt==2.2.0`, callback bez DB, bounded workers, PUBACK až po TX1 nebo durable rejection, R7 all-reject bez PUBACK, recovery před subscribe, Application ACK bez publish.
 - **Nepřidáno do produkčního startu:** `compose.yml` a `deploy.sh` collector nespouštějí. `compose/60-collector.yml` je jen připravený fragment.
-- **Další:** spustit `app/backend/tests/isolated-mqtt-collector-test.sh` a teprve po úspěchu označit Hop B za ověřený. E3 publish ACK zůstává další etapa.
+
+## E2.4.2-C — Oprava MQTT collector
+
+- **Stav:** opravy jsou ve zdrojovém kódu. Unit a isolated MQTT testy jsou rozšířené, v této etapě **nespuštěné** a **neověřené**.
+- **Hotovo v kódu:** rejection durability jen v aktuálním a předchozím UTC měsíci; SQL chyba ověření = FAIL_CLOSED bez PUBACK; worker handshake před MQTT; MQTT ready až po SUBACK QoS 1; dohled workerů; SIGTERM bez PUBACK nedokončeného jobu.
+- **Připravené, neověřené:** unit `test_collector.py` a isolated `mqtt_collector_tests.py` včetně P2 pořadí, P3 `build_client()`, P10 souběhu, plné fronty a SIGTERM.
+- **Další:** spustit `app/backend/tests/isolated-mqtt-collector-test.sh` a unit `test_collector.py`. Teprve po úspěchu označit E2.4.2-C za ověřené. E3 publish ACK zůstává další etapa.
 
 ## Nejbližší úkoly
 

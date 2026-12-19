@@ -29,8 +29,27 @@ def build_client(config: CollectorConfig) -> Client:
     return client
 
 
-def subscribe_telegrams(client: Client) -> None:
-    client.subscribe(SUBSCRIBE_TOPIC, qos=SUBSCRIBE_QOS)
+def subscribe_telegrams(client: Client) -> tuple[int, int | None]:
+    """Subscribe to telegrams. The caller must check the return code."""
+
+    rc, mid = client.subscribe(SUBSCRIBE_TOPIC, qos=SUBSCRIBE_QOS)
+    return int(rc), mid
+
+
+def suback_grants_qos1(reason_code_list) -> bool:
+    """Return True only when the broker granted QoS 1 for the single subscribe."""
+
+    if not reason_code_list or len(reason_code_list) != 1:
+        return False
+    reason = reason_code_list[0]
+    if getattr(reason, "is_failure", False):
+        return False
+    value = getattr(reason, "value", reason)
+    try:
+        granted = int(value)
+    except (TypeError, ValueError):
+        return False
+    return granted == SUBSCRIBE_QOS
 
 
 def send_puback(client: Client, mid: int, qos: int) -> bool:
