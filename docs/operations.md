@@ -1,6 +1,6 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje; produkční aplikační služby v Compose a `restore.sh` zatím nejsou.
+Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` collector nespouští. Izolované MQTT testy 19. 12. 2026 prošly. Produkční aplikační služby v provozním startu a `restore.sh` zatím nejsou.
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -113,7 +113,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
       3. Restart **jen** `sjv-traefik` (mount runtime `dynamic`); Mosquitto nerestartovat, pokud už je healthy.
       4. Externí stroj `testovaci`: OpenSSL na `sjv-mqtt.serveftp.org:8883` (TLS 1.3, CN shoda, Verification OK).
       5. MQTT účtem healthcheck: CONNECT + SUBSCRIBE `$SYS/broker/version` → verze brokeru; negativní MQTT 5 SUB/PUB mimo ACL → reason `0x87` (Not authorized).
-      6. **Neověřeno:** ESP32, ESP ACL v provozu, ingest telegramů, collector/ACK, E2E rádio→DB.
+      6. **Neověřeno K4 (16. 12. 2026):** ESP32, ESP ACL v provozu, ingest telegramů, provozní collector/ACK, E2E rádio→DB. Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 
@@ -249,7 +249,7 @@ Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-en
 
 ## Mimo aktuální provozní rozsah (B2)
 
-- Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector` a v provozu není nasazený.
+- Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 prošly a v provozu není nasazený. Application ACK publish chybí.
 - Mosquitto a PostgreSQL jsou připravené v Compose, ale nejsou součástí `deploy.sh` start seznamu.
 - Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
 - Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).

@@ -2,9 +2,9 @@
 
 Tento dokument je praktický implementační plán přijímače na známém cílovém
 hardware. Nenahrazuje [firmware-design.md](firmware-design.md), který zůstává
-hlavní technickou specifikací chování a architektury firmware. Dokumentace
-projektu stále označuje firmware, MQTT klient, HTTPS API a collector jako
-neimplementované.
+hlavní technickou specifikací chování a architektury firmware. Firmware a HTTPS API v tomto repozitáři nejsou. MQTT collector je ve
+zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026
+prošly a v provozu nenasazený zůstává. Application ACK publish chybí.
 
 Závazné hodnoty protokolu jsou v
 [data-ingestion.md](data-ingestion.md). **Datový kontrakt a požadavky na HW/firmware:**
@@ -271,8 +271,8 @@ sjv/v1/dev/{device}/telegrams
 Zařízení má podle návrhu publikovat raw dávky s QoS 1. Telemetrie má oddělený
 topic `sjv/v1/dev/{device}/telemetry`, rovněž QoS 1; nejde o náhradu raw
 telegramů. Heartbeat používá vlastní topic QoS 0. Tyto hodnoty jsou
-kontraktový návrh; MQTT klient, collector, HTTPS API ani firmware v
-repozitáři zatím nejsou.
+kontraktový návrh. MQTT collector je ve zdrojovém kódu a izolované MQTT
+testy 19. 12. 2026 prošly. HTTPS API ani firmware v tomto repozitáři nejsou.
 
 Před implementací telemetrie je nutné sjednotit topic registry a ověřit
 proti němu:

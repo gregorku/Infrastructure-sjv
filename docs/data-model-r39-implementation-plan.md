@@ -1,13 +1,13 @@
 # Návrh implementace R39 — S0a / S0b
 
 **Stav dokumentu:** schválený návrhový text (6. revize). Pravidla R39 / Q* se nemění.
-Datum textu: 2026-12-02 (doplnění §3.1b). **Stav kódu aktualizován 2026-12-03.**
+Datum textu: 2026-12-02 (doplnění §3.1b). **Aktuální stav kódu a izolovaných testů: 19. 12. 2026** (tabulka níže). Historický stav kódu 2026-12-03 zůstává v §1.
 Závazné zdroje: [data-contract.md](data-contract.md), [decisions.md](decisions.md) (R39), [database-design.md](database-design.md), [data-ingestion.md](data-ingestion.md), [next-steps.md](next-steps.md), [project-state.md](project-state.md).
 
 Tento dokument **nemění** společný datový kontrakt. Implementace probíhá po krocích §9 (M1…).
 Zachována je osa 5./6. revize (trigger ≠ invalidace).
 
-### Stav implementace (2026-12-03)
+### Stav implementace (aktuální evidence 19. 12. 2026)
 
 | Etapa | Stav |
 | --- | --- |
@@ -15,9 +15,9 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 | M1b fronta + enqueue (`0009`), Q12 B | **HOTOVO v kódu** (writer enqueue zatím ne) |
 | M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
 | Q11 COMMIT per meter (A) | **schváleno** |
-| M3 close + consumer (`0011`) | **HOTOVO v kódu** (necommitnuto) |
+| M3 close + consumer (`0011`) | **HOTOVO v kódu**; izolované PG IT 19. 12. 2026 PASS; provozní scheduler ne |
 | Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Aktuální head kódu je `0031_ingest_rejections_mqtt_delivery` |
-| Izolované PG IT na 0011 | **NEOVĚŘENO** (Docker chybí; static 998/0/6) |
+| Izolované PG IT | **OTESTOVÁNO 19. 12. 2026** na head `0031` (`sjv` + `sjv_repeat`). Historický stav 2026-12-03: NEOVĚŘENO na 0011 |
 | M3 předimplementační revize | **HOTOVO** |
 | Writer reading→enqueue | nezačato (mimo M3) |
 | M4 36m retence keepra | nezačata |
@@ -32,7 +32,7 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 
 | Revize | Soubor |
 | --- | --- |
-| Head **`0007_source_time_uint`** (tehdejší snapshot) | řetěz `0001`…`0007`; **aktuálně → `0011_meter_daily_close`** |
+| Head **`0007_source_time_uint`** (tehdejší snapshot) | řetěz `0001`…`0007`. Pozdější historický head po M3: `0011_meter_daily_close`. Aktuální head je v tabulce nahoře |
 
 Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` (ne z DDL v `0001_post.sql`); M1–M2 přidávají objekty v 0008–0010.
 
@@ -60,7 +60,7 @@ Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` 
 ### 1.5 `meter_daily_values`
 
 - **Historicky (snapshot):** nebylo v migracích 0001–0007 (docs `first_value`/`last_value`/…).
-- **Aktuálně (2026-12-03):** tabulka + trigger v **0008** (M1). Close + consumer v **0011** (M3, kód; IT NEOVĚŘENO).
+- **Historicky (2026-12-03):** tabulka + trigger v **0008** (M1). Close + consumer v **0011** (M3, kód; IT tehdy NEOVĚŘENO). Aktuální izolovaný M3 PASS 19. 12. 2026 je v tabulce nahoře.
 
 ### 1.6 Retence `sjv_retain_ingest_month` (`0003_post.sql`)
 
@@ -88,7 +88,7 @@ Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` 
 | Role | Co má dnes (relevantní) |
 | --- | --- |
 | `sjv_collector` | `SELECT, INSERT` na `raw_telegrams`, `telegram_dedup_keys`, …; **nemá** grant na `meter_readings` / `reading_provenance` |
-| `sjv_api` | `INSERT` na `decode_queue`; (snapshot) denní tabulky tehdy neexistovaly — **aktuálně** SELECT na M1/M2 daily |
+| `sjv_api` | `INSERT` na `decode_queue`; (snapshot) denní tabulky tehdy neexistovaly. Později SELECT na M1/M2 daily; aktuální stav je v tabulce nahoře |
 | `sjv_worker` | jen `decode_queue` SELECT/UPDATE pokusů/DELETE; **v migracích 0001–0007 nemá INSERT na `meter_readings`** (cíl docs: worker zapisuje odečty — grant **zatím chybí**) |
 | `sjv_maintenance` | `EXECUTE` retence + `sjv_create_month_partition` |
 | `sjv_readonly` | default `SELECT` na tabulky vlastníka |

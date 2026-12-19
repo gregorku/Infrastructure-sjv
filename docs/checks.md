@@ -1,6 +1,6 @@
 # Kontroly a testy
 
-Stav: etapa B2 + R31 DB. Sada běží offline. `docker compose config` se spustí jen když je CLI k dispozici a nic nespouští. Aktuální souhrn projektu: [project-state.md](project-state.md). Alembic head v kódu je `0031_ingest_rejections_mqtt_delivery` (zdroj pravdy: `app/backend/alembic/versions/`).
+Stav: etapa B2 + schéma 0031 + collector ve zdrojovém kódu. `./scripts/test.sh` spouští recovery, ACK sweep a meter-key testy v dočasném Docker image. `docker compose config` se spustí jen když je CLI k dispozici a nic nespouští. Aktuální souhrn projektu: [project-state.md](project-state.md). Alembic head v kódu je `0031_ingest_rejections_mqtt_delivery` (zdroj pravdy: `app/backend/alembic/versions/`). Poslední doložený VPS běh 19. 12. 2026: **1017 passed, 0 failed, 1 skipped**.
 
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Integrační testy a ověření běží na VPS. Commit a push až po kontrole a výslovném schválení. Tabulka níže popisuje, kde lze skript technicky spustit; skutečně používaný postup testuje na VPS.
 
@@ -8,23 +8,24 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | Příkaz | Kde | Mění soubory | Účel |
 | --- | --- | --- | --- |
-| `./scripts/test.sh` | lokální vývoj / offline | jen `.test-tmp/` (po běhu smazáno) | unit a statické testy bez Dockeru |
+| `./scripts/test.sh` | VPS s Dockerem; `python3` a `shellcheck` na hostiteli | jen `.test-tmp/` a vlastní dočasné backend unit-test objekty | statika, env, skripty, dynsec, backup logika, ingest kontrakt, recovery, ACK sweep, meter-key |
+| `app/backend/tests/isolated-backend-unit-test.sh` | volané z `test.sh`; VPS s Dockerem | jen objekty s labely tohoto běhu | dočasný `Dockerfile.test` image pro `test_recovery.py`, `test_ack_sweep.py`, `test_meter_keys.py` |
 | `app/backend/tests/isolated-schema-test.sh` | VPS s Dockerem; technicky i jiný stroj s Dockerem | jen vlastní dočasné Docker objekty a `sjv-alembic-itest.*` | jednorázový integrační test migrací a recovery |
 | `app/backend/tests/isolated-mqtt-collector-test.sh` | VPS s Dockerem; technicky i jiný stroj s Dockerem | jen vlastní dočasné Docker objekty, image a `/tmp/sjv-mqtt-collector-*` | jednorázový izolovaný test MQTT collectoru proti disposable PostgreSQL a Mosquitto |
 | `./scripts/shellcheck.sh` | kde je ShellCheck | ne | lint Bash |
 | `sudo ./scripts/check-env.sh` | produkční server | ne | ověření runtime `.env` a práv |
 
-`test.sh` je lokální offline sada. Nepotřebuje root, síť, Docker ani `/docker-data`. Skončí nenulovým kódem, pokud selže kterýkoli test. Přeskočené testy vypíše jako `SKIP` s důvodem a nepočítá je jako úspěšné.
+`test.sh` nepotřebuje root ani `/docker-data`. Recovery, ACK sweep a meter-key testy potřebují lokální Docker daemon a sestaví dočasný image z `Dockerfile.test` a `uv.lock`. Hostitelské `uv` ani Python balíčky `psycopg` / `cryptography` se neinstalují. Ingest kontrakt dál běží hostitelským `python3`. Skončí nenulovým kódem, pokud selže kterýkoli test. Přeskočené testy vypíše jako `SKIP` s důvodem a nepočítá je jako úspěšné.
 
 `isolated-schema-test.sh` je jednorázová kontrola, ne produkční služba. Sestaví dočasný image z `app/backend/Dockerfile.test` (zamčené závislosti z `uv.lock`), spustí dočasné PostgreSQL 19.0 ve vlastní síti a Alembic i Python testy provede jen uvnitř toho image. Hostitelský Debian neinstaluje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky. Po běhu maže jen objekty s vlastním run ID.
 
-Provozní skripty `python3` ani `shellcheck` nevolají a `check_environment` je nevyžaduje. Kompletní offline běh `test.sh` na Debianu 13 tyto dva balíčky potřebuje na **hostiteli** (ne v produkčním kontejneru):
+Provozní skripty `python3` ani `shellcheck` nevolají a `check_environment` je nevyžaduje. Kompletní běh `test.sh` na Debianu 13 potřebuje na **hostiteli** `python3`, `shellcheck` a lokální Docker daemon (ne v produkčním kontejneru):
 
 ```bash
 apt-get install python3 shellcheck
 ```
 
-Volitelné hostitelské `.venv` pro unit testy s `cryptography` / `psycopg` vzniká přes `uv sync --frozen --project app/backend`. To není instalace do produkčního image. `Dockerfile.test` je jen pro `isolated-schema-test.sh`.
+`Dockerfile.test` používají `isolated-schema-test.sh`, `isolated-mqtt-collector-test.sh` i dočasný backend unit-test image v `test.sh`. Hostitelské `.venv` pro tyto unit testy není potřeba.
 
 Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje balíček `python3`. Chybějící `shellcheck` nechá `shellcheck.sh` skončit kódem 3 a doporučí `apt-get install shellcheck`. `test.sh` tento krok přeskočí a dál doporučí `apt-get install python3 shellcheck`. Ostatní testy a bezpečnostní kontroly pokračují.
 
@@ -60,10 +61,10 @@ Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje b
 - Rotace `access.log`: práh velikosti a stáří, copytruncate se stejným inode, vlastníkem a právy, archiv 640, retence 14, odmítnutí symlinku, úklid po selhání gzipu a ponechání souboru mimo adresář logů. `traefik.log` skript nemění.
 - Zápis klíče smaže jen svůj dočasný soubor. Výstup klíč neobsahuje.
 
-### Kontrakt ingestu a TX1 recovery (unit)
+### Kontrakt ingestu, TX1 recovery, ACK sweep a meter-key (unit)
 
-- `app/backend/tests/test_ingest_contract.py` běží přes `python3` a standardní `unittest`. Pytest v projektu není. Test neotevírá PostgreSQL ani kontejner. Selhání kteréhokoli případu ukončí `test.sh` nenulovým kódem. Chybějící příkaz `python3` skončí stejnou chybou a text pojmenuje balíček `python3`. Výstup nepíše bajtkód do repozitáře.
-- `app/backend/tests/test_recovery.py` běží stejně offline: SQL stránkování / keyset, klasifikace výjimek a SQLSTATE, validace `batch_size` a CLI exit kódy. PostgreSQL ani kontejner neotevírá. Periodickou orchestraci recovery netestuje — ta v repozitáři není.
+- `app/backend/tests/test_ingest_contract.py` běží přes hostitelský `python3` a standardní `unittest`. Pytest v projektu není. Test neotevírá PostgreSQL ani kontejner. Selhání kteréhokoli případu ukončí `test.sh` nenulovým kódem. Chybějící příkaz `python3` skončí stejnou chybou a text pojmenuje balíček `python3`. Výstup nepíše bajtkód do repozitáře.
+- `app/backend/tests/test_recovery.py`, `test_ack_sweep.py` a `test_meter_keys.py` běží v dočasném `Dockerfile.test` kontejneru: `--network none`, checkout jen pro čtení, závislosti z image venv. Hostitelský Python tyto tři sady nespouští. `test_recovery.py` ověřuje SQL stránkování / keyset, klasifikaci výjimek a SQLSTATE, validaci `batch_size` a CLI exit kódy. Periodickou orchestraci recovery netestuje — ta v repozitáři není.
 
 ## Testy, které `test.sh` nespustí
 
@@ -76,7 +77,7 @@ Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje b
 | Ingest migrace PostgreSQL 19.0 | `test.sh` nespouští databázový kontejner | `app/backend/tests/isolated-schema-test.sh`: dočasný Python image (`Dockerfile.test`) + dočasné PostgreSQL 19.0 ve vlastní Docker síti. Alembic a Python testy neběží na hostitelském Debianu. Maže jen objekty s vlastním run ID. Kontroluje `alembic upgrade head` (head `0031_ingest_rejections_mqtt_delivery`), `alembic check`, schema/ingest/retention/O4b/uint, R39 suites + `r31_meter_registry_tests`. Viz session-log |
 | Retence ingestu staršího než 24 měsíců | `test.sh` nespouští databázový kontejner | Stejný izolovaný běh uvnitř test image, `tests/retention_tests.py`, rolí `sjv_maintenance`. Odklad kvůli `decode_queue` a kvůli `decoded` bez odečtu `raw:<id>`. Stavy `needs_review`, `ambiguous`, `pending`, `failed`, `no_key` a `suspect_replay` samy retenci neblokují. Odkaz na payload, který běh nechá, měsíc odloží. Odkaz odstraněný v tomtéž běhu payload pustí. Položky se odpojí před payloadem. `telegram_dedup_keys` se mažou před `raw_telegrams`. Příjem jiného měsíce a `device_events` zůstávají. `DETACH` a `DROP` jednoho potomka jsou jedna transakce a úspěch v `retention_log` je v ní. Chyba další krok měsíce nespustí a úspěšný záznam tohoto kroku nenechá. Zachytitelná chyba odkladu, kroku i vyhodnocení důvodu uvolní session zámek a další běh ho získá. Cizí zámek téže session odmítnutí mladého měsíce neuvolní. Dva běhy současně retenci neprovádějí. Volání uvnitř otevřené transakce skončí před získáním zámku. `COMMIT` po získání zámku procedura nezachytí; `sjv_retention_release_lock` pak uvolní jen zámek této session. Neplatný měsíc, krok nebo prázdný důvod `failed` nezapíšou. Vlastník funkcí je `sjv_owner`. `sjv_collector`, `sjv_api` a `sjv_readonly` retenci nespouštějí a `CREATE` ve schématu `public` nemá nikdo kromě `sjv_owner`. `ingest_receipts` na payload cizí klíč nemá |
 | TX1 recovery (izolované) | `test.sh` nespouští databázový kontejner | Stejný izolovaný běh uvnitř test image, `tests/recovery_tests.py`: výběr položek bez receiptu, volání existujícího `evaluate_item`, souběh / opakovaný běh, oprávnění `sjv_collector`. Periodický worker, host timer ani historický backfill se netestují — v repozitáři nejsou |
-| MQTT collector (izolované) | `test.sh` nespouští databázový ani MQTT kontejner | `app/backend/tests/isolated-mqtt-collector-test.sh`: disposable PostgreSQL 19.0 a Mosquitto, `alembic upgrade head`, potom `tests/mqtt_collector_tests.py`. Není produkční Compose stack |
+| MQTT collector (izolované) | `test.sh` nespouští databázový ani MQTT kontejner collectoru | `app/backend/tests/isolated-mqtt-collector-test.sh`: disposable PostgreSQL 19.0 a Mosquitto, `alembic upgrade head`, potom `tests/mqtt_collector_tests.py`. Není produkční Compose stack. Doložený úspěšný běh 19. 12. 2026: P1–P10 PASS, R7 PASS |
 
 ## Izolovaný integrační test databáze
 
@@ -119,7 +120,7 @@ Z kořene checkoutu:
 ./app/backend/tests/isolated-schema-test.sh
 ```
 
-Úspěch vypíše `Isolated ingest migration passed on two empty databases.` a skončí kódem 0. Selhání kteréhokoli kroku ukončí skript nenulovým kódem; relevantní log z `sjv-alembic-itest.*` se po redakci hesel vypíše na stderr. Souběžné běhy serializuje flock na `/tmp/sjv-isolated-schema-test.lock`.
+Úspěch vypíše `Isolated ingest migration passed on two empty databases.` a skončí kódem 0. Doložený úspěšný běh 19. 12. 2026 na VPS: `sjv` i `sjv_repeat`, head `0031_ingest_rejections_mqtt_delivery`. Selhání kteréhokoli kroku ukončí skript nenulovým kódem; relevantní log z `sjv-alembic-itest.*` se po redakci hesel vypíše na stderr. Souběžné běhy serializuje flock na `/tmp/sjv-isolated-schema-test.lock`.
 
 ### Úklid
 
@@ -139,7 +140,7 @@ Test neověřuje:
 
 Jednorázový běh `app/backend/tests/isolated-mqtt-collector-test.sh`. Není součástí `test.sh` a není produkční služba. Spouští vlastní dočasné PostgreSQL 19.0 a Mosquitto, sestaví test image z `app/backend/Dockerfile.test` a Alembic i `tests/mqtt_collector_tests.py` provede jen uvnitř toho image. Nepoužívá projektový Compose stack, živý broker `sjv-mosquitto`, produkční databázi ani runtime `.env`. Skutečný postup spouští tento harness na VPS. Cursor testy nespouští.
 
-První doložený běh na VPS skončil během Alembic migrace 0007 chybou `DuplicateFunction`. Úspěšný průchod migrací v tom běhu nenastal a MQTT testy collectoru nedoběhly. Samotné spuštění harnessu není úspěšné provedení testů collectoru. Oprava `CREATE OR REPLACE FUNCTION` v `0007_post.sql` je ve zdrojovém kódu; opakovaný běh na VPS zatím není doložen. E2.4.2-B i E2.4.2-C zůstávají IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO. Chyba E2.3 `pg_sequences.is_called` je samostatný výsledek writeru a s migrací 0007 se nezaměňuje.
+První doložený běh na VPS skončil během Alembic migrace 0007 chybou `DuplicateFunction`. To zůstává historií. Opakovaný běh 19. 12. 2026 harness úspěšně dokončil: P1–P10 PASS, R7 PASS, P10 souběh PASS; ověřeny výpadek DB, restart brokeru a opakované doručení. E2.4.2-B i E2.4.2-C jsou IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO. E2.3 writer je IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO. Izolovaný PASS není provozní E2E. `isolated-schema-test.sh` téhož dne prošel na `sjv` a `sjv_repeat` včetně `mqtt_rejection_tests.py`. E3 ACK publish zůstává nedokončený.
 
 Skript odmítne checkout pod `/docker-data`, `SJV_DATABASE_URL` z prostředí a host `MQTT_HOST=sjv-mosquitto`. Role hesla PostgreSQL generuje jen pro daný běh a do logu je nevypisuje.
 

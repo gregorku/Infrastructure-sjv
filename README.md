@@ -4,7 +4,7 @@ Informační systém SJV: sběr odečtů měřidel (wM-Bus), aplikace pro členy
 
 **Výchozí bod pro pokračování práce:** [docs/project-state.md](docs/project-state.md) — co je hotové, otestované, nasazené, co chybí a nejbližší krok.
 
-Stav: etapa **B2** (bezpečná lokální příprava a vzdálený plánovač Restic). `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose, ale deploy je nespouští. Zdroj `app/backend` (ingest, klíče, Alembic) existuje; produkční aplikační služby v Compose zatím nejsou. Cílová databáze je PostgreSQL 19.0.
+Stav: etapa **B2** (bezpečná lokální příprava a vzdálený plánovač Restic). `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose, ale deploy je nespouští. Zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`) existuje; collector je izolovaně otestovaný a v Compose startu nenasazený. Produkční aplikační služby v Compose zatím nejsou. Cílová databáze je PostgreSQL 19.0. Aktuální HEAD a evidence: [docs/project-state.md](docs/project-state.md).
 
 ## Dokumentace
 
@@ -40,7 +40,7 @@ sudo ./scripts/deploy.sh                # sítě, Traefik, CrowdSec a sjv-backup
 sudo ./scripts/init-backup.sh           # jednorázové založení Restic repozitáře (ne start plánovače)
 sudo ./scripts/post-deploy.sh           # registrace bouncer klíče, klíč se nevypíše
 sudo ./scripts/rotate-traefik-logs.sh   # copytruncate access.log, bez Dockeru
-./scripts/test.sh                       # offline testy, bez rootu a bez Docker démona
+./scripts/test.sh                       # testy; recovery/ACK sweep/meter-key v dočasném Docker image
 ```
 
 ## Pravidla repozitáře

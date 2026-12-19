@@ -6,11 +6,11 @@ Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datov�
 
 Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
 
-Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je; aplikační služby (backend, web, collector, …) v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
+Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je. `compose/60-collector.yml` existuje, ale není v `compose.yml` a `deploy.sh` collector nespouští. Backend a web v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
 
 ## A. Přehled
 
-Vývojová kontrola je `./scripts/test.sh`. Nepotřebuje root ani Docker démona a na hostiteli nic nemění. Jednorázová izolovaná kontrola schématu a recovery je `app/backend/tests/isolated-schema-test.sh`: sestaví dočasný Python test image z `app/backend/Dockerfile.test`, spustí dočasné PostgreSQL 19.0 ve vlastní Docker síti, uvnitř image provede Alembic i Python testy a po běhu odstraní jen objekty označené vlastním run ID. Odmítne `/docker-data` i zděděné `SJV_DATABASE_URL`. Produkční Debian nepotřebuje `uv`, Alembic, SQLAlchemy ani Python testovací závislosti. Ani jeden z těchto běhů není instalace na VPS.
+Vývojová kontrola je `./scripts/test.sh`. Nepotřebuje root. Recovery, ACK sweep a meter-key testy potřebují lokální Docker daemon a sestaví dočasný image z `app/backend/Dockerfile.test`; hostitelské `uv` ani balíčky `psycopg` / `cryptography` se neinstalují. Ingest kontrakt běží hostitelským `python3`. Jednorázová izolovaná kontrola schématu a recovery je `app/backend/tests/isolated-schema-test.sh`: sestaví dočasný Python test image z `app/backend/Dockerfile.test`, spustí dočasné PostgreSQL 19.0 ve vlastní Docker síti, uvnitř image provede Alembic i Python testy a po běhu odstraní jen objekty označené vlastním run ID. Odmítne `/docker-data` i zděděné `SJV_DATABASE_URL`. Produkční Debian nepotřebuje `uv`, Alembic, SQLAlchemy ani Python testovací závislosti. Ani jeden z těchto běhů není instalace na VPS.
 
 Provozní instalace je ruční postup v testovacím Incus kontejneru `sjv-monitoring`. `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh`, `post-deploy.sh`, `reload.sh`, `create-dashboard-user.sh` a `rotate-traefik-logs.sh` chtějí root a mountpoint `/docker-data`. `shellcheck.sh` root nechce. Repozitář DNS, HAProxy, Incus ani firewall nemění.
 
@@ -67,10 +67,10 @@ Klasifikace:
 | `htpasswd` | heslo Traefik dashboardu | hostitel | Debian: `apt-get install apache2-utils` |
 | `python3` | dynsec skripty; offline a IT helpery | hostitel (test / dynsec), ne runtime image služby | Debian: `apt-get install python3` |
 | `shellcheck` | lint Bash | vývojový hostitel | Debian: `apt-get install shellcheck` |
-| `uv` + `app/backend/uv.lock` | zamčení Python závislostí | build `Dockerfile.test` nebo volitelně host `.venv` | `uv sync --frozen --project app/backend`; do runtime kontejneru ne |
+| `uv` + `app/backend/uv.lock` | zamčení Python závislostí | build `Dockerfile.test` | `uv sync --frozen` jen při buildu test image; do runtime kontejneru ne |
 | `alembic` | migrace schématu | **dnes:** IT v `Dockerfile.test` a ruční `alembic` s `SJV_DATABASE_URL`; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
-| `cryptography` | AES-GCM (`sjv_keys`, `app-kek`) | **dnes:** unit testy / volitelné host `.venv` / IT; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
-| `psycopg` | PostgreSQL klient (`sjv_ingest`, recovery, IT) | **dnes:** unit/IT a volitelné host `.venv`; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
+| `cryptography` | AES-GCM (`sjv_keys`, `app-kek`) | **dnes:** dočasný `Dockerfile.test` image / IT; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
+| `psycopg` | PostgreSQL klient (`sjv_ingest`, recovery, IT) | **dnes:** dočasný `Dockerfile.test` image / IT; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
 | `sqlalchemy` | metadata (`sjv_db`) a Alembic env | **dnes:** migrace / IT / metadata v testech; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
 | restic 0.19.1 | vzdálená záloha | runtime image `sjv-backup` | `backup/Dockerfile` (SHA256 pin) |
 | bash, jq, tzdata, util-linux, ca-certificates | plánovač a `flock` v `sjv-backup` | runtime image `sjv-backup` | `apk` v `backup/Dockerfile` |
@@ -90,7 +90,7 @@ Rozlišují se tři režimy:
 
 | Režim | Příkaz | Co potřebuje | Co nedělá |
 | --- | --- | --- | --- |
-| Lokální unit / offline | `./scripts/test.sh` | `python3`, volitelně `.venv` ze `uv sync --frozen --project app/backend`, `shellcheck` | nespouští Docker ani databázi; neinstaluje nic do runtime image služby |
+| Vývojová sada `test.sh` | `./scripts/test.sh` | `python3`, `shellcheck`, lokální Docker daemon pro recovery/ACK sweep/meter-key | nespouští databázi ani produkční Compose; neinstaluje hostitelské `uv` ani Python testovací balíčky |
 | Jednorázový izolovaný integrační test | `app/backend/tests/isolated-schema-test.sh` | Docker démon, host `python3` jen pro lock/secrets/cesty | neinstaluje Python závislosti do hostitelského Debianu; Alembic a testy běží v dočasném image |
 | Provozní instalace na aktuálním testovacím VPS | `init.sh` / `deploy.sh` / … | root, `/docker-data`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
 
@@ -100,11 +100,7 @@ Kompletní `./scripts/test.sh` na Debianu 13 potřebuje balíčky `python3` a `s
 apt-get install python3 shellcheck
 ```
 
-Volitelné hostitelské `.venv` pro unit testy s `cryptography` / `psycopg`:
-
-```bash
-uv sync --frozen --project app/backend
-```
+Recovery, ACK sweep a meter-key testy berou `cryptography` a `psycopg` z dočasného image `Dockerfile.test`. Hostitelské `.venv` pro `test.sh` není potřeba.
 
 Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje balíček `python3`. Chybějící `shellcheck` nechá `./scripts/shellcheck.sh` skončit kódem 3 a doporučí `apt-get install shellcheck`. Python k tomu není potřeba. `test.sh` tento krok přeskočí, ostatní testy a bezpečnostní kontroly doběhnou a dál doporučí `apt-get install python3 shellcheck`.
 
@@ -271,7 +267,7 @@ docker compose up -d sjv-mosquitto
 
 Testovací skripty byly jen v `/tmp` na `testovaci` (ne v Gitu). Hesla do dokumentace nepatří.
 
-**Neověřeno:** připojení ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; collector + ACK; E2E rádio → DB.
+**Neověřeno:** připojení ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; nasazený collector + ACK publish; E2E rádio → DB. Izolované MQTT testy collectoru 19. 12. 2026 prošly.
 
 ### `reload.sh`
 
@@ -361,7 +357,7 @@ Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako 
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/collector/E2E telegramy ne).
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
 
 Kontroly, které projekt sám popisuje:
 
@@ -376,7 +372,7 @@ Kontrola databáze, oprávnění rolí a schématu na VPS hotový skript nemá. 
 ./scripts/test.sh
 ```
 
-`./scripts/test.sh --static` je totéž. Výchozí argument je `--static`. Běh je offline. Na Debianu 13 ho doplňují balíčky `python3` a `shellcheck` příkazem `apt-get install python3 shellcheck`. Samostatný `./scripts/shellcheck.sh` bez balíčku skončí kódem 3 a doporučí `apt-get install shellcheck`.
+`./scripts/test.sh --static` je totéž. Výchozí argument je `--static`. Na Debianu 13 ho doplňují balíčky `python3` a `shellcheck` příkazem `apt-get install python3 shellcheck` a lokální Docker daemon pro tři unit sady v dočasném image. Samostatný `./scripts/shellcheck.sh` bez balíčku skončí kódem 3 a doporučí `apt-get install shellcheck`.
 
 Dostupnost HTTPS pro `SJV_DOMAIN` závisí na HAProxy a DNS mimo tento repozitář. Příkaz, který by je z checkoutu ověřil, tu není. Dashboard se publikuje jen s existujícím souborem hesel a s `ADMIN_IP_ALLOWLIST`.
 
@@ -527,7 +523,7 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | `scripts/check-mosquitto-dynsec.sh` | offline kontrola Dynsec JSON; `--expect-from-env` = usernames z `.env` | po init, před nebo bez brokeru | ano |
 | `scripts/reload.sh` | totéž co `deploy.sh` | místo dalšího `deploy.sh` | ano |
 | `scripts/rotate-traefik-logs.sh` | copytruncate `access.log` | ručně, dokud timer není nasazený | ano, prázdný soubor nerotuje |
-| `scripts/test.sh` | offline testy | vývoj, před změnou, bez VPS | ano, hostitele nemění. Debian 13: `python3` a `shellcheck` |
+| `scripts/test.sh` | vývojové testy | vývoj, před změnou; na VPS s Dockerem | ano, produkční stack nemění. Debian 13: `python3`, `shellcheck`; recovery/ACK sweep/meter-key potřebují Docker |
 | `scripts/shellcheck.sh` | ShellCheck skriptů | spolu s `test.sh`, nebo samostatně | ano, kód 3 doporučí `apt-get install shellcheck` |
 
 `upgrade.sh`, `restore.sh` a `maintenance.sh` v této tabulce nejsou, protože v `scripts/` nejsou. `scripts/backup.sh` vytváří jen lokální přípravu a denní Restic snapshot nespouští.
