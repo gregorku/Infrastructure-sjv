@@ -153,11 +153,10 @@ def main():
         for fn in (
             "sjv_retain_raw_telegram_daily",
             "sjv_retain_device_events_month",
-            "sjv_retention_raw_keeper_ready",
             "sjv_raw_telegram_daily_upsert",
             "sjv_ensure_raw_telegram_partition",
             "sjv_retain_notifications",
-            "sjv_retain_resolved_alert_instances",
+            "sjv_retain_resolved_alerts",
             "sjv_retain_meter_diagnostic_history",
         ):
             if (
