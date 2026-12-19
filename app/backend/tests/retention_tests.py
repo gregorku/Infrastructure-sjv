@@ -600,6 +600,7 @@ def _lock_predicate_and_foreign_lock(conn):
 
 
 def _privileges(conn):
+    # EXECUTE grants from 0003, re-granted in 0021, plus later retain entry points.
     maintenance_execute = {
         "sjv_retain_ingest_month(date)",
         "sjv_retention_record_failure(date, text, text)",
@@ -607,9 +608,18 @@ def _privileges(conn):
         "sjv_retention_capture_gate(date, date, text)",
         "sjv_retention_apply_one(date, text)",
         "sjv_retention_log_failed(date, text, text)",
+        "sjv_retention_delete_aged(text, integer)",
+        "sjv_retain_aged_keys(integer)",
+        "sjv_retain_raw_telegram_daily(date)",
+        "sjv_retain_device_events_month(date)",
+        "sjv_retain_meter_diagnostic_history()",
+        "sjv_retain_notifications()",
+        "sjv_retain_resolved_alerts()",
     }
+    # REVOKE FROM PUBLIC with no GRANT: helpers stay owner-only.
     internal = {
         "sjv_retention_month_ok(date)",
+        "sjv_retention_month_older(date, integer)",
         "sjv_retention_defer_reason(date)",
         "sjv_retention_actual_payload_refs(date)",
         "sjv_retention_detach(regclass, date)",
@@ -637,6 +647,23 @@ def _privileges(conn):
         ).fetchone()[0]
         if maintenance != (signature in maintenance_execute) or not owner:
             fail(f"execute on {signature} is maintenance={maintenance} owner={owner}")
+        public_allowed = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_proc AS procedures
+                CROSS JOIN LATERAL aclexplode(
+                    coalesce(procedures.proacl, acldefault('f', procedures.proowner))
+                ) AS acl
+                WHERE procedures.oid = %s::regprocedure
+                  AND acl.grantee = 0
+                  AND acl.privilege_type = 'EXECUTE'
+            )
+            """,
+            (signature,),
+        ).fetchone()[0]
+        if public_allowed:
+            fail(f"PUBLIC can execute {signature}")
     public_execute = conn.execute(
         """
         SELECT count(*)
@@ -646,7 +673,7 @@ def _privileges(conn):
         WHERE namespaces.nspname = 'public'
           AND (
               procedures.proname LIKE 'sjv_retention%'
-              OR procedures.proname = 'sjv_retain_ingest_month'
+              OR procedures.proname LIKE 'sjv_retain_%'
           )
           AND acl.grantee = 0
           AND acl.privilege_type = 'EXECUTE'
@@ -662,7 +689,7 @@ def _privileges(conn):
         WHERE namespaces.nspname = 'public'
           AND (
               procedures.proname LIKE 'sjv_retention%'
-              OR procedures.proname = 'sjv_retain_ingest_month'
+              OR procedures.proname LIKE 'sjv_retain_%'
           )
           AND procedures.proacl IS NULL
         """
@@ -672,36 +699,45 @@ def _privileges(conn):
     rows = conn.execute(
         """
         SELECT procedures.proname, pg_get_userbyid(procedures.proowner),
-               procedures.prosecdef, procedures.proconfig::text
+               procedures.prosecdef, procedures.proconfig::text,
+               pg_get_function_identity_arguments(procedures.oid)
         FROM pg_proc AS procedures
         JOIN pg_namespace AS namespaces ON namespaces.oid = procedures.pronamespace
         WHERE namespaces.nspname = 'public'
           AND (
               procedures.proname LIKE 'sjv_retention%'
-              OR procedures.proname = 'sjv_retain_ingest_month'
+              OR procedures.proname LIKE 'sjv_retain_%'
           )
-        ORDER BY procedures.proname
+        ORDER BY procedures.proname, pg_get_function_identity_arguments(procedures.oid)
         """
     ).fetchall()
     definers = {
+        "sjv_retain_device_events_month",
+        "sjv_retain_meter_diagnostic_history",
+        "sjv_retain_notifications",
+        "sjv_retain_raw_telegram_daily",
+        "sjv_retain_resolved_alerts",
         "sjv_retention_actual_payload_refs",
         "sjv_retention_apply_one",
         "sjv_retention_apply_step",
         "sjv_retention_capture_gate",
         "sjv_retention_defer_reason",
+        "sjv_retention_delete_aged",
         "sjv_retention_detach",
         "sjv_retention_lock_held",
         "sjv_retention_log_deferred",
         "sjv_retention_log_failed",
         "sjv_retention_month_ok",
+        "sjv_retention_month_older",
         "sjv_retention_release_lock",
     }
     invokers = {
+        "sjv_retain_aged_keys",
         "sjv_retain_ingest_month",
         "sjv_retention_record_failure",
     }
     seen = set()
-    for name, owner, definer, config in rows:
+    for name, owner, definer, config, _identity in rows:
         seen.add(name)
         if owner != "sjv_owner":
             fail(f"{name} is owned by {owner}")
@@ -741,8 +777,23 @@ def _privileges(conn):
     body = conn.execute(
         "SELECT pg_get_functiondef('sjv_retention_detach(regclass, date)'::regprocedure)"
     ).fetchone()[0]
-    if "%I" not in body or "device_events" in body:
-        fail("detach does not keep quoted identifiers inside the allowlist")
+    # 0021 allowlist: ingest parents plus device_telemetry and device_events.
+    # Names stay quoted via %I; ingest retention still does not call this for events.
+    if "%I" not in body:
+        fail("detach does not keep quoted identifiers")
+    for parent in (
+        "ingest_dedup_candidates",
+        "ingest_receipts",
+        "ingest_rejections",
+        "decoded_observations",
+        "ingest_payload_items",
+        "ingest_payloads",
+        "raw_telegrams",
+        "device_telemetry",
+        "device_events",
+    ):
+        if parent not in body:
+            fail(f"detach allowlist omits {parent}")
     conn.execute("SET ROLE sjv_maintenance")
     try:
         conn.execute("SELECT sjv_retention_month_ok(%s)", (date(2018, 1, 1),))
