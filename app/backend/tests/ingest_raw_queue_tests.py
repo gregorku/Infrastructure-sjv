@@ -285,6 +285,11 @@ def main():
         if version != (HEAD,):
             fail(f"expected alembic head {HEAD}, got {version}")
         ctx = seed(conn)
+        baseline_raw = conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0]
+        baseline_queue = decode_queue_count(conn)
+        baseline_null_meter = conn.execute(
+            "SELECT count(*) FROM raw_telegrams WHERE meter_id IS NULL"
+        ).fetchone()[0]
 
         good = format_b_frame(KNOWN_ID, acc=0x11)
         first = evaluate(conn, store_item(conn, ctx, good, seq=1))
@@ -312,8 +317,11 @@ def main():
         canonical = conn.execute(
             "SELECT canonical_frame FROM raw_telegrams LIMIT 1"
         ).fetchone()[0]
-        if raw_count != 1 or queue_count != 1:
-            fail(f"expected one raw telegram and one queue row, got {raw_count}/{queue_count}")
+        if raw_count != baseline_raw + 1 or queue_count != baseline_queue + 1:
+            fail(
+                "expected one raw telegram and one queue row, got "
+                f"{raw_count - baseline_raw}/{queue_count - baseline_queue}"
+            )
         if daily is None or daily[0] != good or daily[2] != ctx["known_meter"]:
             fail("daily keeper did not store the original CRC frame")
         if receipt[0] != good or receipt[1] is None or receipt[2] != "accepted":
@@ -325,9 +333,9 @@ def main():
         again = evaluate(conn, store_item(conn, ctx, good, seq=1))
         if again.receipt_status != "duplicate_delivery":
             fail(f"repeat delivery status {again.receipt_status}")
-        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 1:
+        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != baseline_raw + 1:
             fail("duplicate_delivery created another raw telegram")
-        if decode_queue_count(conn) != 1:
+        if decode_queue_count(conn) != baseline_queue + 1:
             fail("duplicate_delivery created another decode_queue row")
         print("PASS duplicate_delivery keeps one telegram and one queue row")
 
@@ -337,9 +345,9 @@ def main():
         )
         if radio.receipt_status != "duplicate":
             fail(f"same radio telegram from a new msg_key was {radio.receipt_status}")
-        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 1:
+        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != baseline_raw + 1:
             fail("radio duplicate created another raw telegram")
-        if decode_queue_count(conn) != 1:
+        if decode_queue_count(conn) != baseline_queue + 1:
             fail("radio duplicate created another decode_queue row")
         print("PASS radio duplicate attaches to the existing telegram")
 
@@ -348,9 +356,9 @@ def main():
         later_result = evaluate(conn, later_stored)
         if later_result.receipt_status != "accepted":
             fail(f"second unique telegram was {later_result.receipt_status}")
-        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 2:
+        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != baseline_raw + 2:
             fail("second unique telegram of the day was not stored")
-        if decode_queue_count(conn) != 2:
+        if decode_queue_count(conn) != baseline_queue + 2:
             fail("daily keeper must not be the decode source; both pending telegrams need a queue row")
         daily_frame = bootstrap(
             conn,
@@ -366,7 +374,7 @@ def main():
         crc_fail = evaluate(conn, store_item(conn, ctx, bytes(bad), seq=4))
         if crc_fail.receipt_status != "crc_error":
             fail(f"bad CRC status {crc_fail.receipt_status}")
-        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 2:
+        if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != baseline_raw + 2:
             fail("CRC failure created a raw telegram")
         print("PASS CRC failure is crc_error and writes no raw row")
 
@@ -374,7 +382,12 @@ def main():
         unknown_result = evaluate(conn, store_item(conn, ctx, unknown, seq=5))
         if unknown_result.receipt_status != "unknown_meter":
             fail(f"unknown meter TX2 status {unknown_result.receipt_status}")
-        if conn.execute("SELECT count(*) FROM raw_telegrams WHERE meter_id IS NULL").fetchone()[0]:
+        if (
+            conn.execute(
+                "SELECT count(*) FROM raw_telegrams WHERE meter_id IS NULL"
+            ).fetchone()[0]
+            != baseline_null_meter
+        ):
             fail("unknown meter created a raw telegram")
         print("PASS TX2 unknown meter writes no raw telegram")
 
@@ -394,7 +407,7 @@ def main():
         recovered = evaluate(conn, later_stored)
         if recovered.receipt_id != later_result.receipt_id:
             fail("short-circuit created another receipt")
-        if decode_queue_count(conn) != 2:
+        if decode_queue_count(conn) != baseline_queue + 2:
             fail("short-circuit enqueued again")
         print("PASS repeated evaluate of the same TX1 item does not enqueue again")
 
