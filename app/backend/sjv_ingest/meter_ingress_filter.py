@@ -110,24 +110,11 @@ SELECT
    AND m.wmbus_id = %s
 """
 
-# Lock the meters row. Open installations are locked separately (PostgreSQL
-# forbids FOR SHARE on the nullable side of an OUTER JOIN).
-SQL_METER_BY_IDENTITY_FOR_INGRESS_FOR_SHARE = """
-SELECT
-    m.id,
-    m.status
-  FROM meters AS m
- WHERE m.manufacturer_code = %s
-   AND m.wmbus_id = %s
- FOR SHARE OF m
-"""
-
-SQL_OPEN_INSTALLATION_FOR_SHARE = """
-SELECT i.id
-  FROM meter_installations AS i
- WHERE i.meter_id = %s
-   AND i.removed_at IS NULL
- FOR SHARE OF i
+# Locked lookup uses sjv_meter_ingress_lock: collector has no UPDATE on meters
+# or meter_installations, and PostgreSQL requires UPDATE privilege for FOR SHARE.
+SQL_METER_INGRESS_LOCK = """
+SELECT meter_id, status, has_open_installation
+  FROM sjv_meter_ingress_lock(%s, %s)
 """
 
 # Permanent tables that MUST NOT receive unknown-radio writes under this policy.
@@ -295,26 +282,19 @@ def lookup_meter_for_ingress(
 def lookup_meter_for_ingress_for_share(
     conn, manufacturer_code: str, wmbus_id: str
 ) -> MeterIngressVerdict:
-    """Live DB gate with FOR SHARE (call inside an open write transaction)."""
+    """Live DB gate with FOR SHARE (call inside an open write transaction).
+
+    The lock is taken by ``sjv_meter_ingress_lock`` so ``sjv_collector`` does
+    not need UPDATE on ``meters`` or ``meter_installations``.
+    """
     try:
         row = conn.execute(
-            SQL_METER_BY_IDENTITY_FOR_INGRESS_FOR_SHARE,
+            SQL_METER_INGRESS_LOCK,
             (manufacturer_code, wmbus_id),
         ).fetchone()
-        if row is None:
-            return classify_wmbus_row(None)
-        meter_id, status = row[0], row[1]
-        open_row = conn.execute(
-            SQL_OPEN_INSTALLATION_FOR_SHARE, (meter_id,)
-        ).fetchone()
-        has_open = open_row is not None
     except Exception as exc:  # noqa: BLE001
         raise IngressFailClosedError("allowlist locked lookup failed") from exc
-    return classify_registered_meter(
-        meter_id=meter_id,
-        status=status,
-        has_open_installation=has_open,
-    )
+    return classify_wmbus_row(row)
 
 
 def extract_wmbus_id_from_frame(frame: bytes | None) -> str | None:
