@@ -106,6 +106,21 @@ def _patch_allow_all_ingress():
     )
 
 
+def _patch_rejection_writer():
+    """Unit tests mock the DB; rejection persistence is covered separately."""
+
+    return patch("sjv_ingest.orchestrator.persist_pre_tx1_mqtt_rejection")
+
+
+def _patch_endpoint_limits():
+    """Unit tests mock the DB; limit enforcement is covered separately."""
+
+    return (
+        patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+        patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
+    )
+
+
 class AcceptTelegramsDeliveryTest(unittest.TestCase):
     def test_happy_path_order_and_tx1_only(self):
         raw = _payload(_valid_body())
@@ -164,6 +179,11 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
             ) as mock_tx1,
             patch("sjv_ingest.orchestrator.evaluate_item") as mock_tx2,
             patch("sjv_ingest.orchestrator.build_application_ack") as mock_ack,
+            patch(
+                "sjv_ingest.orchestrator.persist_pre_tx1_mqtt_rejection"
+            ) as mock_reject,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             accepted = accept_telegrams_delivery(
                 conn,
@@ -180,6 +200,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
         mock_tx1.assert_called_once()
         mock_tx2.assert_not_called()
         mock_ack.assert_not_called()
+        mock_reject.assert_not_called()
 
         self.assertIsInstance(accepted, AcceptedTelegramsDelivery)
         self.assertEqual(accepted.payload_id, 100)
@@ -214,6 +235,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 side_effect=trusted_side_effect,
             ),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             accept_telegrams_delivery(
                 conn,
@@ -236,6 +259,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
             patch("sjv_ingest.orchestrator.resolve_trusted_auth") as mock_auth,
             patch("sjv_ingest.orchestrator.parse_esp_telegrams_payload") as mock_parse,
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            _patch_rejection_writer() as mock_reject,
         ):
             with self.assertRaises(AuthResolveError):
                 accept_telegrams_delivery(
@@ -249,6 +273,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
         mock_auth.assert_not_called()
         mock_parse.assert_not_called()
         mock_tx1.assert_not_called()
+        mock_reject.assert_called_once()
 
     def test_auth_failure_skips_parse_and_tx1(self):
         conn = MagicMock()
@@ -263,6 +288,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
             ),
             patch("sjv_ingest.orchestrator.parse_esp_telegrams_payload") as mock_parse,
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            _patch_rejection_writer() as mock_reject,
         ):
             with self.assertRaises(AuthResolveError):
                 accept_telegrams_delivery(
@@ -274,6 +300,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 )
         mock_parse.assert_not_called()
         mock_tx1.assert_not_called()
+        mock_reject.assert_called_once()
 
     def test_wire_parse_failure_skips_tx1(self):
         conn = MagicMock()
@@ -291,6 +318,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 side_effect=WireParseError("bad json"),
             ),
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            _patch_rejection_writer() as mock_reject,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
         ):
             with self.assertRaises(WireParseError):
                 accept_telegrams_delivery(
@@ -301,6 +330,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                     received_at=RECEIVED,
                 )
         mock_tx1.assert_not_called()
+        mock_reject.assert_called_once()
 
     def test_empty_items_rejected_before_tx1(self):
         conn = MagicMock()
@@ -315,6 +345,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 return_value=AUTH,
             ),
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            _patch_rejection_writer() as mock_reject,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
         ):
             with self.assertRaises(EmptyTelegramsBatchError):
                 accept_telegrams_delivery(
@@ -325,6 +357,7 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                     received_at=RECEIVED,
                 )
         mock_tx1.assert_not_called()
+        mock_reject.assert_called_once()
 
     def test_trusted_accept_rejection_is_not_success(self):
         conn = MagicMock()
@@ -342,6 +375,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 side_effect=IngestRejected((ValidationIssue("invalid_time"),)),
             ),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             with self.assertRaises(IngestRejected):
                 accept_telegrams_delivery(
@@ -384,6 +419,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 return_value=AcceptResult(42, MONTH, awaiting_evaluation=True),
             ) as mock_tx1,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             accepted = accept_telegrams_delivery(
                 conn,
@@ -452,6 +489,8 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 return_value=AcceptResult(55, MONTH, awaiting_evaluation=True),
             ) as mock_tx1,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             accepted = accept_telegrams_delivery(
                 conn,
@@ -489,6 +528,11 @@ class IngressFilterOrchestratorTest(unittest.TestCase):
                 return_value=((), rejected),
             ),
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            patch(
+                "sjv_ingest.orchestrator.persist_pre_tx1_mqtt_rejection"
+            ) as mock_reject,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             accepted = accept_telegrams_delivery(
                 conn,
@@ -499,6 +543,7 @@ class IngressFilterOrchestratorTest(unittest.TestCase):
                 reject_stats=stats,
             )
         mock_tx1.assert_not_called()
+        mock_reject.assert_not_called()
         self.assertIsNone(accepted.payload_id)
         self.assertFalse(accepted.tx1_committed)
         self.assertEqual(accepted.rejected, rejected)
@@ -527,6 +572,8 @@ class IngressFilterOrchestratorTest(unittest.TestCase):
                 side_effect=IngressFailClosedError("db down"),
             ),
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             with self.assertRaises(IngressFailClosedError):
                 accept_telegrams_delivery(
@@ -561,6 +608,11 @@ class IngressFilterOrchestratorTest(unittest.TestCase):
                 return_value=((), rejected),
             ),
             patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            patch(
+                "sjv_ingest.orchestrator.persist_pre_tx1_mqtt_rejection"
+            ) as mock_reject,
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
         ):
             accepted = accept_telegrams_delivery(
                 conn,
@@ -569,7 +621,8 @@ class IngressFilterOrchestratorTest(unittest.TestCase):
                 raw=_payload(_valid_body()),
                 received_at=RECEIVED,
             )
-        mock_tx1.assert_not_called()
+            mock_tx1.assert_not_called()
+            mock_reject.assert_not_called()
         ack = evaluate_accepted_telegrams_delivery(conn, accepted).application_ack
         self.assertEqual(ack.results[0].status, "unknown_meter")
 

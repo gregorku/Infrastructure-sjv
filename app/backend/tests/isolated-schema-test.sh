@@ -1286,7 +1286,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         run_in_test_image "${logfile}" python "tests/${name}"
@@ -1607,6 +1607,18 @@ migrate() {
     show_log "${TEST_ROOT}/meter-ingress-ack-db-${database}.log"
     if [[ "${meter_ingress_ack_db_status}" -ne 0 ]]; then
         exit "${meter_ingress_ack_db_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/mqtt-rejection-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/mqtt_rejection_tests.py
+    local mqtt_rejection_status=$?
+    set -e
+    show_log "${TEST_ROOT}/mqtt-rejection-${database}.log"
+    if [[ "${mqtt_rejection_status}" -ne 0 ]]; then
+        printf '%s\n' "MQTT rejection writer checks failed on database '${database}' (exit ${mqtt_rejection_status})." >&2
+        exit "${mqtt_rejection_status}"
     fi
     set +e
     run_in_test_image "${TEST_ROOT}/target-model-${database}.log" \

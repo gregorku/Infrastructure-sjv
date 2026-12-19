@@ -8,10 +8,19 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | **IMPLEMENTOVÁNO · NEOVĚŘENO**. Izolovaný test 0031 na PostgreSQL 19.0 selhal na PL/pgSQL kolizi `idx`; oprava identifikátorů v `0031_post.sql` je v kódu a čeká na nové ověření |
+| Stav | **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY** |
 | Implementováno | `0031_ingest_rejections_mqtt_delivery` (`down_revision` `0030_ingest_raw_queue`); fail-closed preflight; unikátní index `uq_ingest_rejections_mqtt_delivery_sha256`; shodná definice v `sjv_db.metadata`; rozšíření `alembic_version.version_num` na `VARCHAR(64)` kvůli 36znakovému revision ID; izolované testy `ingest_rejections_migration_tests.py` |
-| Chybí | Ověření izolovaným během; E2.3 writer; collector |
+| Chybí | Collector |
 | Nemění se | MQTT envelope, topics, TX1/TX2, R7, R39, R41, R42, historická data |
+
+## E2.3 — MQTT rejection writer
+
+| | |
+| --- | --- |
+| Stav | **IMPLEMENTOVÁNO · NEOVĚŘENO**. Testy jsou připravené a v této etapě se nespouštěly |
+| Implementováno | `sjv_ingest.mqtt_rejection`: SHA-256 z `UTF-8(topic) \|\| 0x00 \|\| raw`; idempotentní zápis i bez identity; klasifikace `unparseable` / `auth_failed` / `endpoint_disabled` / `payload_too_large`; limity s `NULL` = bez limitu |
+| Chybí | Ověření připravených testů; collector; CHECK pro nulu a záporné limity ve schématu není |
+| Nemění se | MQTT envelope, topics, TX1/TX2, R7, ACK, PUBACK, R39, R41, R42 |
 
 ## E1 — Application ACK pro interní `crc_error`
 
@@ -109,19 +118,19 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Stav | PLÁNOVÁNO · E2/E3 po E1 **nezačaté** |
 | Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*` včetně ACK mapování `crc_error` → `invalid`; žádný `app/collector/` |
 | Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK, provozní E2E |
-| Další krok | E1 izolovaný test prošel. Migrace 0031 je implementovaná a čeká na ověření. Collector a E2.3 writer zatím nezačínat. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
+| Další krok | E1 izolovaný test prošel. Migrace 0031 je ověřená izolovanými testy. E2.3 writer je v knihovně, zatím neověřený. Collector zatím nezačínat. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · OTESTOVÁNO |
 
 ## 7. Ingest knihovna a datový kontrakt
 
 | | |
 | --- | --- |
-| Stav | HOTOVO · OTESTOVÁNO (knihovna TX1/TX2 + E1 ACK mapování; izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) · historické unit/static 2026-12-03 · head kódu `0031_ingest_rejections_mqtt_delivery` (0031 implementováno, neověřeno) |
-| Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid` |
+| Stav | HOTOVO · OTESTOVÁNO (knihovna TX1/TX2 + E1 ACK mapování; izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) · historické unit/static 2026-12-03 · head kódu `0031_ingest_rejections_mqtt_delivery` (0031 HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY) · E2.3 writer IMPLEMENTOVÁNO · NEOVĚŘENO |
+| Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, mqtt_rejection, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid`. MQTT pre-TX1 rejection writer je v knihovně |
 | Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
 | Chybí | Proces, který kontrakt volá (collector/API); ACK publish; decode worker. Celý sběrný řetězec není funkční |
 | Další krok | E2 collector. Neměnit envelope/topic bez [decisions.md](decisions.md) |
-| Závislosti | PostgreSQL schema 0001–0031 (0031 implementováno, neověřeno) |
+| Závislosti | PostgreSQL schema 0001–0031 (0031 HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY) |
 
 ## 8. Normalizace a ukládání odečtů
 

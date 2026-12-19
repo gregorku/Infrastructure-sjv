@@ -428,7 +428,7 @@ EXCLUDE USING gist (
 
 ### `ingest_endpoints` (bez partitioningu)
 
-`id`, `code UNIQUE`, `transport` (`mqtt`, `https`, `udp_dtls`, `platform_api`, `file_import`), `adapter`, `status` (`planned`, `active`, `disabled`), `max_payload_bytes`, `max_batch_items NULL`, `config jsonb`, `description`
+`id`, `code UNIQUE`, `transport` (`mqtt`, `https`, `udp_dtls`, `platform_api`, `file_import`), `adapter`, `status` (`planned`, `active`, `disabled`), `max_payload_bytes`, `max_batch_items NULL`, `config jsonb`, `description`. `NULL` u obou limitů znamená bez limitu. Kladná hodnota je aktivní limit. Schéma nemá CHECK proti nule ani záporné hodnotě.
 
 - `config` popisuje vazbu bez tajemství: filtr topiců, cestu HTTP, interval dotazu, číslo portu. Hesla, tokeny a klíče jsou v `endpoint_credentials`.
 - Katalog počítá s kódy `esp-mqtt`, `esp-https`, `acrios-mqtt`, `acrios-udp`, `acrios-https`, `acrios-platform-api` a `import-csv`. Řádky ACRIOS zůstávají `planned`, dokud PoC nevyplní skutečnou konfiguraci. Prázdné topic názvy se nevymýšlejí.
@@ -621,7 +621,8 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 - Sem patří obálka, ze které nevznikla položka. CRC, neznámé měřidlo, `too_old` a konflikt hodnoty jsou stavy `ingest_receipts`, ne druhý zápis sem.
 - `detail` nemá hesla, tokeny ani tělo, které bylo odmítnuté kvůli velikosti. U `payload_too_large` se uloží jen `size_bytes` a identifikátor volajícího (kód zařízení nebo kód koncového bodu).
 - `FOREIGN KEY` na payload je vyplněný, jen když se obálka vešla do limitu a přesto byla odmítnutá (třeba nečitelný formát nebo timeout fragmentů).
-- Migrace `0031_ingest_rejections_mqtt_delivery` přidává částečný unikátní index `uq_ingest_rejections_mqtt_delivery_sha256` na `(partition_month, (detail->>'delivery_sha256'))` jen pro `transport = 'mqtt' AND detail ? 'delivery_sha256'`. Unikátnost platí uvnitř jedné `partition_month`. Stejný hash ve dvou měsících index sám nezachytí. Historické řádky bez klíče `delivery_sha256` zůstávají. Writer E2.3 tato etapa nezavádí. Stav: **implementováno, neověřeno**.
+- MQTT pre-TX1 rejection smí mít `device_id`, `ingest_source_id` a `endpoint_id` NULL. FK se vyplní jen při jednoznačné vazbě. Nejednoznačnost FK nevynechá zápis.
+- Migrace `0031_ingest_rejections_mqtt_delivery` přidává částečný unikátní index `uq_ingest_rejections_mqtt_delivery_sha256` na `(partition_month, (detail->>'delivery_sha256'))` jen pro `transport = 'mqtt' AND detail ? 'delivery_sha256'`. Unikátnost platí uvnitř jedné `partition_month`. Stejný hash ve dvou měsících index sám nezachytí. Historické řádky bez klíče `delivery_sha256` zůstávají. Stav 0031: **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**. E2.3 writer hash hledá v aktuálním i předchozím UTC měsíci a index nechává jako poslední ochranu souběhu. Writer partition nezakládá.
 
 ### `unknown_meter_sightings` (bez partitioningu)
 
@@ -919,7 +920,7 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
-- **Aktuální head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 je v kódu implementovaná a zatím **neověřená** izolovaným během. Revision ID má 36 znaků, proto 0031 rozšíří `alembic_version.version_num` z `VARCHAR(32)` na `VARCHAR(64)`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
+- **Aktuální head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 je **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**. Revision ID má 36 znaků, proto 0031 rozšíří `alembic_version.version_num` z `VARCHAR(32)` na `VARCHAR(64)`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
 - Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36/R41 dokumentační cíl).
 - Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh R41 (`alert_*`, `meter_diagnostic_*`, `meter_coverage_expectations`, rozšířené `notifications`) zatím také **není** v migracích — jen dokumentace.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.

@@ -20,9 +20,15 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 ## E2.2.6 — Migrace 0031
 
-- **Stav:** implementováno v kódu, **neověřeno**. Izolovaný test na VPS zatím neběžel.
+- **Stav:** **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**.
 - **Hotovo v kódu:** `0031_ingest_rejections_mqtt_delivery`, SQLAlchemy index, testy, dokumentace.
-- **Další:** spustit izolovaný test na VPS. Collector, E2.3 writer, TX1/TX2 a MQTT envelope se v této etapě nemění.
+
+## E2.3 — MQTT rejection writer
+
+- **Stav:** implementováno v knihovně, **neověřeno**. Připravené testy se v této etapě nespouštěly.
+- **Hotovo v kódu:** hash, idempotentní zápis i bez identity, klasifikace pre-TX1, limity s `NULL` = bez limitu, dokumentace.
+- **Otevřené:** schéma nemá CHECK pro nulu a záporné `max_payload_bytes` / `max_batch_items`. Knihovna je nebere jako bez limitu a TX1 nespustí.
+- **Další:** spustit připravené testy. Collector, TX1/TX2, ACK, PUBACK a MQTT envelope se v této etapě nemění.
 
 ## Nejbližší úkoly
 
@@ -149,7 +155,7 @@ Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-pla
 
 ### S2 — Collector / ingest runtime
 
-- **Další krok:** Nejdřív ověřit migraci 0031 na VPS. Potom služba MQTT → PostgreSQL dle kontraktu + Compose fragment (E2 po otestovaném E1; PG start K1 zůstává provozní předpoklad). Writer E2.3 až po ověřené 0031.
+- **Další krok:** Ověřit připravené testy E2.3. Potom služba MQTT → PostgreSQL dle kontraktu + Compose fragment.
 - **Ověření:** Offline unit + izolovaný IT zelené; E2E zpráva → receipt v DB. E1 ACK samo E2E nenahrazuje.
 
 ### S3 — Backend API + admin cesty

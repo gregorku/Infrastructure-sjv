@@ -15,7 +15,11 @@ from datetime import date, datetime
 
 from sjv_ingest.ack import ApplicationAck
 from sjv_ingest.ack_loader import build_application_ack
-from sjv_ingest.auth_resolve import assert_topic_matches_device, resolve_trusted_auth
+from sjv_ingest.auth_resolve import (
+    AuthResolveError,
+    assert_topic_matches_device,
+    resolve_trusted_auth,
+)
 from sjv_ingest.evaluator import EvaluationResult, evaluate_item
 from sjv_ingest.meter_ingress_filter import (
     AggregatedRejectStats,
@@ -26,12 +30,19 @@ from sjv_ingest.meter_ingress_filter import (
     partition_items_for_ingress,
     renumber_items_for_tx1,
 )
+from sjv_ingest.mqtt_rejection import (
+    EndpointLimitInvariantError,
+    PayloadTooLargeError,
+    enforce_mqtt_batch_limit,
+    enforce_mqtt_payload_limit,
+    persist_pre_tx1_mqtt_rejection,
+)
 from sjv_ingest.trusted_esp import (
     TrustedEspAcceptInput,
     TrustedEspAuth,
     trusted_esp_accept,
 )
-from sjv_ingest.wire_esp import parse_esp_telegrams_payload
+from sjv_ingest.wire_esp import WireParseError, parse_esp_telegrams_payload
 
 
 class OrchestratorError(ValueError):
@@ -103,15 +114,37 @@ def accept_telegrams_delivery(
     if not isinstance(raw, bytes):
         raise OrchestratorError("raw payload must be bytes")
 
-    assert_topic_matches_device(topic, device_code)
-    auth = resolve_trusted_auth(conn, device_code)
-    parsed = parse_esp_telegrams_payload(raw, received_at=received_at)
+    try:
+        assert_topic_matches_device(topic, device_code)
+        auth = resolve_trusted_auth(conn, device_code)
+        if auth.endpoint_id is None:
+            raise AuthResolveError("active esp-mqtt endpoint not found")
+        enforce_mqtt_payload_limit(conn, auth.endpoint_id, raw)
+        parsed = parse_esp_telegrams_payload(raw, received_at=received_at)
 
-    if len(parsed.items) == 0:
-        raise EmptyTelegramsBatchError(
-            "ESP telegrams delivery must contain at least one item; "
-            "empty batch is rejected before TX1"
+        if len(parsed.items) == 0:
+            raise EmptyTelegramsBatchError(
+                "ESP telegrams delivery must contain at least one item; "
+                "empty batch is rejected before TX1"
+            )
+        enforce_mqtt_batch_limit(conn, auth.endpoint_id, len(parsed.items))
+    except EndpointLimitInvariantError:
+        raise
+    except (
+        AuthResolveError,
+        WireParseError,
+        EmptyTelegramsBatchError,
+        PayloadTooLargeError,
+    ) as exc:
+        persist_pre_tx1_mqtt_rejection(
+            conn,
+            topic=topic,
+            device_code=device_code,
+            raw=raw,
+            received_at=received_at,
+            exc=exc,
         )
+        raise
 
     stats = reject_stats if reject_stats is not None else AggregatedRejectStats()
     allowed, rejected = partition_items_for_ingress(conn, parsed.items, stats)
