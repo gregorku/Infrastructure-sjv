@@ -32,7 +32,8 @@ INSTANCE = "9f3c51a07be2d410"
 DEVICE = "ESP-INGRESS-ACK"
 TOPIC = f"sjv/v1/dev/{DEVICE}/telegrams"
 RECEIVED = datetime(2026, 11, 9, 13, 10, 5, tzinfo=timezone.utc)
-ALLOW_ID = "a1b2c3d4"
+# Isolated suite keeps one DB. ingest_raw_queue_tests already seeds a1b2c3d4.
+ALLOW_ID = "ac110001"
 REJECT_ID = "deadbeef"
 HIST_ID = "e5f60718"
 MANUF = "TST"
