@@ -272,8 +272,9 @@ def main():
         print("PASS observed")
 
         close_meter(conn, meter_a, "2026-06-02", "carry_one")
-        # 0029 fills every Prague day from from_day through last_day.
-        # Close from 06-02 writes 06-02 only; 06-01 stays as the prior carry root.
+        # 0029 walks every calendar day from p_from_day through last_day.
+        # Missing days in that range get carry-forward. Days before p_from_day
+        # stay unchanged. Close from 06-02 writes 06-02; 06-01 is the prior root.
         # No reading on 06-02 → carry from prior daily 06-01.
         row2 = daily_row(conn, meter_a, "2026-06-02")
         if row2 is None or row2[1] != "carried_forward" or row2[2] != r_obs:
@@ -283,8 +284,9 @@ def main():
         print("PASS one-day carry-forward")
 
         close_meter(conn, meter_a, "2026-06-03", "carry_gap")
-        # Close from 06-05 creates 06-05. The range starts at from_day, so 06-04
-        # stays empty until a later close starts at or before 06-04.
+        # Close from 06-05 walks 06-05 through last_day and does not fill 06-04,
+        # because days before p_from_day are not recomputed. A later close from
+        # 06-03 fills the missing 06-04 carry-forward.
         close_meter(conn, meter_a, "2026-06-05", "prep_gap")
         row3 = daily_row(conn, meter_a, "2026-06-03")
         row5 = daily_row(conn, meter_a, "2026-06-05")
@@ -311,6 +313,7 @@ def main():
             fail(f"late observed wrong: {row3b}")
         if (
             row4b is None
+            or row4b[0] != "12.000000"
             or row4b[1] != "carried_forward"
             or row4b[2] != r_late
             or row4b[3] != "2026-06-03"
@@ -318,10 +321,14 @@ def main():
             fail(f"late cascade 06-04 wrong: {row4b}")
         if daily_measured_at(conn, meter_a, "2026-06-04") != late_measured:
             fail("late cascade 06-04 measured_at does not match r_late")
-        if row5b is None or row5b[1] != "carried_forward" or row5b[2] != r_late:
-            fail(f"late cascade carry wrong: {row5b}")
-        if row5b[3] != "2026-06-04":
-            fail(f"late cascade carried_from_day: {row5b}")
+        if (
+            row5b is None
+            or row5b[0] != "12.000000"
+            or row5b[1] != "carried_forward"
+            or row5b[2] != r_late
+            or row5b[3] != "2026-06-04"
+        ):
+            fail(f"late cascade 06-05 wrong: {row5b}")
         if daily_measured_at(conn, meter_a, "2026-06-05") != late_measured:
             fail("late cascade 06-05 measured_at does not match r_late")
         print("PASS late arrival cascade")
