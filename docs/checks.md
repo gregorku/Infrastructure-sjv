@@ -89,11 +89,12 @@ Pořadí ve skriptu:
 1. `tests/test_recovery.py` — unit kontroly TX1 recovery bez databáze (SQL stránkování / keyset, klasifikace chyb, `batch_size`, CLI exit kódy). Běží v test image; hostitelský `python3` slouží jen zámku, tajemstvím a zápisu URL souboru.
 2. `alembic upgrade head`, `alembic check` a odmítnutí `alembic downgrade -1` jako forward-only (head `0018_close_meter_day_select`).
 3. `tests/schema_tests.py` — tabulky a partitiony, role a granty (`sjv_collector`, fragmenty, `decode_queue`, `device_events`, `endpoint_credentials` včetně zákazu čtení `secret_enc` pro `sjv_readonly` a jiné ne-owner role), sloupcové `UPDATE (status)` na `ingest_receipts` pro R20.
-4. `tests/ingest_accept_tests.py` — `accept` obálky jako `sjv_collector`, uložení payloadu a položek, prázdná obálka / chybové stavy, deduplikace a idempotence `evaluate_item`, transakční rollback, souběžní evaluátoři.
-5. `tests/retention_tests.py` — retence měsíců starších než 24 měsíců rolí `sjv_maintenance` (odklady, pořadí mazání, zámky, chybové cesty). Detaily kritérií jsou ve sloupci „Jak ověřit“ výše u retence.
-6. `tests/recovery_tests.py` — výběr nedokončených položek, volání `evaluate_item`, souběh recovery s evaluátorem, oprávnění `sjv_collector`, simulace pádu a opakovaný běh. Periodický worker ani host timer v repozitáři nejsou.
+4. `tests/ingest_rejections_preflight_tests.py` — SELECT-only preflight pro budoucí migraci 0031 nad `tests/ingest_rejections_preflight.sql`. Scénáře partitions, cílového indexu, child indexů, hashů a souhrnu `99_preflight_summary` běží v transakci s ROLLBACK. Migrace 0031 se nespouští.
+5. `tests/ingest_accept_tests.py` — `accept` obálky jako `sjv_collector`, uložení payloadu a položek, prázdná obálka / chybové stavy, deduplikace a idempotence `evaluate_item`, transakční rollback, souběžní evaluátoři.
+6. `tests/retention_tests.py` — retence měsíců starších než 24 měsíců rolí `sjv_maintenance` (odklady, pořadí mazání, zámky, chybové cesty). Detaily kritérií jsou ve sloupci „Jak ověřit“ výše u retence.
+7. `tests/recovery_tests.py` — výběr nedokončených položek, volání `evaluate_item`, souběh recovery s evaluátorem, oprávnění `sjv_collector`, simulace pádu a opakovaný běh. Periodický worker ani host timer v repozitáři nejsou.
 
-Celá sada (body 2–6) běží dvakrát: na databázi `sjv` a na samostatně vytvořené prázdné `sjv_repeat`.
+Celá sada (body 2–7) běží dvakrát: na databázi `sjv` a na samostatně vytvořené prázdné `sjv_repeat`.
 
 ### Izolace
 

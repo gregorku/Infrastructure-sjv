@@ -1,6 +1,6 @@
 # Architektura
 
-Infrastructure-sjv je samostatný Docker Compose stack pro informační systém SJV. Veřejné jméno je `SJV_DOMAIN` v runtime `.env`. Běží v Incus kontejneru `sjv-monitoring` na VPS `netcupVPSServer`. Nezávisí na Nextcloudu, Home Assistantu, Authentiku ani Vaultwardenu. Aplikace je jen informační, bez rozúčtování nákladů.
+Infrastructure-sjv je samostatný Docker Compose stack pro informační systém SJV. Veřejné jméno je `SJV_DOMAIN` v runtime `.env`. **Aktuální nasazení** běží v Incus kontejneru `sjv-monitoring` na VPS `netcupVPSServer`. Podle [R42](decisions.md) je toto prostředí **vývojové a testovací**, ne cílový produkční server. Nezávisí na Nextcloudu, Home Assistantu, Authentiku ani Vaultwardenu. Aplikace je jen informační, bez rozúčtování nákladů.
 
 PostgreSQL je centrální a jediný dlouhodobý zdroj pravdy (rozhodnutí 15 a **R39** v [decisions.md](decisions.md)). Data jsou nejcennější aktivum: MUST zůstat dlouhodobě použitelná **nezávisle** na konkrétním zařízení, koncentrátoru, transportu, backendu, DB klientu nebo webovém UI. Změna příjmu, zpracování nebo zobrazení MUST NOT znemožnit využití již uložených dat ani vést ke ztrátě původních údajů. ESP, ACRIOS i každý další vstup končí ve stejném modelu. ACRIOS je integrační partner. Konkrétní model a protokol nejsou vybrané a schéma na nich nezávisí.
 
@@ -16,9 +16,20 @@ Související dokumenty:
 - firmware: [firmware-design.md](firmware-design.md)
 - postup implementace: [implementation-plan.md](implementation-plan.md)
 
+## Testovací a produkční prostředí (R42)
+
+Schválené architektonické rozhodnutí: [R42](decisions.md). R7, R31, R39, R41, MQTT kontrakt a PostgreSQL jako zdroj pravdy se nemění.
+
+| Prostředí | Účel | Stav 19. 12. 2026 |
+| --- | --- | --- |
+| Testovací VPS `sjv-monitoring` | Implementace a ověření sběrné infrastruktury: MQTT příjem, autentizace přijímačů, filtry, CRC, deduplikace, dekódování, ukládání odečtů, původní telegramy, denní historie, retence, obnova, záloha a obnova | **aktuální** prostředí; sběrný řetězec **není** ověřený jako celek |
+| Produkční VPS | Jediné aktivní produkční sběrné prostředí po ověření; vlastní secrets, účty, zálohy a monitoring; DB nezávislá na testovacím VPS | **neexistuje / neidentifikované**; R42 ho nepojmenovává |
+
+Po budoucím přechodu testovací VPS slouží k dalšímu vývoji webu a dalších funkcí a nesmí neřízeně pokračovat v produkčním sběru. Řízený přenos dat, zastavení testovacího collectoru a ošetření MQTT fronty / TX1/TX2 **nejsou** implementované.
+
 ## Kontext VPS
 
-Aktuální nasazení. Tento repozitář DNS, HAProxy ani Incus nemění.
+Aktuální **testovací** nasazení (R42). Tento repozitář DNS, HAProxy ani Incus nemění.
 
 | Fakt | Zdroj |
 | --- | --- |
@@ -153,11 +164,11 @@ Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/2
 | Proměnná | Účel |
 | --- | --- |
 | `SJV_DOMAIN` | web, API, HTTPS ingest |
-| `MQTT_HOSTNAME` | jméno brokeru. **Oficiální produkční hodnota:** `sjv-mqtt.serveftp.org`. Stejná hodnota jako `SJV_DOMAIN` by znamenala MQTT na jménu webu; zde je záměrně jiné jméno (vlastní LE certifikát, Traefik `HostSNI`) |
+| `MQTT_HOSTNAME` | jméno brokeru. **Aktuální runtime na testovacím VPS (R42):** `sjv-mqtt.serveftp.org`. Dřívější dokumentace toto jméno označovala jako oficiální produkční hodnotu; produkční hostname po přenosu **není přiřazené**. Stejná hodnota jako `SJV_DOMAIN` by znamenala MQTT na jménu webu; zde je záměrně jiné jméno (vlastní LE certifikát, Traefik `HostSNI`) |
 
 Obě proměnné jsou uživatelské. Šablona v Gitu má `example.com` a `mqtt.example.com`. `check-env.sh` tato dokumentační jména odmítne. `update-env.sh` existující hodnotu v runtime `.env` ponechá a ze šablony ji nepřepíše. Jediný konfigurační zdroj veřejného MQTT hostname je `MQTT_HOSTNAME` (žádná paralelní proměnná).
 
-**Změna 16. 12. 2026 (K4):** historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Oficiální jméno `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123`. R40 beze změny: TLS na Traefiku `:8883` → plain MQTT `sjv-mosquitto:1883` na `sjv-internal`. Veřejný TLS + Dynsec ověřeny účtem healthcheck z externího stroje `testovaci` (K4.4–K4.5); ESP/collector/E2E telegramy **neověřeny**.
+**Změna 16. 12. 2026 (K4):** historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Jméno `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123` platí pro **aktuální testovací VPS** (R42). R40 beze změny: TLS na Traefiku `:8883` → plain MQTT `sjv-mosquitto:1883` na `sjv-internal`. Veřejný TLS + Dynsec ověřeny účtem healthcheck z externího stroje `testovaci` (K4.4–K4.5); ESP/collector/E2E telegramy **neověřeny**. Produkční DNS a IP po R42 zůstávají otevřené.
 
 ### Obnova certifikátů
 

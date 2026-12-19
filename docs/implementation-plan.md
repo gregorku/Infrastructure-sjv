@@ -2,6 +2,8 @@
 
 Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skutečných dat je 1. 1. 2027. Schválení dokumentace neznamená souhlas s implementací. Zápis milníku neznamená, že je splněný. Každá fáze končí ověřitelnými kritérii. Změny mimo repozitář (E1–E7 z [external-changes.md](external-changes.md)) se provádějí jen po samostatném schválení.
 
+**R42 (19. 12. 2026):** aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí. Sběrná část se nejdřív kompletně implementuje a ověří zde. Produkční VPS se aktivuje až po tomto ověření. R42 nemění R7, R31, R39, R41, MQTT kontrakt ani PostgreSQL jako zdroj pravdy. Přenos do produkce, produkční připravenost ani splnění termínu 1. 1. 2027 tento zápis **neoznačuje** za hotové. Termín 1. 1. 2027 a znění R33 se nemění. Vztah tohoto termínu k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+
 ## Vstupy, které blokují konkrétní fáze
 
 | Vstup | Blokuje |
@@ -215,6 +217,7 @@ Hotovo, když vzorky z PoC projdou pěti případy deduplikace, neúplná zpráv
 - Obnovovací sada uložená podle [backup-strategy.md](backup-strategy.md).
 - **Měřený DR test podle runbooku úplné obnovy na novém VPS, bez přístupu k původnímu VPS, s výsledkem RTO ≤ 4 h.**
 - Teprve potom schválené změny E2 až E4 a přepnutí na `TRAEFIK_TLS_MODE=letsencrypt` a `PROXY_PROTOCOL_MODE=haproxy`.
+- **R42 (budoucí požadovaný stav, neprovedeno):** ostrý produkční sběr patří na produkční VPS až po ověření celého sběrného řetězce na testovacím VPS. Přenos je řízený: zastavení testovacího sběru, ověřitelná záloha, přenos dat/schématu/aplikace, samostatné produkční secrets, ověření integrity, start produkčního collectoru bez souběhu s testovacím. DR obnova na novém VPS tento přenos nenahrazuje.
 
 ## Firmware
 
@@ -222,7 +225,7 @@ Jen návrh v [firmware-design.md](firmware-design.md). Implementace vyžaduje sa
 
 ## Zahájení ostrého sběru 1. 1. 2027
 
-Cíl k 1. 1. 2027 je zahájení ostrého příjmu a uchovávání skutečných dat z měřidel. Dokončení informačního systému a veřejného portálu má vlastní definici níže. Žádný řádek harmonogramu není splněný tím, že je zapsaný.
+Cíl k 1. 1. 2027 je zahájení ostrého příjmu a uchovávání skutečných dat z měřidel. Dokončení informačního systému a veřejného portálu má vlastní definici níže. Žádný řádek harmonogramu není splněný tím, že je zapsaný. R42 vyžaduje ověření sběrné části na testovacím VPS před aktivací produkce; **není** tímto zápisem splněné. Termín 1. 1. 2027 a znění R33 zůstávají beze změny. Vztah tohoto termínu k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
 
 Před zahájením sběru musí být funkční PostgreSQL 19, collector a příjem dat, trvalé uložení původních payloadů, evidence každého příjmu a chyb, zachování nerozpoznaných a nerozluštitelných telegramů, lokální a vzdálené zálohování, ověřená obnova a monitoring příjmu a záloh.
 

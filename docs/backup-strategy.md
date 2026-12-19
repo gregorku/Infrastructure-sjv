@@ -2,6 +2,16 @@
 
 Zálohování je kritická část projektu. Projekt nelze označit za dokončený bez úspěšného testu obnovy a bez měřeného DR testu, který splní RTO.
 Závazný rámec dvou umístění a rozlišení stavů ověření: **R39** v [decisions.md](decisions.md) a [data-contract.md](data-contract.md). Aktuální provozní stav: [project-state.md](project-state.md).
+Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](decisions.md).
+
+## Testovací a produkční zálohy (R42)
+
+- Aktuální VPS `sjv-monitoring` je **testovací**. Zálohy na tomto VPS ověřují proceduru sběrné části; samy o sobě neznamenají produkční zálohování.
+- Produkční prostředí bude mít **vlastní** zálohování. Produkční databáze nesmí být závislá na testovacím VPS.
+- Testovací a produkční záložní stromy, restic identity a secrets musí zůstat oddělené. Produkční secrets se z testovacích hesel neodvozují přenosem.
+- Před řízeným přenosem do produkce je povinná **konzistentní a ověřitelná** záloha testovací databáze. Po obnovení na produkci se ověří integrita, počty, migrační verze, role, partition a návaznosti.
+- Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co plánovaný přenos test → produkce podle R42.
+- **Stav 19. 12. 2026:** ověřená záloha a obnova na testovacím VPS, produkční záložní cíl ani postup přenosu **nejsou** hotové.
 
 **Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Provozní úspěch denní zálohy a DR test zůstávají k ověření.
 
@@ -326,7 +336,7 @@ NEIMPLEMENTOVANÉ. Návrh:
 
 ## Úplná obnova na novém VPS
 
-Postup pro ztrátu nebo kompromitaci VPS. Předpoklad: dostupný domácí server, obnovovací sada a GitHub. Původní VPS se nepoužije.
+Postup pro ztrátu nebo kompromitaci VPS. Předpoklad: dostupný domácí server, obnovovací sada a GitHub. Původní VPS se nepoužije. Tento runbook **nenahrazuje** řízený přenos testovacího sběru do produkce podle R42.
 
 | Krok | Činnost | Kdo |
 | --- | --- | --- |

@@ -1,9 +1,27 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence etapy E1: 2026-12-19.
-Checkout při této úpravě: `342a578` (`oprava`). Testy, buildy, migrace ani deploy se v této etapě nespouštěly.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-19 (E1 ACK otestováno + R42 prostředí).
+Checkout při této úpravě: `4142a85` (`corsor E1`). Tento dokumentační zápis testy nespouštěl; výsledek E1 níže přebírá izolovaný test z 19. 12. 2026 na `sjv` a `sjv_repeat`.
 
 Starší záznam níže (kontrola 2026-12-16, K2 Dynsec po R40) zůstává historický. Head kódu je `0030_ingest_raw_queue`. Historický text o headu `0018` popisuje starší kontrolu, ne aktuální checkout.
+
+## Evidence 2026-12-19 — R42 testovací VPS a produkční přenos
+
+Schválené architektonické rozhodnutí [R42](decisions.md): aktuální VPS `sjv-monitoring` je **vývojové a testovací** prostředí, ne cílový produkční server.
+
+| Položka | Stav |
+| --- | --- |
+| **R42** zápis rozhodnutí | **HOTOVO v dokumentaci** |
+| Sběrná část ověřená na testovacím VPS | **NEOVĚŘENO / nekompletní** (collector, ACK publish, worker, E2E, záloha/obnova) |
+| Produkční VPS identifikované a založené | **NE** |
+| Řízený přenos dat test → produkce | **NEPROVEDENO** |
+| Produkční secrets / účty / zálohy / monitoring | **NEZALOŽENO** |
+| Souběžný produkční sběr na testu po přechodu | zakázán R42; přechod ještě nenastal |
+| R7, R31, R39, R41, MQTT kontrakt, PostgreSQL zdroj pravdy | beze změny |
+
+R42 samo o sobě neznamená produkční připravenost. Etapy E2–E9 zůstávají podle tabulky níže.
+
+Termín ostrého sběru **1. 1. 2027** z R33 a [implementation-plan.md](implementation-plan.md) se tímto zápisem **nemění**. Jeho vztah k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
 
 ## Evidence 2026-12-19 — E1 Application ACK `crc_error`
 
@@ -11,17 +29,18 @@ Statický předprodukční audit po migraci 0030 (19. 12. 2026) označil mapová
 
 | Položka | Stav |
 | --- | --- |
-| **E1** mapování ACK `crc_error` → `invalid` | **HOTOVO v kódu** · testy této etapy **NEOVĚŘENO** (uživatel je spustí na VPS) |
+| **E1** mapování ACK `crc_error` → `invalid` | **HOTOVO · OTESTOVÁNO** (izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) |
 | Interní `ingest_receipts.status` | zůstává `crc_error` |
 | Interní R20 `ingest_message_keys.outcome` | zůstává `crc_error` |
 | Wire Application ACK | `invalid`; `crc_error` není ACK literál |
+| Opakované doručení | otestováno |
 | Raw telegram / decode queue / keeper při vadném CRC | nevznikají |
 | MQTT envelope, topic, `v`, firmware, SQL, migrace | beze změny |
 | MQTT collector | **není hotový** |
 | Application ACK publish | **není hotový** |
 | Provozní E2E ESP → MQTT → TX1/TX2 → ACK | **není hotové / NEOVĚŘENO** |
 
-Výsledek statického auditu 19. 12. 2026: schéma 0001–0030 a knihovna TX1/TX2 jsou ve zdrojovém kódu dohledatelné. Projekt **není** připravený na produkční sběr. E1 odstraňuje jen ACK díru u `crc_error`. Collector, worker, ACK publish, ověřená obnova a řízený produkční migrační postup zůstávají otevřené.
+Izolovaný test E1 ověřil jen mapování ACK u `crc_error`. Celý sběrný řetězec **není** funkční. Projekt **není** připravený na ostrý sběr. Collector, worker, ACK publish, ověřená obnova a řízený migrační postup zůstávají otevřené.
 
 Navazující etapy po E1 (zatím nezačaté):
 
@@ -36,7 +55,7 @@ Navazující etapy po E1 (zatím nezačaté):
 | **E8** | Heartbeat epocha `device_boots`, recovery worker, close scheduler | nezačato |
 | **E9** | Provozní E2E T3S3 → MQTT → DB → ACK | nezačato |
 
-MQTT collector, ACK publish a provozní E2E po E1 dál chybí. Collector se nemá spouštět, dokud E1 testy na VPS neprojdou a E2/E3 nejsou hotové.
+MQTT collector, ACK publish a provozní E2E po otestovaném E1 dál chybí. E1 samo collector nespouští. E2/E3 zůstávají nezačaté.
 
 ---
 
@@ -48,7 +67,7 @@ Související: [data-contract.md](data-contract.md) · [implementation-status.md
 
 ## Účel
 
-Informační systém SJV: sběr Wireless M-Bus odečtů (ESP32 a další koncentrátory), dlouhodobé uložení v PostgreSQL, aplikace pro členy a správu, zálohy. Stack běží jako Docker Compose v Incus kontejneru `sjv-monitoring` s daty na `/docker-data`.
+Informační systém SJV: sběr Wireless M-Bus odečtů (ESP32 a další koncentrátory), dlouhodobé uložení v PostgreSQL, aplikace pro členy a správu, zálohy. Aktuální stack běží jako Docker Compose v Incus kontejneru `sjv-monitoring` s daty na `/docker-data`. Podle R42 je toto **testovací** prostředí.
 
 ## Aktuální fáze
 
@@ -105,7 +124,7 @@ Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto 
 - Edge: Traefik (file provider, bez `docker.sock`) + CrowdSec.
 - Data: PostgreSQL 19.0 + pgBackRest 2.60.1 — Compose ano; **`deploy.sh` nespouští**.
 - MQTT: Mosquitto 2.1.2 Alpine — Compose + conf + dynsec; **`deploy.sh` nespouští**; K3 interní healthy; **K4** veřejný TLS/Dynsec healthcheck OTESTOVÁNO (`sjv-mqtt.serveftp.org:8883`).
-- Oficiální `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` → `45.83.105.123` (historické `mqtt.sjv.serveftp.org` se nepřekládá). Runtime na VPS: hodnota nastavena (K4.3); ESP/collector/E2E telegramy **neověřeny**.
+- Aktuální testovací `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` → `45.83.105.123` (R42; historické `mqtt.sjv.serveftp.org` se nepřekládá). Runtime na VPS: hodnota nastavena (K4.3); ESP/collector/E2E telegramy **neověřeny**. Produkční hostname po přenosu není přiřazené.
 - Záloha A (VPS): `/docker-data/backups/infrastructure-sjv` — příprava + pgBackRest.
   Záloha B (PC): Restic → `rest-server` na `domaPcServer` (návrh E5/E6).
   **Snapshot ≠ úspěšná záloha; obnova na VPS/PC neověřena.**
@@ -122,7 +141,7 @@ Detail: [architecture.md](architecture.md).
 4. Nezaměňuj plánovanou funkčnost za implementovanou; Compose definice ≠ běžící služba; B2 ≠ ověřený provozní denní Restic.
 5. Uváděj skutečné výsledky testů včetně **data**, příkazu a rozsahu (passed/failed/skipped).
 6. Po významném úkolu aktualizuj `project-state.md`, `implementation-status.md` a `session-log.md`.
-7. Neprováděj změny produkční infrastruktury (VPS, `/docker-data`, živé kontejnery) bez výslovného zadání.
+7. Neprováděj změny infrastruktury aktuálního VPS (`sjv-monitoring`, `/docker-data`, živé kontejnery) bez výslovného zadání. Podle R42 jde o testovací prostředí; produkční VPS tento checkout zatím nepopisuje jako existující.
 8. Zachovávej [decisions.md](decisions.md) a [data-contract.md](data-contract.md); změny kontraktu jen se zápisem rozhodnutí.
 9. Stavy **HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO** používej jen s důkazem; jinak **NEOVĚŘENO** nebo nižší stav.
 10. Po každé nové Alembic migraci nebo změně PG pinu ověř, že dokumentace uvádí stejný head a PG 19 (R33) — viz trvalé pravidlo u dokončeného K3 v [next-steps.md](next-steps.md).

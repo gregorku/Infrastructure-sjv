@@ -1387,6 +1387,18 @@ migrate() {
         exit "${schema_status}"
     fi
     set +e
+    run_in_test_image "${TEST_ROOT}/preflight-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/ingest_rejections_preflight_tests.py
+    local preflight_status=$?
+    set -e
+    show_log "${TEST_ROOT}/preflight-${database}.log"
+    if [[ "${preflight_status}" -ne 0 ]]; then
+        printf '%s\n' "Preflight checks failed on database '${database}' (exit ${preflight_status})." >&2
+        exit "${preflight_status}"
+    fi
+    set +e
     run_in_test_image "${TEST_ROOT}/accept-${database}.log" \
         --url-file "${urlfile}" \
         -- \

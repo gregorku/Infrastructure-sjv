@@ -4,13 +4,15 @@ Příručka říká, co se dnes na VPS skutečně spouští, v jakém pořadí a
 
 Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datový kontrakt (R39): [docs/data-contract.md](docs/data-contract.md).
 
-Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je; produkční aplikační služby (backend, web, collector, …) v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
+Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
+
+Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je; aplikační služby (backend, web, collector, …) v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
 
 ## A. Přehled
 
 Vývojová kontrola je `./scripts/test.sh`. Nepotřebuje root ani Docker démona a na hostiteli nic nemění. Jednorázová izolovaná kontrola schématu a recovery je `app/backend/tests/isolated-schema-test.sh`: sestaví dočasný Python test image z `app/backend/Dockerfile.test`, spustí dočasné PostgreSQL 19.0 ve vlastní Docker síti, uvnitř image provede Alembic i Python testy a po běhu odstraní jen objekty označené vlastním run ID. Odmítne `/docker-data` i zděděné `SJV_DATABASE_URL`. Produkční Debian nepotřebuje `uv`, Alembic, SQLAlchemy ani Python testovací závislosti. Ani jeden z těchto běhů není instalace na VPS.
 
-Provozní instalace je ruční postup v Incus kontejneru `sjv-monitoring`. `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh`, `post-deploy.sh`, `reload.sh`, `create-dashboard-user.sh` a `rotate-traefik-logs.sh` chtějí root a mountpoint `/docker-data`. `shellcheck.sh` root nechce. Repozitář DNS, HAProxy, Incus ani firewall nemění.
+Provozní instalace je ruční postup v testovacím Incus kontejneru `sjv-monitoring`. `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh`, `post-deploy.sh`, `reload.sh`, `create-dashboard-user.sh` a `rotate-traefik-logs.sh` chtějí root a mountpoint `/docker-data`. `shellcheck.sh` root nechce. Repozitář DNS, HAProxy, Incus ani firewall nemění.
 
 Pořadí první instalace, jak ho skripty samy vypisují:
 
@@ -43,19 +45,19 @@ Související dokumenty:
 
 ### Pravidlo instalace programů
 
-Do produkčního kontejneru patří jen programy potřebné pro běh dané služby nebo její provozní funkce. Vývojářské, testovací a build-only nástroje do produkčního image nepatří. Samotné použití programu v testu nebo instalačním skriptu není důvod k instalaci do produkčního kontejneru.
+Do runtime kontejneru služby patří jen programy potřebné pro běh dané služby nebo její provozní funkce. Vývojářské, testovací a build-only nástroje do runtime image nepatří. Samotné použití programu v testu nebo instalačním skriptu není důvod k instalaci do runtime kontejneru. Aktuální VPS `sjv-monitoring` je podle R42 testovací prostředí; „runtime image“ zde neznamená produkční server.
 
 Klasifikace:
 
 | Klasifikace | Význam | Kam patří |
 | --- | --- | --- |
-| Runtime | nutný za běhu služby | příslušný produkční image |
+| Runtime | nutný za běhu služby | příslušný runtime image služby |
 | Build-time | jen při sestavení image | build vrstva; do runtime jen když je potřeba i za běhu |
 | Test | jen pro testy | testovací prostředí / `Dockerfile.test` |
 | Development | vývojové nástroje | vývojový hostitel |
 | Host tooling | správa a nasazení na hostiteli | hostitel; ne do aplikačního kontejneru |
 
-`uv sync --frozen` na vývojovém hostiteli nebo v buildu `Dockerfile.test` není instalace do produkčního kontejneru. Produkční backendový image v repozitáři zatím není.
+`uv sync --frozen` na vývojovém hostiteli nebo v buildu `Dockerfile.test` není instalace do runtime kontejneru. Runtime backendový image v repozitáři zatím není.
 
 ### Důležité programy
 
@@ -63,19 +65,19 @@ Klasifikace:
 | --- | --- | --- | --- |
 | Docker + Compose plugin | deploy, post-deploy, init-backup, dynsec hash, IT | hostitel `sjv-monitoring` / vývojový stroj | balíčky hostitele; skripty je neinstalují |
 | `htpasswd` | heslo Traefik dashboardu | hostitel | Debian: `apt-get install apache2-utils` |
-| `python3` | dynsec skripty; offline a IT helpery | hostitel (test / dynsec), ne produkční image | Debian: `apt-get install python3` |
+| `python3` | dynsec skripty; offline a IT helpery | hostitel (test / dynsec), ne runtime image služby | Debian: `apt-get install python3` |
 | `shellcheck` | lint Bash | vývojový hostitel | Debian: `apt-get install shellcheck` |
-| `uv` + `app/backend/uv.lock` | zamčení Python závislostí | build `Dockerfile.test` nebo volitelně host `.venv` | `uv sync --frozen --project app/backend`; do produkčního kontejneru ne |
-| `alembic` | migrace schématu | **dnes:** IT v `Dockerfile.test` a ruční `alembic` s `SJV_DATABASE_URL`; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
-| `cryptography` | AES-GCM (`sjv_keys`, `app-kek`) | **dnes:** unit testy / volitelné host `.venv` / IT; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
-| `psycopg` | PostgreSQL klient (`sjv_ingest`, recovery, IT) | **dnes:** unit/IT a volitelné host `.venv`; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
-| `sqlalchemy` | metadata (`sjv_db`) a Alembic env | **dnes:** migrace / IT / metadata v testech; **budoucí** runtime backend image; **dnes žádný produkční backend image** | lockfile |
-| restic 0.19.1 | vzdálená záloha | produkční image `sjv-backup` | `backup/Dockerfile` (SHA256 pin) |
-| bash, jq, tzdata, util-linux, ca-certificates | plánovač a `flock` v `sjv-backup` | produkční runtime image `sjv-backup` | `apk` v `backup/Dockerfile` |
+| `uv` + `app/backend/uv.lock` | zamčení Python závislostí | build `Dockerfile.test` nebo volitelně host `.venv` | `uv sync --frozen --project app/backend`; do runtime kontejneru ne |
+| `alembic` | migrace schématu | **dnes:** IT v `Dockerfile.test` a ruční `alembic` s `SJV_DATABASE_URL`; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
+| `cryptography` | AES-GCM (`sjv_keys`, `app-kek`) | **dnes:** unit testy / volitelné host `.venv` / IT; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
+| `psycopg` | PostgreSQL klient (`sjv_ingest`, recovery, IT) | **dnes:** unit/IT a volitelné host `.venv`; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
+| `sqlalchemy` | metadata (`sjv_db`) a Alembic env | **dnes:** migrace / IT / metadata v testech; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
+| restic 0.19.1 | vzdálená záloha | runtime image `sjv-backup` | `backup/Dockerfile` (SHA256 pin) |
+| bash, jq, tzdata, util-linux, ca-certificates | plánovač a `flock` v `sjv-backup` | runtime image `sjv-backup` | `apk` v `backup/Dockerfile` |
 | `bzip2` | `bunzip2` archivu `restic_*.bz2` při sestavení | **build-time**; v image zůstává (`apk add --no-cache`), plánovač ho za běhu nevolá | `backup/Dockerfile`; odstranění by byla samostatná změna Dockerfile (např. `apk del` po instalaci restic) |
-| pgBackRest 2.60.1 | lokální WAL / záloha PostgreSQL | produkční image `sjv-postgresql` | sestavení v `postgresql/Dockerfile`; build toolchain se maže |
-| Traefik / CrowdSec | proxy, WAF | produkční Compose; spouští `deploy.sh` | digest pin v `.env.example` / runtime `.env` |
-| postgres / Mosquitto | DB / MQTT broker | produkční Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`); **`deploy.sh` je nespouští** | `POSTGRES_IMAGE` / `MOSQUITTO_IMAGE` v `.env.example` |
+| pgBackRest 2.60.1 | lokální WAL / záloha PostgreSQL | runtime image `sjv-postgresql` | sestavení v `postgresql/Dockerfile`; build toolchain se maže |
+| Traefik / CrowdSec | proxy, WAF | Compose aktuálního testovacího VPS; spouští `deploy.sh` | digest pin v `.env.example` / runtime `.env` |
+| postgres / Mosquitto | DB / MQTT broker | Compose aktuálního testovacího VPS (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`); **`deploy.sh` je nespouští** | `POSTGRES_IMAGE` / `MOSQUITTO_IMAGE` v `.env.example` |
 | `mosquitto_passwd` | hash MQTT hesel při dynsec bootstrapu | jednorázový `docker run --rm --network none --read-only` připnutého `MOSQUITTO_IMAGE` (ne běžící broker) | helper `docker_mosquitto_passwd_u`; neinstalovat Mosquitto na hostitele |
 
 ### Provoz
@@ -88,9 +90,9 @@ Rozlišují se tři režimy:
 
 | Režim | Příkaz | Co potřebuje | Co nedělá |
 | --- | --- | --- | --- |
-| Lokální unit / offline | `./scripts/test.sh` | `python3`, volitelně `.venv` ze `uv sync --frozen --project app/backend`, `shellcheck` | nespouští Docker ani databázi; neinstaluje nic do produkčního image |
-| Jednorázový izolovaný integrační test | `app/backend/tests/isolated-schema-test.sh` | Docker démon, host `python3` jen pro lock/secrets/cesty | neinstaluje Python závislosti do produkčního Debianu; Alembic a testy běží v dočasném image |
-| Produkční provoz | `init.sh` / `deploy.sh` / … | root, `/docker-data`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
+| Lokální unit / offline | `./scripts/test.sh` | `python3`, volitelně `.venv` ze `uv sync --frozen --project app/backend`, `shellcheck` | nespouští Docker ani databázi; neinstaluje nic do runtime image služby |
+| Jednorázový izolovaný integrační test | `app/backend/tests/isolated-schema-test.sh` | Docker démon, host `python3` jen pro lock/secrets/cesty | neinstaluje Python závislosti do hostitelského Debianu; Alembic a testy běží v dočasném image |
+| Provozní instalace na aktuálním testovacím VPS | `init.sh` / `deploy.sh` / … | root, `/docker-data`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
 
 Kompletní `./scripts/test.sh` na Debianu 13 potřebuje balíčky `python3` a `shellcheck`. Na VPS se neinstalují kvůli `init.sh` ani `deploy.sh`.
 
@@ -129,7 +131,7 @@ Skupiny v `.env.example`:
 | Skupina | Proměnné | Poznámka |
 | --- | --- | --- |
 | Identita stacku | `TZ`, `COMPOSE_PROJECT_NAME`, `DATA_DIR`, `BACKUP_LOCAL_DIR` | cesty dat a záloh |
-| Jména | `SJV_DOMAIN`, `MQTT_HOSTNAME` | v šabloně `example.com` a `mqtt.example.com`. **Oficiální MQTT:** `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (ne `mqtt.sjv.serveftp.org` — DynDNS nepodporuje vnořený hostname). Další `update-env.sh` existující jména nepřepíše |
+| Jména | `SJV_DOMAIN`, `MQTT_HOSTNAME` | v šabloně `example.com` a `mqtt.example.com`. **Aktuální veřejné MQTT jméno testovacího VPS:** `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (ne `mqtt.sjv.serveftp.org` — DynDNS nepodporuje vnořený hostname). Hostname není označením produkčního prostředí. Další `update-env.sh` existující jména nepřepíše |
 | Sítě | `DOCKER_*_SUBNET`, `DOCKER_*_GATEWAY` | čtyři rozsahy `172.20.0.0/24` až `172.23.0.0/24`, brány `.1` |
 | Proxy | `PROXY_PROTOCOL_MODE`, `PROXY_PROTOCOL_TRUSTED_IPS` | šablona má `haproxy` a `10.10.10.1/32`. Adresu je před spoléháním se na ni ověřit z provozu |
 | Traefik | `TRAEFIK_TLS_MODE`, `TRAEFIK_ACME_EMAIL`, `TRAEFIK_ADMIN_PUBLISH`, `ADMIN_IP_ALLOWLIST` | e-mail je `set_acme_email`, dokud není režim `local` |
@@ -173,7 +175,7 @@ Patička říká, že zbývá nahradit dokumentační hostname a zbylé `set_*` 
 
 ### Úprava `.env`
 
-Mezi `update-env.sh` a `check-env.sh` se v runtime souboru nahradí `example.com` a `mqtt.example.com` a doplní hodnoty, které skript nevygeneroval. Pro MQTT nastav `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (oficiální veřejné jméno; Traefik `HostSNI` + Let's Encrypt berou jen tuto proměnnou). `TRAEFIK_ACME_EMAIL` musí být skutečný kontakt, dokud `TRAEFIK_TLS_MODE` není `local`. `ADMIN_IP_ALLOWLIST` jsou privátní CIDR oddělené mezerou.
+Mezi `update-env.sh` a `check-env.sh` se v runtime souboru nahradí `example.com` a `mqtt.example.com` a doplní hodnoty, které skript nevygeneroval. Pro MQTT na aktuálním testovacím VPS nastav `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (veřejné jméno runtime; Traefik `HostSNI` + Let's Encrypt berou jen tuto proměnnou). `TRAEFIK_ACME_EMAIL` musí být skutečný kontakt, dokud `TRAEFIK_TLS_MODE` není `local`. `ADMIN_IP_ALLOWLIST` jsou privátní CIDR oddělené mezerou.
 
 ### `check-env.sh`
 
@@ -355,7 +357,7 @@ Kontroly, které projekt sám popisuje:
 3. Soubor bouncer klíče existuje a `check-env.sh` hlásí, že je soukromý. Hodnotu nečte.
 4. Po startu `sjv-crowdsec` v jeho logu není `No matching files for pattern /logs/access.log`. Až Traefik zapíše alespoň jeden řádek, uvnitř kontejneru `cscli metrics show acquisition parsers` ukáže zdroj `file:/logs/access.log` s nenulovým počtem načtených a parsovaných řádků. Příkaz z hostitele je `docker exec sjv-crowdsec cscli metrics show acquisition parsers`. Prázdný soubor při startu ještě žádný řádek nemá, proto nula do první skutečné žádosti není chyba akvizice.
 
-Kontrola databáze, oprávnění rolí a schématu na VPS hotový skript nemá. Jednorázový izolovaný test `app/backend/tests/isolated-schema-test.sh` sestaví `app/backend/Dockerfile.test`, spustí Alembic a `schema_tests.py`, `ingest_accept_tests.py`, `retention_tests.py` i `recovery_tests.py` uvnitř dočasného image proti dočasnému PostgreSQL. Na produkční databázi ani do produkční sítě nesmí sahat. Produkční Debian kvůli němu neinstaluje `uv`, Alembic, SQLAlchemy ani testovací závislosti.
+Kontrola databáze, oprávnění rolí a schématu na VPS hotový skript nemá. Jednorázový izolovaný test `app/backend/tests/isolated-schema-test.sh` sestaví `app/backend/Dockerfile.test`, spustí Alembic a `schema_tests.py`, `ingest_rejections_preflight_tests.py`, `ingest_accept_tests.py`, `retention_tests.py` i `recovery_tests.py` uvnitř dočasného image proti dočasnému PostgreSQL. Na databázi aktuálního VPS ani do jeho sítě nesmí sahat. Hostitelský Debian kvůli němu neinstaluje `uv`, Alembic, SQLAlchemy ani testovací závislosti.
 
 ```bash
 ./scripts/test.sh

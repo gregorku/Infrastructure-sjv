@@ -1,6 +1,7 @@
 # Další kroky
 
-Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG ještě bez provozního startu, Mosquitto + veřejný MQTT/TLS healthcheck K4 hotové, ESP/collector/E2E telegramy neověřeny, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
+Priorita vychází z **aktuálního stavu** (selhávající denní záloha, PG ještě bez provozního startu, Mosquitto + veřejný MQTT/TLS healthcheck K4 hotové, E1 ACK izolovaně otestované 19. 12. 2026, ESP/collector/E2E telegramy neověřeny, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
+Aktuální VPS `sjv-monitoring` je **testovací** prostředí ([R42](decisions.md)). Veřejný MQTT hostname `sjv-mqtt.serveftp.org` popisuje aktuální runtime, ne produkční server.
 Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](session-log.md) · datový kontrakt: [data-contract.md](data-contract.md).
 
 **Etapy:** A audit (hotovo) → **B** zálohy + R31 DB model → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2–K4 hotové: interní broker + veřejný TLS/Dynsec healthcheck; ESP/E2E telegramy otevřené) → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
@@ -23,7 +24,7 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 - **Co:** Zjistit konkrétní příčinu selhání: chybějící `preparations/current`, obsah/práva přípravy, čitelnost `pgbackrest`/`preparations` v kontejneru, logy `sjv-backup`, stavové JSON.
 - **Proč:** Report 2. 12. 2026: 0 souborů / nečitelný zdroj; bez funkční zálohy nelze bezpečně spouštět PostgreSQL s ostrými daty.
-- **Předem:** Přístup k `sjv-monitoring`, runtime stack; výslovné zadání zásahu na VPS.
+- **Předem:** Přístup k testovacímu `sjv-monitoring`, runtime stack; výslovné zadání zásahu na VPS.
 - **Hotovo když:** Známá konkrétní příčina zapsaná v [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) (opravu a Restic úspěch řeší až další kroky níže).
 - **Ověření N1:** Zápis příčiny + důkazy z logů/`ls`/práv; bez spekulací vydávaných za jistotu.
 - **Až po N1+N2 (mimo rozsah samotné diagnostiky):** denní úloha úspěšná, **>0** souborů, aktualizovaný `sjv-backup-last-restorable.json`; pak ověření obnovitelnosti. Snapshot ID samo o sobě neplatí.
@@ -74,7 +75,7 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 | Krok | Výsledek |
 | --- | --- |
-| K4.1 DNS | `sjv-mqtt.serveftp.org` → `45.83.105.123`; staré `mqtt.sjv.serveftp.org` se nepřekládá |
+| K4.1 DNS | `sjv-mqtt.serveftp.org` → `45.83.105.123` (veřejné jméno aktuálního testovacího VPS; R42 hostname nemění); staré `mqtt.sjv.serveftp.org` se nepřekládá |
 | K4.2 Git | `b55db97` docs; `5866387` static bez exclude `test-static.sh` (žádné slepé místo; FQDN parametrizovaný) |
 | K4.3 Runtime VPS | jen `MQTT_HOSTNAME`; záloha `.env.bak.20261216-184718`; `--render-only` → HostSNI nového jména; Docker nespouštěn |
 | K4.4 Traefik | restart jen `sjv-traefik` → healthy; Mosquitto nerestartováno; OpenSSL TLS 1.3, CN OK, Verification OK (`testovaci`) |
@@ -142,8 +143,8 @@ Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-pla
 
 ### S2 — Collector / ingest runtime
 
-- **Další krok:** Služba MQTT → PostgreSQL dle kontraktu + Compose fragment (až po K1/K2).
-- **Ověření:** Offline unit + izolovaný IT zelené; E2E zpráva → receipt v DB.
+- **Další krok:** Služba MQTT → PostgreSQL dle kontraktu + Compose fragment (E2 po otestovaném E1; PG start K1 zůstává provozní předpoklad).
+- **Ověření:** Offline unit + izolovaný IT zelené; E2E zpráva → receipt v DB. E1 ACK samo E2E nenahrazuje.
 
 ### S3 — Backend API + admin cesty
 

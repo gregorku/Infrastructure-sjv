@@ -1,6 +1,6 @@
 # Rozhodnutí
 
-Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 17. 12. 2026 přibylo schválené **R41** (monitoring M1–M18, N1–N5); R7, R31, R36, R37-O2, R39 a MQTT topics/envelope se nemění. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením.
+Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 17. 12. 2026 přibylo schválené **R41** (monitoring M1–M18, N1–N5); R7, R31, R36, R37-O2, R39 a MQTT topics/envelope se nemění. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením. Dne 19. 12. 2026 přibylo schválené **R42** (testovací VPS a řízený přenos sběru do produkce). R7, R31, R39, R41, MQTT envelope/topics/ACK a PostgreSQL jako dlouhodobý zdroj pravdy se nemění. R42 samo o sobě neznamená dokončený přenos ani produkční připravenost.
 
 ## Potvrzená rozhodnutí
 
@@ -694,6 +694,62 @@ R41 **uzavírá** otevřený bod R36 o identitě v `device_telemetry`: řádek t
 
 Podrobnosti tabulek: [database-design.md](database-design.md). Tok ingestu a monitoring: [data-ingestion.md](data-ingestion.md). Admin API a worker: [architecture.md](architecture.md). Oprávnění: [security.md](security.md). Etapy: [implementation-plan.md](implementation-plan.md).
 
+## Doplnění 19. 12. 2026: testovací VPS a řízený přenos sběru do produkce
+
+**R42 – Testovací VPS `sjv-monitoring` a řízený přenos sběrné části do produkce**
+
+Aktuální VPS `sjv-monitoring` na hostiteli `netcupVPSServer` je **vývojové a testovací prostředí**. Není cílovým produkčním serverem.
+
+Sběrná část SJV se nejprve kompletně implementuje, otestuje a ověří na tomto testovacím VPS. Do produkčního VPS se přenese až po prokázání správné funkčnosti celého sběrného řetězce.
+
+Po přechodu do produkce bude testovací VPS sloužit především k dalšímu vývoji a testování webové nadstavby a dalších funkcí. Nesmí neřízeně pokračovat v souběžném produkčním sběru dat.
+
+Znění **R7, R31, R39, R41**, stávajícího MQTT envelope, topic names a ACK kontraktu a rozhodnutí 15 / R39 (PostgreSQL jako dlouhodobý zdroj pravdy) se **nemění**. R42 je architektonické a provozní rozhodnutí o oddělení prostředí. Samo o sobě **neznamená** implementaci collectoru, ověřený sběrný řetězec, existenci produkčního VPS, dokončený přenos dat ani produkční připravenost.
+
+### 1. Testovací prostředí — schválený princip a budoucí požadovaný stav
+
+- Slouží k implementaci a ověřování celé sběrné infrastruktury.
+- Zahrnuje MQTT příjem, autentizaci přijímačů, filtry výrobce a výrobního čísla, CRC validaci, deduplikaci, dekódování a ukládání odečtů.
+- Musí být ověřeno ukládání původních telegramů, denní historie, retence a obnova po výpadcích.
+- Musí být ověřena zálohovací a obnovovací procedura.
+- Testovací data a konfigurace musí být jednoznačně oddělené od produkčních.
+
+**Stav 19. 12. 2026:** tyto ověřovací kroky na testovacím VPS **nejsou** označené jako dokončené. MQTT collector, ACK publish, decode worker, ověřená obnova a provozní E2E zůstávají otevřené podle [project-state.md](project-state.md).
+
+### 2. Produkční prostředí — budoucí požadovaný stav
+
+- Bude aktivováno až po úspěšném ověření sběrné části na testovacím VPS.
+- Převezme ověřenou aplikaci, databázovou historii a potřebnou provozní konfiguraci.
+- Po přechodu bude jediným aktivním produkčním sběrným prostředím.
+- Bude mít vlastní produkční secrets, přístupové účty, zálohování a monitoring.
+- Produkční databáze nesmí být závislá na testovacím VPS.
+
+**Stav 19. 12. 2026:** produkční VPS v tomto rozhodnutí **není identifikované**. Produkční stack, secrets, zálohy ani monitoring produkce **nejsou** založené tímto zápisem.
+
+### 3. Přenos do produkce — budoucí řízený postup, zatím neprovedený
+
+Přenos bude proveden řízeným postupem. Před přenosem platí:
+
+1. Sběr na testovacím prostředí se řízeně zastaví.
+2. Vytvoří se konzistentní a ověřitelná záloha databáze.
+3. Přenesou se data, schéma, potřebné provozní konfigurace a ověřená verze aplikace.
+4. Produkční secrets a přístupové účty se vytvoří samostatně. Testovací hesla se nepřenášejí.
+5. Po obnovení databáze se ověří integrita, počty záznamů, migrační verze, role, partition a návaznosti.
+6. Produkční sběr se spustí až po ověření přenosu.
+7. Musí být zajištěna návaznost sběru bez duplicitního provozu dvou nezávislých collectorů.
+8. Je nutné ošetřit případné zprávy čekající v MQTT frontě a nedokončené TX1/TX2 operace.
+
+Přenos databáze musí zachovat původní historii, provenance, identitu zařízení, vazby a migrační stav. R42 tento postup **schvaluje jako budoucí povinnost**. Runbook, skripty ani provedený přenos **nejsou** součástí tohoto zápisu a **nejsou** označené jako hotové.
+
+### 4. Co R42 nemění
+
+- R7 — filtr známých měřidel.
+- R39 — raw telegramy, denní historii a ochranu dat.
+- R31 — metrologii.
+- R41 — monitoring.
+- Stávající MQTT envelope, topic names a ACK kontrakt.
+- PostgreSQL jako dlouhodobý zdroj pravdy.
+
 ## Otevřené body
 
 Hodnoty, které nejsou známé, se nedoplňují odhadem.
@@ -732,3 +788,10 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | MQTT protokol 3.1.1 vs 5 a případné `session_expiry_interval` | collector / firmware session; broker `persistent_client_expiration 14d` je oddělené |
 | `max_queued_messages` Mosquitto | kapacita brokeru |
 | Aplikační / DB validace `devices.code` (jedna MQTT úroveň, bez `/` `+` `#`) | do té doby ruční provisioning ESP |
+| **R42** Identita produkčního VPS, Incus kontejner, veřejná IP, HAProxy/DNAT a DNS | založení produkčního prostředí; R42 produkční VPS nepojmenovává |
+| **R42** Produkční `SJV_DOMAIN` / `MQTT_HOSTNAME` | přepnutí přijímačů a webu; aktuální jména v docs popisují testovací runtime |
+| **R42** Oddělené záložní cíle test vs produkce | produkční DB nesmí záviset na testovacím VPS |
+| **R42** Runbook řízeného zastavení testovacího sběru, drain MQTT fronty a dokončení/obnovy TX1/TX2 | přenos bez ztráty a bez dvou collectorů |
+| **R42** Návaznost `app-kek` / AES klíčů měřidel při samostatném vytváření produkčních secrets | obnova historie měřidel; testovací hesla se nepřenášejí, šifrovaná data v DB ano |
+| **R42** Vztah R33 termínu 1. 1. 2027 k postupu test → produkce | termín ani znění R33 se nemění; vztah vyžaduje samostatné rozhodnutí |
+| **R42** Postup po přechodu: testovací VPS bez produkčních secrets a bez neřízeného sběru | zákaz souběžného produkčního sběru |

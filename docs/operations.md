@@ -4,6 +4,16 @@ Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné př�
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
+## Testovací VPS a budoucí produkce (R42)
+
+Schválené rozhodnutí: [R42](decisions.md). Tento provozní dokument popisuje **aktuální testovací** stack na `sjv-monitoring`.
+
+- Testovací prostředí slouží k implementaci a ověření sběru, záloh a obnovy. Testovací data a konfigurace musí zůstat oddělené od produkčních.
+- Produkční prostředí se aktivuje až po ověření sběrné části. Bude mít vlastní secrets, účty, zálohy a monitoring. Testovací hesla se do produkce nepřenášejí.
+- Řízený přenos (zastavení testovacího sběru, ověřitelná záloha, obnova, kontrola integrity, start jediného produkčního collectoru, ošetření MQTT fronty a TX1/TX2) **není** implementovaný ani ověřený.
+- Po přechodu testovací VPS nesmí neřízeně pokračovat v produkčním sběru. Postup vypnutí a vyčištění produkčních secrets na testu **není** sepsaný.
+- Tento zápis nemění Compose, `.env`, skripty ani běžící služby.
+
 ## Git checkout vs runtime
 
 | Role | Typická cesta | Obsah |
@@ -76,7 +86,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 
 1. `sudo ./scripts/init.sh` vytvoří adresáře a zkopíruje soubory stacku bez tajemství: `.env.example`, Compose, `configs/`, `postgresql/` a `backup/`. `.env` nevytváří. Shodný soubor při dalším běhu nepřepíše. Build context PostgreSQL je `/docker-data/stacks/infrastructure-sjv/postgresql`. Compose v `compose/40-postgresql.yml` má `context: ../postgresql`, takže po synchronizaci míří sem. Build context zálohy je `/docker-data/stacks/infrastructure-sjv/backup` a `compose/30-backup.yml` má `context: ../backup`. Datový adresář `/docker-data/infrastructure-sjv/postgresql` zůstává zvlášť a skript do něj tyto soubory nekopíruje.
 2. `sudo ./scripts/update-env.sh` vytvoří `.env` (práva 600), vygeneruje hesla a vypíše jména proměnných, které ještě obsahují `set_*` nebo dokumentační hostname.
-3. V `/docker-data/stacks/infrastructure-sjv/.env` nahraď `example.com` a `mqtt.example.com` skutečnými jmény a doplň zbylé `set_*`. Pro MQTT použij `MQTT_HOSTNAME=sjv-mqtt.serveftp.org`. Hodnoty piš bez uvozovek. Existující domény další běh `update-env.sh` nepřepíše.
+3. V `/docker-data/stacks/infrastructure-sjv/.env` nahraď `example.com` a `mqtt.example.com` skutečnými jmény a doplň zbylé `set_*`. Pro MQTT na **aktuálním testovacím VPS** použij `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (R42). Hodnoty piš bez uvozovek. Existující domény další běh `update-env.sh` nepřepíše. Produkční hostname po budoucím přenosu tento postup nepřiřazuje.
 4. `sudo ./scripts/check-env.sh` musí skončit bez chyb. Varování (například chybějící vzdálená záloha) je třeba vědomě přijmout.
 5. `sudo ./scripts/create-dashboard-user.sh` uloží heslo dashboardu. Bez tohoto kroku se dashboard nepublikuje.
 6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí čtyři sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
@@ -112,7 +122,7 @@ Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepře
 | Proměnná | Kdy | Poznámka |
 | --- | --- | --- |
 | `SJV_DOMAIN` | před nasazením | uživatelská hodnota, platné DNS jméno. V šabloně je `example.com`. `check-env.sh` ho odmítne |
-| `MQTT_HOSTNAME` | před nasazením / K4.3 | **Oficiální hodnota:** `sjv-mqtt.serveftp.org` → `45.83.105.123` (jediný konfigurační zdroj; Traefik HostSNI + LE). Šablona: `mqtt.example.com`. Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo a již se nepřekládá. VPS 16. 12. 2026: hodnota nastavena; záloha `.env.bak.20261216-184718`; `--render-only` + restart Traefik; veřejný healthcheck OTESTOVÁNO (viz krok 9.7) |
+| `MQTT_HOSTNAME` | před nasazením / K4.3 | **Aktuální testovací hodnota (R42):** `sjv-mqtt.serveftp.org` → `45.83.105.123` (jediný konfigurační zdroj; Traefik HostSNI + LE). Šablona: `mqtt.example.com`. Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo a již se nepřekládá. VPS 16. 12. 2026: hodnota nastavena; záloha `.env.bak.20261216-184718`; `--render-only` + restart Traefik; veřejný healthcheck OTESTOVÁNO (viz krok 9.7). Produkční hostname po přenosu není přiřazené |
 | `DOCKER_*_SUBNET`, `DOCKER_*_GATEWAY` | v šabloně, kategorie `user` | `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24`, `172.23.0.0/24`, brány `.1`. Bez překryvu navzájem ani s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`. Existující hodnotu sync ponechá |
 | `ADMIN_IP_ALLOWLIST` | před nasazením | privátní CIDR oddělené mezerou, nikdy `0.0.0.0/0` |
 | `TRAEFIK_ACME_EMAIL` | před `TRAEFIK_TLS_MODE=letsencrypt` | v režimu `local` může zůstat placeholder |

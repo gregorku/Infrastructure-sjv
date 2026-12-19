@@ -1,17 +1,18 @@
 # Stav implementace podle oblastí
 
-Kontrola E1: 2026-12-19 · checkout `342a578` (`oprava`). Testy této etapy v tomto zápisu **neproběhly**.
+Kontrola E1 + R42: 2026-12-19 · checkout `4142a85` (`corsor E1`). Izolovaný test E1 z 19. 12. 2026 **prošel** na databázích `sjv` a `sjv_repeat`.
 Historická kontrola níže: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · tehdejší Git HEAD `5866387`.
-Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
+Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 
 ## E1 — Application ACK pro interní `crc_error`
 
 | | |
 | --- | --- |
-| Stav | HOTOVO v kódu · OTESTOVÁNO: **NEOVĚŘENO** (testy spustí uživatel na VPS) |
-| Implementováno | `sjv_ingest.ack` mapuje interní `crc_error` (receipt i R20 `keys.outcome`) na wire `invalid` před `_require_ack_status`. Interní stavy zůstávají `crc_error`. Unit testy a ACK kontrola v `ingest_raw_queue_tests.py` jsou v checkoutu připravené |
-| Statický audit 19. 12. 2026 | Schéma 0001–0030 a TX1/TX2 knihovna dohledatelné. Produkční sběr blokují chybějící collector, ACK publish, worker, ověřená obnova a migrační obal. K2 (`crc_error` shodí ACK dávky) je v kódu E1 uzavřené; provozní ověření chybí |
-| Chybí | Provedené testy E1; MQTT collector; ACK publish; provozní E2E |
+| Stav | **HOTOVO · OTESTOVÁNO** (izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) |
+| Implementováno | `sjv_ingest.ack` mapuje interní `crc_error` (receipt i R20 `keys.outcome`) na wire `invalid` před `_require_ack_status`. Interní stavy zůstávají `crc_error` |
+| Ověřeno 19. 12. 2026 | CRC chyba interně zůstává `crc_error`. Application ACK vrací `invalid`. Opakované doručení je otestováno. Izolovaný test prošel na `sjv` i `sjv_repeat` |
+| Statický audit 19. 12. 2026 | Schéma 0001–0030 a TX1/TX2 knihovna dohledatelné. Sběrný řetězec jako celek **není** funkční. Chybí collector, ACK publish, worker, ověřená obnova a migrační obal. K2 (`crc_error` shodí ACK dávky) je E1 uzavřené v kódu i izolovaném testu |
+| Chybí | MQTT collector; ACK publish; provozní E2E |
 | Navazující | E2 collector · E3 ACK publish · E4 decode/odečty · E5 obnova · E6 PG/migrace · E7 maintenance · E8 epocha/recovery/close · E9 E2E. Všechny **nezačaté** |
 | Nemění se | MQTT envelope, topic, `v`, ACK literály, SQL, migrace, firmware |
 
@@ -20,13 +21,13 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | | |
 | --- | --- |
 | Stav | HOTOVO · K4.1–K4.3 OTESTOVÁNO (DNS + Git + runtime render) |
-| Pravidlo | V **šablonách / Compose / skriptech / app** nesmí být produkční FQDN natvrdo. Jediný konfigurační zdroj: `SJV_DOMAIN` / `MQTT_HOSTNAME` v runtime `.env`. Provozní dokumentace smí uvádět oficiální hodnoty |
-| Oficiální `MQTT_HOSTNAME` | `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123`. Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá** |
+| Pravidlo | V **šablonách / Compose / skriptech / app** nesmí být veřejné FQDN natvrdo. Jediný konfigurační zdroj: `SJV_DOMAIN` / `MQTT_HOSTNAME` v runtime `.env`. Provozní dokumentace smí uvádět aktuální veřejná jména. Veřejný hostname **není** totéž co označení prostředí |
+| Aktuální veřejné `MQTT_HOSTNAME` | `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123` na **testovacím** VPS `sjv-monitoring` (R42). Hostname se tímto zápisem nepřejmenovává. Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Produkční hostname po budoucím přenosu není přiřazené |
 | `.env.example` | `example.com` / `mqtt.example.com` — **beze změny** |
 | Runtime `.env` (VPS) | K4.3: změněna **jen** `MQTT_HOSTNAME`; záloha `.env.bak.20261216-184718`; práva 600 `root:root` (obsah do docs nepatří) |
 | Render Traefik | `deploy.sh --render-only` → HostSNI pro `sjv-mqtt.serveftp.org`; entrypoint TCP `:8883`; backend `sjv-mosquitto:1883` |
-| Git | `b55db97` dokumentace hostname; `5866387` odstranění `--exclude='test-static.sh'` — test nesmí mít slepé místo; produkční hostname musí zůstat parametrizovaný |
-| Statická pojistka | produkční zóna zakázána v config/code; výjimka docs/INSTALLATION/README; vlastní `test-static.sh` se **také** prohledává |
+| Git | `b55db97` dokumentace hostname; `5866387` odstranění `--exclude='test-static.sh'` — test nesmí mít slepé místo; veřejný hostname musí zůstat parametrizovaný |
+| Statická pojistka | veřejná zóna zakázána v config/code; výjimka docs/INSTALLATION/README; vlastní `test-static.sh` se **také** prohledává |
 | Chybí | — (pro hostname/DNS/render) |
 | Další krok | ESP / collector / E2E telegramy (ne součást K4 healthcheck) |
 
@@ -99,18 +100,18 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Stav | PLÁNOVÁNO · E2/E3 po E1 **nezačaté** |
 | Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*` včetně ACK mapování `crc_error` → `invalid`; žádný `app/collector/` |
 | Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK, provozní E2E |
-| Další krok | Po ověření testů E1 na VPS: E2 collector, potom E3 ACK publish. Collector nesmí duplikovat `sjv_ingest` |
-| Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování v kódu |
+| Další krok | E1 izolovaný test prošel. Následuje E2 collector, potom E3 ACK publish. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
+| Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · OTESTOVÁNO |
 
 ## 7. Ingest knihovna a datový kontrakt
 
 | | |
 | --- | --- |
-| Stav | HOTOVO (knihovna TX1/TX2 + E1 ACK mapování) · E1 testy **NEOVĚŘENO** · historické unit/static 2026-12-03 · head kódu `0030_ingest_raw_queue` |
+| Stav | HOTOVO · OTESTOVÁNO (knihovna TX1/TX2 + E1 ACK mapování; izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) · historické unit/static 2026-12-03 · head kódu `0030_ingest_raw_queue` |
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid` |
 | Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
-| Chybí | Produkční proces, který kontrakt volá (collector/API); ACK publish; decode worker |
-| Další krok | Uživatel spustí testy E1 na VPS. Neměnit envelope/topic bez [decisions.md](decisions.md) |
+| Chybí | Proces, který kontrakt volá (collector/API); ACK publish; decode worker. Celý sběrný řetězec není funkční |
+| Další krok | E2 collector. Neměnit envelope/topic bez [decisions.md](decisions.md) |
 | Závislosti | PostgreSQL schema 0001–0030 |
 
 ## 8. Normalizace a ukládání odečtů
@@ -230,7 +231,7 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Implementováno | `scripts/test.sh`, `shellcheck.sh`, `isolated-schema-test.sh`, dynsec/backup fixtures |
 | Spuštění | `./scripts/test.sh` nebo `--static`; IT: `./app/backend/tests/isolated-schema-test.sh` |
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit/IT |
-| Nepokryto | Live Traefik ACME, produkční Mosquitto, ESP HW, rest-server E2E, CI |
-| Poslední výsledek | 2026-12-03: static 998/0/6; izolovaný schema IT head 0018: viz session-log / report Etapy B |
+| Nepokryto | Live Traefik ACME, provozní Mosquitto E2E, ESP HW, rest-server E2E, CI. E1 ACK je izolovaně otestované; collector a ACK publish ne |
+| Poslední výsledek | 2026-12-19: E1 izolovaný test PASS na `sjv` a `sjv_repeat`. 2026-12-03: static 998/0/6; izolovaný schema IT head 0018: viz session-log / report Etapy B |
 | Další krok | Po schválení R31: commit; produkční migrace až po startu PG |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |
