@@ -17,11 +17,11 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 
 | | |
 | --- | --- |
-| Stav | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NESPUŠTĚNO · NEOVĚŘENO**. Isolated i unit testy po E2.3.7 jsou ve zdrojovém kódu. V této etapě se nespouštěly a nejsou ověřené |
+| Stav | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · OPRAVA E2.3.9 NEOVĚŘENA**. Isolated běh skončil chybou čtení `pg_sequences.is_called`. Oprava čtení identity sekvence je ve zdrojovém kódu a v této etapě se znovu nespouštěla |
 | Implementováno | `sjv_ingest.mqtt_rejection`: SHA-256 z `UTF-8(topic) \|\| 0x00 \|\| raw`; idempotentní zápis i bez identity; klasifikace `unparseable` / `auth_failed` / `endpoint_disabled` / `payload_too_large`; limity s `NULL` = bez limitu |
 | Testy připravené, nespuštěné | Isolated `mqtt_rejection_tests.py` jako `sjv_collector` odmítne cizí DB URL, uklidí i částečný setup a ověřuje SQLSTATE `42501` / `2200H` / `P0001` / `23505`. COMMIT test nejdřív potvrdí úspěšný INSERT bez deferred triggeru. Unit `test_orchestrator.py` ověřuje pořadí persist → výjimka bez TX1; to není DB integrace |
-| Testy spuštěné | žádné v E2.3.7 |
-| Testy úspěšně ověřené | žádné; připravené testy zůstávají neověřené |
+| Testy spuštěné | Isolated harness doběhl s chybou identity sequence (`pg_sequences.is_called`). E2.3.9 opravu znovu nespouštěl |
+| Testy úspěšně ověřené | žádné; oprava E2.3.9 zůstává neověřená |
 | Chybí | Spuštění a ověření připravených testů; collector; CHECK pro nulu a záporné limity ve schématu není |
 | Nemění se | MQTT envelope, topics, TX1/TX2, R7, ACK, PUBACK, R39, R41, R42 |
 
@@ -121,14 +121,14 @@ Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [dat
 | Stav | PLÁNOVÁNO · E2/E3 po E1 **nezačaté** |
 | Implementováno | Návrh v architecture / data-ingestion; knihovna `sjv_ingest/*` včetně ACK mapování `crc_error` → `invalid`; žádný `app/collector/` |
 | Chybí | Služba, Compose, runtime TLS klient, publish aplikačního ACK, provozní E2E |
-| Další krok | E1 izolovaný test prošel. Migrace 0031 je ověřená izolovanými testy. E2.3 writer je v knihovně; testy po E2.3.7 jsou připravené, nespuštěné a neověřené. Collector zatím nezačínat. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
+| Další krok | E1 izolovaný test prošel. Migrace 0031 je ověřená izolovanými testy. E2.3 writer je v knihovně; isolated běh spadl na čtení identity sekvence a oprava E2.3.9 je zatím neověřená. Collector zatím nezačínat. Collector nesmí duplikovat `sjv_ingest`. Sběrný řetězec tím ještě není hotový |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · OTESTOVÁNO |
 
 ## 7. Ingest knihovna a datový kontrakt
 
 | | |
 | --- | --- |
-| Stav | HOTOVO · OTESTOVÁNO (knihovna TX1/TX2 + E1 ACK mapování; izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) · historické unit/static 2026-12-03 · head kódu `0031_ingest_rejections_mqtt_delivery` (0031 HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY) · E2.3 writer IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NESPUŠTĚNO · NEOVĚŘENO (E2.3.7) |
+| Stav | HOTOVO · OTESTOVÁNO (knihovna TX1/TX2 + E1 ACK mapování; izolovaný test 19. 12. 2026 na `sjv` a `sjv_repeat`) · historické unit/static 2026-12-03 · head kódu `0031_ingest_rejections_mqtt_delivery` (0031 HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY) · E2.3 writer IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · OPRAVA E2.3.9 NEOVĚŘENA |
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, mqtt_rejection, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid`. MQTT pre-TX1 rejection writer je v knihovně |
 | Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
 | Chybí | Proces, který kontrakt volá (collector/API); ACK publish; decode worker. Celý sběrný řetězec není funkční |

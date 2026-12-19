@@ -25,9 +25,9 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 ## E2.3 — MQTT rejection writer
 
-- **Stav:** implementováno v knihovně. Testy po E2.3.7 jsou **připravené ve zdrojovém kódu**, v této etapě **nespuštěné** a **neověřené**.
-- **Hotovo v kódu:** hash, idempotentní zápis i bez identity, klasifikace pre-TX1, limity s `NULL` = bez limitu, dokumentace. Isolated testy writeru běží jako `sjv_collector` a samy odmítnou jinou než izolovanou DB.
-- **Připravené, nespuštěné:** `mqtt_rejection_tests.py` včetně cleanupu, SQLSTATE a TX2 fixture kontrol. Úspěšně ověřené v této etapě nejsou.
+- **Stav:** implementováno v knihovně. Isolated běh skončil chybou identity sequence. Oprava E2.3.9 je ve zdrojovém kódu, v této etapě **znovu nespuštěná** a **neověřená**.
+- **Hotovo v kódu:** hash, idempotentní zápis i bez identity, klasifikace pre-TX1, limity s `NULL` = bez limitu, dokumentace. Isolated testy writeru běží jako `sjv_collector` a samy odmítnou jinou než izolovanou DB. Identity test čte `last_value` a `is_called` přímo ze sekvence.
+- **Připravené, neověřené:** `mqtt_rejection_tests.py` včetně cleanupu, SQLSTATE, TX2 fixture kontrol a opravy čtení identity sekvence.
 - **Otevřené:** schéma nemá CHECK pro nulu a záporné `max_payload_bytes` / `max_batch_items`. Knihovna je nebere jako bez limitu a TX1 nespustí.
 - **Další:** spustit připravené testy a teprve po úspěchu je označit za ověřené. Collector, TX1/TX2, ACK, PUBACK a MQTT envelope se v této etapě nemění.
 
@@ -156,7 +156,7 @@ Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-pla
 
 ### S2 — Collector / ingest runtime
 
-- **Další krok:** Ověřit připravené testy E2.3.7. Potom služba MQTT → PostgreSQL dle kontraktu + Compose fragment.
+- **Další krok:** Ověřit připravené testy E2.3 včetně opravy E2.3.9. Potom služba MQTT → PostgreSQL dle kontraktu + Compose fragment.
 - **Ověření:** Offline unit + izolovaný IT zelené; E2E zpráva → receipt v DB. E1 ACK samo E2E nenahrazuje.
 
 ### S3 — Backend API + admin cesty

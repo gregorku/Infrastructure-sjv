@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urlparse
 
 import psycopg
+from psycopg import sql
 from psycopg.errors import UniqueViolation
 
 from sjv_ingest.capture_time import MAX_MESSAGE_AGE
@@ -1105,11 +1106,56 @@ def cleanup_unmatched_23505_objects(conn):
     bootstrap(conn, "DROP FUNCTION IF EXISTS sjv_test_mqtt_raise_23505()")
 
 
-def sequence_ident(seq):
-    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_."
-    if not seq or any(ch not in allowed for ch in seq):
-        fail(f"refusing unexpected sequence name {seq!r}")
-    return seq
+def quote_catalog_sequence(schema, name):
+    allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    if (
+        not schema
+        or not name
+        or any(ch not in allowed for ch in schema)
+        or any(ch not in allowed for ch in name)
+    ):
+        fail(f"refusing unexpected sequence identifier {schema!r}.{name!r}")
+    return sql.Identifier(schema, name)
+
+
+def load_identity_sequence_state(conn):
+    seq = bootstrap(
+        conn,
+        "SELECT pg_get_serial_sequence('public.ingest_rejections', 'id')",
+    ).fetchone()[0]
+    if not seq:
+        fail("ingest_rejections identity sequence is missing")
+    catalog = bootstrap(
+        conn,
+        """
+        SELECT n.nspname, c.relname, s.seqstart
+        FROM pg_class AS c
+        JOIN pg_namespace AS n ON n.oid = c.relnamespace
+        JOIN pg_sequence AS s ON s.seqrelid = c.oid
+        JOIN pg_depend AS d ON d.objid = c.oid
+        JOIN pg_class AS tbl ON tbl.oid = d.refobjid
+        JOIN pg_attribute AS a
+          ON a.attrelid = tbl.oid
+         AND a.attnum = d.refobjsubid
+        WHERE c.oid = to_regclass(%s)
+          AND c.relkind = 'S'
+          AND tbl.oid = 'public.ingest_rejections'::regclass
+          AND a.attname = 'id'
+        """,
+        (seq,),
+    ).fetchone()
+    if catalog is None:
+        fail(f"could not resolve ingest_rejections identity sequence {seq!r}")
+    schema, name, start_value = catalog
+    quoted = quote_catalog_sequence(schema, name)
+    state = bootstrap(
+        conn,
+        sql.SQL("SELECT last_value, is_called FROM {}").format(quoted),
+    ).fetchone()
+    if state is None or state[0] is None or state[1] is None:
+        fail(f"could not read identity sequence state for {schema}.{name}")
+    last_value, is_called = state
+    return f"{schema}.{name}", (last_value, is_called, start_value)
 
 
 def test_null_fk_rejection_and_repeat(conn):
@@ -1840,25 +1886,7 @@ def test_identity_sequence_error_fail_closed(conn):
     state = {"seq": None, "saved": None}
 
     def setup():
-        seq = bootstrap(
-            conn,
-            "SELECT pg_get_serial_sequence('public.ingest_rejections', 'id')",
-        ).fetchone()[0]
-        if not seq:
-            fail("ingest_rejections identity sequence is missing")
-        seq = sequence_ident(seq)
-        saved = bootstrap(
-            conn,
-            """
-            SELECT last_value, is_called, start_value
-            FROM pg_sequences
-            WHERE schemaname || '.' || sequencename = %s
-               OR sequencename = %s
-            """,
-            (seq, seq.split(".")[-1]),
-        ).fetchone()
-        if saved is None:
-            fail(f"could not read identity sequence state for {seq}")
+        seq, saved = load_identity_sequence_state(conn)
         state["seq"] = seq
         state["saved"] = saved
         bootstrap(conn, "SELECT setval(%s, 9223372036854775807, true)", (seq,))
@@ -1866,14 +1894,7 @@ def test_identity_sequence_error_fail_closed(conn):
     def restore_sequence():
         if state["seq"] is None or state["saved"] is None:
             return
-        last_value, is_called, start_value = state["saved"]
-        if last_value is None:
-            bootstrap(
-                conn,
-                "SELECT setval(%s, %s, false)",
-                (state["seq"], start_value),
-            )
-            return
+        last_value, is_called, _start_value = state["saved"]
         bootstrap(
             conn,
             "SELECT setval(%s, %s, %s)",
