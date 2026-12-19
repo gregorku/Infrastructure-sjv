@@ -401,20 +401,18 @@ def _success_and_r27(conn, source_id, device_id):
     steps = [row[0] for row in recorded]
     expected = [
         "message_keys",
-        "telegram_dedup_keys_age",
-        "device_boots",
         "dedup_candidates",
+        "receipts",
         "rejections",
         "observations",
         "fragments",
         "fragment_sets",
-        "telegram_dedup_keys",
-        "raw_telegrams",
-        "receipts",
         "payload_items",
         "payload_references",
         "payloads",
         "device_telemetry",
+        "telegram_dedup_keys",
+        "raw_telegrams",
     ]
     if steps != expected or any(row[1] != "completed" for row in recorded):
         fail(f"successful retention log is {recorded}")
@@ -1029,20 +1027,18 @@ def _concurrent_runs_and_failure_record(conn):
     recorded = logs(conn, month)
     if [row[0] for row in recorded] != [
         "message_keys",
-        "telegram_dedup_keys_age",
-        "device_boots",
         "dedup_candidates",
+        "receipts",
         "rejections",
         "observations",
         "fragments",
         "fragment_sets",
-        "telegram_dedup_keys",
-        "raw_telegrams",
-        "receipts",
         "payload_items",
         "payload_references",
         "payloads",
         "device_telemetry",
+        "telegram_dedup_keys",
+        "raw_telegrams",
     ] or any(row[1] != "completed" for row in recorded):
         fail(f"retention after the lock was released is {recorded}")
     if not lock_is_free():
