@@ -25,6 +25,7 @@ TARGET_INDEX = "uq_ingest_rejections_mqtt_delivery_sha256"
 VALID_HASH = "a" * 64
 OTHER_HASH = "b" * 64
 SEVERITY_RANK = {"PASS": 0, "WARNING": 1, "BLOCKER": 2}
+DATE_LITERAL = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 FORBIDDEN = re.compile(
     r"\b(INSERT|UPDATE|DELETE|MERGE|ALTER|DROP|CREATE|TRUNCATE|GRANT|REVOKE|"
     r"COPY|CALL|DO|INTO|VACUUM|LOCK|REFRESH)\b",
@@ -72,6 +73,26 @@ def add_months(month, delta):
 
 def child_name(month):
     return f"ingest_rejections_p{month:%Y%m}"
+
+
+def canonical_date_literal(value):
+    if isinstance(value, datetime):
+        parsed = value.date()
+    elif isinstance(value, date):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError:
+            fail(f"partition bound is not an ISO date: {value!r}")
+    else:
+        fail(f"partition bound has unsupported type: {type(value).__name__}")
+    canonical = parsed.isoformat()
+    if DATE_LITERAL.fullmatch(canonical) is None:
+        fail(f"partition bound is not canonical YYYY-MM-DD: {canonical!r}")
+    if date.fromisoformat(canonical) != parsed:
+        fail(f"partition bound failed canonical round-trip: {canonical!r}")
+    return canonical
 
 
 def assert_readonly_statement(statement):
@@ -391,12 +412,17 @@ def scenario_wrong_month_length(conn, statements):
             )
         )
         conn.execute(sql.SQL("DROP TABLE {}").format(sql.Identifier(next_name)))
+        range_from = canonical_date_literal(current)
+        range_to = canonical_date_literal(add_months(current, 2))
         conn.execute(
             sql.SQL(
                 "CREATE TABLE {} PARTITION OF ingest_rejections "
-                "FOR VALUES FROM (%s) TO (%s)"
-            ).format(sql.Identifier(current_name)),
-            (current, add_months(current, 2)),
+                "FOR VALUES FROM ({}) TO ({})"
+            ).format(
+                sql.Identifier(current_name),
+                sql.Literal(range_from),
+                sql.Literal(range_to),
+            )
         )
         result = run_preflight(conn, statements)
         if result.severity("02_partitions") != "BLOCKER":
