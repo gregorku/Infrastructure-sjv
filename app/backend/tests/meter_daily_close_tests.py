@@ -109,6 +109,24 @@ def daily_row(conn, meter_id, day):
     ).fetchone()
 
 
+def daily_measured_at(conn, meter_id, day):
+    return conn.execute(
+        """
+        SELECT measured_at
+        FROM meter_daily_values
+        WHERE meter_id = %s AND day = %s::date
+        """,
+        (meter_id, day),
+    ).fetchone()[0]
+
+
+def reading_measured_at(conn, reading_id):
+    return conn.execute(
+        "SELECT measured_at FROM meter_readings WHERE id = %s",
+        (reading_id,),
+    ).fetchone()[0]
+
+
 def enqueue(conn, meter_id, from_day, reason, role="sjv_maintenance"):
     conn.execute(f"SET ROLE {role}")
     try:
@@ -254,10 +272,9 @@ def main():
         print("PASS observed")
 
         close_meter(conn, meter_a, "2026-06-02", "carry_one")
-        # day set for from 06-02 includes only 06-02 (+ later existing/readings).
+        # 0029 fills every Prague day from from_day through last_day.
+        # Close from 06-02 writes 06-02 only; 06-01 stays as the prior carry root.
         # No reading on 06-02 → carry from prior daily 06-01.
-        # But close_meter from 06-02 alone: day set = {06-02} ∪ existing >06-02 ∪ readings >=06-02
-        # existing 06-01 is NOT > from_day, so 06-01 stays; 06-02 gets carry.
         row2 = daily_row(conn, meter_a, "2026-06-02")
         if row2 is None or row2[1] != "carried_forward" or row2[2] != r_obs:
             fail(f"single-day carry wrong: {row2}")
@@ -266,7 +283,8 @@ def main():
         print("PASS one-day carry-forward")
 
         close_meter(conn, meter_a, "2026-06-03", "carry_gap")
-        # Create 06-03 and 06-05 via separate closes; then cascade from 06-03 with reading on 06-05
+        # Close from 06-05 creates 06-05. The range starts at from_day, so 06-04
+        # stays empty until a later close starts at or before 06-04.
         close_meter(conn, meter_a, "2026-06-05", "prep_gap")
         row3 = daily_row(conn, meter_a, "2026-06-03")
         row5 = daily_row(conn, meter_a, "2026-06-05")
@@ -285,14 +303,27 @@ def main():
             "2026-06-03 18:00:00+02",
         )
         close_meter(conn, meter_a, "2026-06-03", "late_arrival")
+        late_measured = reading_measured_at(conn, r_late)
         row3b = daily_row(conn, meter_a, "2026-06-03")
+        row4b = daily_row(conn, meter_a, "2026-06-04")
         row5b = daily_row(conn, meter_a, "2026-06-05")
         if row3b is None or row3b[1] != "observed" or row3b[2] != r_late or row3b[0] != "12.000000":
             fail(f"late observed wrong: {row3b}")
+        if (
+            row4b is None
+            or row4b[1] != "carried_forward"
+            or row4b[2] != r_late
+            or row4b[3] != "2026-06-03"
+        ):
+            fail(f"late cascade 06-04 wrong: {row4b}")
+        if daily_measured_at(conn, meter_a, "2026-06-04") != late_measured:
+            fail("late cascade 06-04 measured_at does not match r_late")
         if row5b is None or row5b[1] != "carried_forward" or row5b[2] != r_late:
             fail(f"late cascade carry wrong: {row5b}")
-        if row5b[3] != "2026-06-03":
+        if row5b[3] != "2026-06-04":
             fail(f"late cascade carried_from_day: {row5b}")
+        if daily_measured_at(conn, meter_a, "2026-06-05") != late_measured:
+            fail("late cascade 06-05 measured_at does not match r_late")
         print("PASS late arrival cascade")
 
         insert_reading(
@@ -358,7 +389,7 @@ def main():
             (r_obs,),
         )
         close_meter(conn, meter_a, "2026-06-01", "no_root")
-        for day in ("2026-06-01", "2026-06-02", "2026-06-03", "2026-06-05"):
+        for day in ("2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04", "2026-06-05"):
             if daily_row(conn, meter_a, day) is not None:
                 fail(f"projection {day} should be removed without root")
         print("PASS delete projection without eligible root")
