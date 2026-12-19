@@ -628,18 +628,97 @@ def scenario_missing_child_index(conn, statements):
     def body():
         conn.execute("DELETE FROM ingest_rejections")
         ensure_previous_month(conn)
-        conn.execute(CREATE_APPROVED_INDEX)
-        child_index = current_child_index(conn)
+        omitted = child_name(month_start())
         conn.execute(
-            sql.SQL("ALTER INDEX {} DETACH PARTITION {}").format(
-                sql.Identifier(TARGET_INDEX),
-                sql.Identifier(child_index),
+            """
+            CREATE UNIQUE INDEX uq_ingest_rejections_mqtt_delivery_sha256
+            ON ONLY public.ingest_rejections (
+                partition_month,
+                (detail->>'delivery_sha256')
             )
+            WHERE transport = 'mqtt'
+              AND detail ? 'delivery_sha256'
+            """
         )
-        conn.execute(sql.SQL("DROP INDEX {}").format(sql.Identifier(child_index)))
+        children = conn.execute(
+            """
+            SELECT child.relname
+            FROM pg_inherits AS inheritance
+            JOIN pg_class AS child ON child.oid = inheritance.inhrelid
+            WHERE inheritance.inhparent = 'public.ingest_rejections'::regclass
+            ORDER BY child.relname
+            """
+        ).fetchall()
+        if not children:
+            fail("ingest_rejections has no partitions")
+        attached = 0
+        for (partition_name,) in children:
+            if partition_name == omitted:
+                continue
+            child_index = f"{partition_name}_mqtt_sha256"
+            conn.execute(
+                sql.SQL(
+                    """
+                    CREATE UNIQUE INDEX {}
+                    ON {} (
+                        partition_month,
+                        (detail->>'delivery_sha256')
+                    )
+                    WHERE transport = 'mqtt'
+                      AND detail ? 'delivery_sha256'
+                    """
+                ).format(
+                    sql.Identifier(child_index),
+                    sql.Identifier(partition_name),
+                )
+            )
+            conn.execute(
+                sql.SQL("ALTER INDEX {} ATTACH PARTITION {}").format(
+                    sql.Identifier(TARGET_INDEX),
+                    sql.Identifier(child_index),
+                )
+            )
+            attached += 1
+        if attached == 0:
+            fail("no child indexes were attached")
+        omitted_link = conn.execute(
+            """
+            SELECT child_idx.relname
+            FROM pg_class AS child_tbl
+            JOIN pg_index AS child_meta ON child_meta.indrelid = child_tbl.oid
+            JOIN pg_class AS child_idx ON child_idx.oid = child_meta.indexrelid
+            JOIN pg_inherits AS index_inheritance
+              ON index_inheritance.inhrelid = child_idx.oid
+            WHERE child_tbl.relname = %s
+              AND index_inheritance.inhparent = %s::regclass
+            """,
+            (omitted, f"public.{TARGET_INDEX}"),
+        ).fetchone()
+        if omitted_link is not None:
+            fail(f"omitted partition still has attached child index {omitted_link[0]}")
+        parent_valid = conn.execute(
+            """
+            SELECT i.indisvalid, i.indisready, i.indislive
+            FROM pg_index AS i
+            WHERE i.indexrelid = %s::regclass
+            """,
+            (f"public.{TARGET_INDEX}",),
+        ).fetchone()
+        if parent_valid is None:
+            fail("parent unique index is missing")
+        if parent_valid[0]:
+            fail("parent unique index remained valid without every child index")
         result = run_preflight(conn, statements)
         if result.severity("09_parent_child_index_links") != "BLOCKER":
-            fail("missing child index was not BLOCKER")
+            fail("missing child index link was not BLOCKER")
+        if result.severity("09b_index_link_detail") != "BLOCKER":
+            fail("missing child index detail was not BLOCKER")
+        if result.severity("04_target_index") != "BLOCKER":
+            fail("invalid parent index was not BLOCKER")
+        if result.severity("10_index_validity") != "BLOCKER":
+            fail("index validity check was not BLOCKER")
+        if result.severity("99_preflight_summary") != "BLOCKER":
+            fail("summary was not BLOCKER")
         assert_summary_rules(result, "BLOCKER")
 
     with_rollback(conn, body)
