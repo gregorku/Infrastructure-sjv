@@ -225,15 +225,16 @@ def store_item(
     rx_boot=17,
     uptime_ms=104233,
 ):
-    key = msg_key or f"{instance}-{rx_boot}-{seq}"
+    # Keep ESP rx identity for the digest; boot 99 has no device_boots row, so
+    # capture stays server_only. Seeded boots in this file are 17, 3 and 4.
+    capture_boot = rx_boot if boot_epoch else 99
+    key = msg_key or f"{instance}-{capture_boot}-{seq}"
     source_time = SourceTime(
         rx_instance_id=instance,
-        rx_boot=rx_boot,
+        rx_boot=capture_boot,
         rx_uptime_ms=uptime_ms,
-        device_rx_unix_ms=unix_ms,
+        device_rx_unix_ms=None if not boot_epoch else unix_ms,
     )
-    if not boot_epoch:
-        source_time = SourceTime(device_rx_unix_ms=None)
     stored = accept(
         Envelope(
             ctx["source_id"],
