@@ -16,7 +16,7 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 | M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
 | Q11 COMMIT per meter (A) | **schváleno** |
 | M3 close + consumer (`0011`) | **HOTOVO v kódu** (necommitnuto) |
-| Alembic head | **`0018_close_meter_day_select`** (R39 M3 kotva `0011`; R31 `0012`–`0017`) |
+| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Aktuální head kódu je `0031_ingest_rejections_mqtt_delivery` |
 | Izolované PG IT na 0011 | **NEOVĚŘENO** (Docker chybí; static 998/0/6) |
 | M3 předimplementační revize | **HOTOVO** |
 | Writer reading→enqueue | nezačato (mimo M3) |

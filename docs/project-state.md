@@ -1,9 +1,9 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-19 (E1 ACK otestováno + R42 prostředí).
-Checkout při této úpravě: `4142a85` (`corsor E1`). Tento dokumentační zápis testy nespouštěl; výsledek E1 níže přebírá izolovaný test z 19. 12. 2026 na `sjv` a `sjv_repeat`.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-19 (E1 ACK otestováno + R42 prostředí; E2.3 writer implementován, oprava E2.3.9 neověřena; E2.4.2-B a E2.4.2-C implementováno a neověřeno; Alembic head `0031_ingest_rejections_mqtt_delivery`).
+Aktuální HEAD pracovního stromu: `7d3527a` (`cursor`). Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Tento dokumentační zápis testy nespouštěl; výsledek E1 níže přebírá izolovaný test z 19. 12. 2026 na `sjv` a `sjv_repeat`.
 
-Starší záznam níže (kontrola 2026-12-16, K2 Dynsec po R40) zůstává historický. Head kódu je `0030_ingest_raw_queue`. Historický text o headu `0018` popisuje starší kontrolu, ne aktuální checkout.
+Starší záznam níže (kontrola 2026-12-16, K2 Dynsec po R40) zůstává historický. Aktuální Alembic head podle migračního řetězce v `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`. Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
 
 ## Evidence 2026-12-19 — R42 testovací VPS a produkční přenos
 
@@ -19,7 +19,7 @@ Schválené architektonické rozhodnutí [R42](decisions.md): aktuální VPS `sj
 | Souběžný produkční sběr na testu po přechodu | zakázán R42; přechod ještě nenastal |
 | R7, R31, R39, R41, MQTT kontrakt, PostgreSQL zdroj pravdy | beze změny |
 
-R42 samo o sobě neznamená produkční připravenost. Etapy E2–E9 zůstávají podle tabulky níže.
+R42 samo o sobě neznamená produkční připravenost. Tabulka E2–E9 níže je historický záznam po E1. Aktuální stav E2.3, E2.4.2-B a E2.4.2-C je v evidenci níže.
 
 Termín ostrého sběru **1. 1. 2027** z R33 a [implementation-plan.md](implementation-plan.md) se tímto zápisem **nemění**. Jeho vztah k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
 
@@ -36,30 +36,52 @@ Statický předprodukční audit po migraci 0030 (19. 12. 2026) označil mapová
 | Opakované doručení | otestováno |
 | Raw telegram / decode queue / keeper při vadném CRC | nevznikají |
 | MQTT envelope, topic, `v`, firmware, SQL, migrace | beze změny |
-| MQTT collector | **není hotový** |
+| MQTT collector | historický stav po E1: **není hotový**. Aktuální stav zdroje, testů a nasazení je v evidenci E2.4.2-B/C níže |
 | Application ACK publish | **není hotový** |
 | Provozní E2E ESP → MQTT → TX1/TX2 → ACK | **není hotové / NEOVĚŘENO** |
 
-Izolovaný test E1 ověřil jen mapování ACK u `crc_error`. Celý sběrný řetězec **není** funkční. Projekt **není** připravený na ostrý sběr. Collector, worker, ACK publish, ověřená obnova a řízený migrační postup zůstávají otevřené.
+Izolovaný test E1 ověřil jen mapování ACK u `crc_error`. Celý sběrný řetězec **není** funkční. Projekt **není** připravený na ostrý sběr. ACK publish, ověřená obnova a řízený migrační postup zůstávají otevřené. Historický text E1 o chybějícím collectoru popisuje stav po E1; collector je nyní ve zdrojovém kódu a zůstává neověřený a nenasazený.
 
-Navazující etapy po E1 (zatím nezačaté):
+Navazující etapy po E1 — historický záznam stavu bezprostředně po E1:
 
 | Etapa | Obsah | Stav |
 | --- | --- | --- |
-| **E2** | MQTT collector runtime + Hop B `manual_ack` po TX1 | nezačato |
+| **E2** | MQTT collector runtime + Hop B `manual_ack` po TX1 | historicky nezačato po E1; aktuální stav je E2.4.2-B/C |
 | **E3** | Application ACK publish po TX2 | nezačato |
 | **E4** | Decode worker, zápis odečtů, enqueue denní close | nezačato |
 | **E5** | Ověřená záloha a obnova před produkční migrací | nezačato |
-| **E6** | Řízený start PostgreSQL a produkční migrační obal (head 0030) | nezačato |
+| **E6** | Řízený start PostgreSQL a produkční migrační obal (historický head 0030 v tomto záznamu po E1) | nezačato |
 | **E7** | Provozní maintenance: partitions, retence, keeper 36 m | nezačato |
 | **E8** | Heartbeat epocha `device_boots`, recovery worker, close scheduler | nezačato |
 | **E9** | Provozní E2E T3S3 → MQTT → DB → ACK | nezačato |
 
-MQTT collector, ACK publish a provozní E2E po otestovaném E1 dál chybí. E1 samo collector nespouští. E2/E3 zůstávají nezačaté.
+Historický text po E1: MQTT collector, ACK publish a provozní E2E tehdy dál chyběly. E1 samo collector nespouští. Aktuální zdrojový stav collectoru je v evidenci E2.4.2-B/C. E3 zůstává nezačaté.
+
+## Evidence 2026-12-19 — E2.3, E2.4.2-B / E2.4.2-C a první izolovaný MQTT běh
+
+Tento zápis doplňuje stav po E1. Historická tabulka E2–E9 výše zůstává záznamem po E1. E2.3, E2.4.2-B a E2.4.2-C zůstávají oddělené etapy. Chyba `pg_sequences.is_called` patří k E2.3. Chyba migrace 0007 `DuplicateFunction` patří k prvnímu izolovanému MQTT běhu E2.4.2-C.
+
+| Položka | Stav |
+| --- | --- |
+| **E2.3** MQTT rejection writer | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · OPRAVA E2.3.9 NEOVĚŘENA**. Isolated běh skončil chybou identity sequence (`pg_sequences.is_called`) |
+| **E2.4.2-B** MQTT collector | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO** |
+| **E2.4.2-C** oprava MQTT collector | **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO** |
+| Migrace 0031 | historicky **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**; aktuální Alembic head |
+| Testy ve zdrojovém kódu | unit `test_collector.py` a isolated `mqtt_collector_tests.py` jsou připravené |
+| Spuštění harnessu na VPS | první běh `isolated-mqtt-collector-test.sh` proběhl |
+| Úspěšný průchod migrací | v tom běhu **ne**; skončil během Alembic 0007 |
+| MQTT testy collectoru | v tom běhu **nedoběhly** |
+| Ověření etapy | žádná z etap B ani C není ověřená |
+| Příčina prvního MQTT běhu | duplicitní `CREATE FUNCTION pg_temp.sjv_ensure_check()`; funkce už existovala z migrace 0006 ve stejném sezení |
+| Oprava v kódu | `0007_post.sql` používá `CREATE OR REPLACE FUNCTION` |
+| Ověření opravy 0007 | opakovaný běh na VPS zatím není doložen |
+| MQTT collector ve zdrojovém kódu | implementováno v `app/backend/sjv_collector`; testy neověřené |
+| MQTT collector v provozu | nenasazený; `compose.yml` ho neincluduje a `deploy.sh` ho nespouští |
+| **E3** Application ACK publish | nezačato |
 
 ---
 
-Datum historické kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii).
+Datum historické kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii). Tehdejší head, tabulka komponent, otevřené problémy a nejbližší úkoly níže zůstávají historickým záznamem této kontroly. Aktuální souhrn collectoru a Alembic headu je v evidencích 19. 12. 2026 výše.
 Git `main` tehdy: `2cb40a2` (R40). R31 migrace `0012`–`0018` jsou v commit `f792256` (předek R40).
 VPS provoz k 16. 12. 2026: produkční PG/migrace **neběží**; izolované IT jen v disposable cestě.
 
@@ -80,7 +102,7 @@ To **neznamená** provozně dokončené zálohování:
 **B1b** = historický Traefik/CrowdSec základ (jen historie, ne popis „teď“).
 
 Cílová databáze: **PostgreSQL 19.0** (R33). Rozhodnutí č. 1 (PostgreSQL 18.x) je historický záznam; data na 18 nevznikla.
-Alembic head: **`0018_close_meter_day_select`** (řetěz `0001`…`0018`; R39 M1–M3 + R31 B1–B4 + M3 SELECT grant). Historická kotva před R31: `d6b219b` / `0011`.
+Alembic head v této historické kontrole 16. 12. 2026: **`0018_close_meter_day_select`** (řetěz `0001`…`0018`; R39 M1–M3 + R31 B1–B4 + M3 SELECT grant). Historická kotva před R31: `d6b219b` / `0011`. Aktuální head kódu je výše.
 
 **R39 (závazné):** data jsou nejcennější aktivum; PostgreSQL = dlouhodobý zdroj pravdy nezávislý na transportu/UI; denní historie pro web (poslední platná / převzatá, bez hodin); **schválená** retence wM-Bus telegramů = **poslední za kalendářní den / 36 měsíců** (keeper); odečty, denní historie a R31 instalace/výměny/ověření = **trvale**. SQL zatím drží starší 24m větev unikátů v `raw_telegrams` — to je **nesoulad kódu**, ne schválená politika (sladění = M4). Dvě záložní umístění (VPS + PC rest-server).
 Trvalá reference: [data-contract.md](data-contract.md) · rozhodnutí: [decisions.md](decisions.md) · implementační plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md) · R31 návrh: [database-design.md](database-design.md).
@@ -128,8 +150,8 @@ Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto 
 - Záloha A (VPS): `/docker-data/backups/infrastructure-sjv` — příprava + pgBackRest.
   Záloha B (PC): Restic → `rest-server` na `domaPcServer` (návrh E5/E6).
   **Snapshot ≠ úspěšná záloha; obnova na VPS/PC neověřena.**
-- Aplikace: zdroj `app/backend` (ingest, klíče, Alembic); **žádný** produkční backend/collector/web Compose.
-- Git remote v tomto checkoutu: **nenakonfigurován** (`git remote -v` prázdné).
+- Aplikace: zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`); collector je ve zdrojovém kódu a v provozu není nasazený. **Žádný** produkční backend/collector/web Compose.
+- Git remote v tomto checkoutu: `origin` `git@github.com:gregorku/Infrastructure-sjv.git`.
 
 Detail: [architecture.md](architecture.md).
 
@@ -145,8 +167,9 @@ Detail: [architecture.md](architecture.md).
 8. Zachovávej [decisions.md](decisions.md) a [data-contract.md](data-contract.md); změny kontraktu jen se zápisem rozhodnutí.
 9. Stavy **HOTOVO / OTESTOVÁNO / NASAZENO / PROVOZOVÁNO** používej jen s důkazem; jinak **NEOVĚŘENO** nebo nižší stav.
 10. Po každé nové Alembic migraci nebo změně PG pinu ověř, že dokumentace uvádí stejný head a PG 19 (R33) — viz trvalé pravidlo u dokončeného K3 v [next-steps.md](next-steps.md).
+11. Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
-## Stav komponent (souhrn)
+## Stav komponent (souhrn, historický záznam kontroly 16. 12. 2026)
 
 | Komponenta | Stav | Důkaz / poznámka |
 | --- | --- | --- |
@@ -172,7 +195,7 @@ Detail: [architecture.md](architecture.md).
 | Ingest unit testy | OTESTOVÁNO | `test.sh` (static) 2026-12-03 |
 | Izolovaný schema IT (head 0011) | NEOVĚŘENO | Harness + M3 suite připraveny; Docker chybí v tomto checkoutu |
 | Registr měřidel / import AES | ČÁSTEČNĚ | Schema + `meter_key.py` + `create-app-kek.sh`; **chybí** importní CLI/formát |
-| MQTT collector runtime | PLÁNOVÁNO | Knihovna ingest ano; `app/collector/` **neexistuje** |
+| MQTT collector runtime | historicky PLÁNOVÁNO (kontrola 16. 12. 2026) | Tehdy: knihovna ingest ano; `app/collector/` **neexistoval**. Aktuální stav je v evidenci výše |
 | Backend HTTP / web | PLÁNOVÁNO | — |
 | ESP32 firmware (v repo) | PLÁNOVÁNO | Jen docs; HW/T3S3 práce mimo repo |
 | CI | PLÁNOVÁNO | — |
@@ -210,7 +233,7 @@ Historické (není tento audit): izolovaná pgBackRest záloha/obnova 20. 11. 20
 | `preparations/current` | bez nového důkazu | neexistoval |
 | Poznámka Dockge | běží (report) | Rozhodnutí 9: deploy Dockge **nespravuje**; existence ≠ součást Infrastructure-sjv deploy |
 
-## Otevřené problémy
+## Otevřené problémy (historický záznam kontroly 16. 12. 2026)
 
 | # | Problém | Další krok | Ověření hotovo když |
 | --- | --- | --- | --- |
@@ -222,10 +245,10 @@ Historické (není tento audit): izolovaná pgBackRest záloha/obnova 20. 11. 20
 | 6 | Izolované PG IT na head 0011 | Spustit harness s Dockerem (Etapa C) | Exit 0 včetně `meter_daily_close_tests` |
 | 7 | Writer reading→enqueue | Samostatný úkol (mimo M3; Etapa I) | Reading+enqueue jedna TX |
 | 8 | Chybí bezpečný import měřidel + AES vodoměrů | Etapa D (návrh v auditu A) | Import bez plaintext klíčů v Gitu/logu; roundtrip decrypt |
-| 9 | Chybí MQTT collector runtime | Etapa F po Mosquitto | E2E telegram → DB + ACK |
+| 9 | Historicky: chybí MQTT collector runtime | Etapa F po Mosquitto | Aktuální stav je v evidenci 19. 12. 2026 výše |
 | 10 | Evaluator nezapisuje `raw_telegrams` | Součást ingest pipeline / decode | Důkaz zápisu rámce včetně CRC |
 
-## Nejbližší úkoly
+## Nejbližší úkoly (historický záznam 15.–16. 12. 2026)
 
 Pořadí schválené zadáním 15. 12. 2026 (Etapy B→I); detaily: [next-steps.md](next-steps.md).
 
@@ -246,7 +269,7 @@ Pořadí schválené zadáním 15. 12. 2026 (Etapy B→I); detaily: [next-steps.
 
 ## Jak zahájit nový chat
 
-1. Přečíst **tento soubor** (fáze B2 včetně limitu „implementace ≠ provozní ověření“, hardware 15. 12., tabulka stavů, otevřené problémy).
+1. Přečíst **tento soubor**. Aktuální souhrn stavu je v evidencích k 19. 12. 2026 na začátku dokumentu. Historické tabulky stavů a otevřené problémy níže zůstávají historií. Dále: fáze B2 včetně limitu „implementace ≠ provozní ověření“ a hardware 15. 12.
 2. Pro práci na datech / HW / firmware / transportu / backendu / DB / UI: načíst [data-contract.md](data-contract.md).
 3. Otevřít [next-steps.md](next-steps.md) (pořadí N1… / Etapy B–I).
 4. Při rozpracovaném úkolu: související řádek v [session-log.md](session-log.md) + aktuální zdrojové soubory.

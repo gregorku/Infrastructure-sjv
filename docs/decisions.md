@@ -254,7 +254,7 @@ R37 plní požadavek R35 bodu 6 na samostatné schválení významu `proof_basis
    - **P5** `msg_key_namespace = mqtt`;
    - **P6** `rx.instance` a `rx.boot` přítomné a shodné s `instance_id` / `boot_counter` v `msg_key`;
    - **P7** každá položka má vlastní `msg_key`; duplicita v dávce ⇒ §2 bod 5.
-6. `evaluate_item` MUST zakládat / upsertovat `ingest_message_keys` pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (a platných klíčových polích), nikoli z pouhého neprázdného textu `msg_key`. Library implementace tuto bránu plní (`_allows_r20` v `sjv_ingest.evaluator`); MQTT collector / Application ACK publish zůstávají mimo library (T3-C.4+).
+6. `evaluate_item` MUST zakládat / upsertovat `ingest_message_keys` pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (a platných klíčových polích), nikoli z pouhého neprázdného textu `msg_key`. Library implementace tuto bránu plní (`_allows_r20` v `sjv_ingest.evaluator`). MQTT collector je ve zdrojovém kódu `sjv_collector` a zůstává neověřený a nenasazený. Application ACK publish zůstává mimo library a není hotový.
 
 ### 4. Immutable hash `esp_queue_immutable_v1`
 
@@ -329,7 +329,7 @@ Wire tvar ACK zůstává položkový:
 
 ### Kontrakt vs implementace
 
-Library `evaluate_item` otevírá R20 jen při `proof_basis = esp_queue_v1` (+ `mqtt` a platná identita), porovnává `esp_queue_immutable_v1` a při shodě nastaví `duplicate_delivery`, při neshodě `content_mismatch` bez změny `ingest_message_keys`. CHECK enum pro `content_mismatch` je v migraci `0005_receipt_content_mismatch`. Application ACK rozhodování (`sjv_ingest.ack`) a read-only loader (`ack_loader`) dodržují priority D1–D4. MQTT collector, Hop B `manual_ack` a Application ACK publish v repozitáři stále nejsou (T3-C.4+).
+Library `evaluate_item` otevírá R20 jen při `proof_basis = esp_queue_v1` (+ `mqtt` a platná identita), porovnává `esp_queue_immutable_v1` a při shodě nastaví `duplicate_delivery`, při neshodě `content_mismatch` bez změny `ingest_message_keys`. CHECK enum pro `content_mismatch` je v migraci `0005_receipt_content_mismatch`. Application ACK rozhodování (`sjv_ingest.ack`) a read-only loader (`ack_loader`) dodržují priority D1–D4. Hop B `manual_ack` je ve zdrojovém kódu `sjv_collector` a zůstává neověřený. Provozní MQTT collector a Application ACK publish stále nejsou nasazené.
 
 ## Doplnění 19. 12. 2026: Application ACK pro interní `crc_error`
 
@@ -341,7 +341,7 @@ R37-O1 ponechávalo mapování interního `crc_error` na ACK otevřené. Schvál
 - `crc_error` není ACK literál;
 - vadný telegram nevytváří raw telegram, decode queue ani keeper.
 
-Mapování platí pro větev receipt bez R20 i pro R20 `keys.outcome`, včetně retry `duplicate_delivery`. Priorita `content_mismatch` zůstává. Firmware se tímto rozhodnutím nemění; `invalid` už je dokumentovaný terminální ACK literál. Implementace etapy E1 je v kódu; testy této etapy v tomto zápisu **nejsou** označené jako provedené. MQTT collector a ACK publish zůstávají nedokončené.
+Mapování platí pro větev receipt bez R20 i pro R20 `keys.outcome`, včetně retry `duplicate_delivery`. Priorita `content_mismatch` zůstává. Firmware se tímto rozhodnutím nemění; `invalid` už je dokumentovaný terminální ACK literál. Implementace etapy E1 je v kódu; testy této etapy v tomto zápisu **nejsou** označené jako provedené. MQTT collector je ve zdrojovém kódu a zůstává neověřený a nenasazený. Application ACK publish zůstává nedokončený.
 
 ## Doplnění 28. 11. 2026: R37-O4 – trusted ESP MQTT příjem a DB pojistka P4
 
@@ -359,11 +359,11 @@ Uzavírá otevřený bod O4 u R37. Znění R20, R29, R35, R37 a R37-O1 se neměn
 6. PostgreSQL vyžaduje pro `SELECT … FOR UPDATE` také oprávnění `UPDATE` (alespoň na jednom sloupci zamčené tabulky). `sjv_collector` má na `device_external_ids` jen `SELECT` a **MUST NOT** dostat široké ani sloupcové `UPDATE` na tuto tabulku kvůli zamykání. Zámky P4 proto zajišťuje DEFINER assert (a registrace DEFINER funkce), nikoli INVOKER `FOR UPDATE` collectoru.
 7. Trusted cesta i přímý `INSERT` s `esp_queue_v1` MUST používat stejný prefix pořadí zámků. Přímý INSERT bez platné aktivní vazby D↔V MUST selhat na triggeru / assertu. Holý `SELECT` bez row-locků nestačí proti souběžné změně vazby mezi kontrolou a COMMIT.
 8. Trigger ani databáze samy **neprokazují** MQTT autentizaci identity `D` ani **P2** topic ACL. Tyto kontroly MUST zajistit collector před nastavením `esp_queue_v1`. DB pojistka kryje P4 (a kanonické MQTT/msg_key podmínky triggeru), nikoli P2.
-9. `evaluate_item` MUST zakládat R20 pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (R37 §3 bod 6; R37-O1 D6). Položka s `proof_basis` NULL MUST NOT otevřít R20 jen z textu `msg_key`. Library toto pravidlo implementuje; produkční MQTT collector zůstává T3-C.4+.
+9. `evaluate_item` MUST zakládat R20 pro ESP MQTT jen při uložené `proof_basis = esp_queue_v1` (R37 §3 bod 6; R37-O1 D6). Položka s `proof_basis` NULL MUST NOT otevřít R20 jen z textu `msg_key`. Library toto pravidlo implementuje. MQTT collector je ve zdrojovém kódu a zůstává neověřený; produkční nasazení collectoru chybí.
 
 ### Kontrakt vs implementace
 
-`sjv_ingest.accept` ukládá `proof_basis` prázdnou. O4-B SQL (`sjv_esp_instance_register_free`, `sjv_esp_p4_assert`, BEFORE INSERT trigger, `origin = collector`) a library `trusted_esp_accept` jsou v repozitáři (migrace `0006`, T2). T3-B doplňuje library `wire_esp` a `auth_resolve`. T3-C.1 přidává pure dvoufázový orchestrátor. T3-C.2a/2b: `fetch_ack_candidates` + read-only `sweep_ack_run` (katalog partition, `build_application_ack`; bez MQTT publish). Budoucí zbývá: MQTT collector / Hop B `manual_ack` + Application ACK publish (T3-C.4+), firmware PoC. (Retenční nesoulad docs 36 vs SQL 0003 24 měsíců u ingest payload/receipt zůstává samostatný otevřený problém.)
+`sjv_ingest.accept` ukládá `proof_basis` prázdnou. O4-B SQL (`sjv_esp_instance_register_free`, `sjv_esp_p4_assert`, BEFORE INSERT trigger, `origin = collector`) a library `trusted_esp_accept` jsou v repozitáři (migrace `0006`, T2). T3-B doplňuje library `wire_esp` a `auth_resolve`. T3-C.1 přidává pure dvoufázový orchestrátor. T3-C.2a/2b: `fetch_ack_candidates` + read-only `sweep_ack_run` (katalog partition, `build_application_ack`; bez MQTT publish). Hop B `manual_ack` je ve zdrojovém kódu `sjv_collector` a zůstává neověřený. Ověřený provozní collector a Application ACK publish stále chybí. Firmware PoC zůstává otevřený. (Retenční nesoulad docs 36 vs SQL 0003 24 měsíců u ingest payload/receipt zůstává samostatný otevřený problém.)
 
 ### U3 – `device_external_ids.origin = collector` (schváleno 29. 11. 2026)
 
@@ -714,7 +714,7 @@ Znění **R7, R31, R39, R41**, stávajícího MQTT envelope, topic names a ACK k
 - Musí být ověřena zálohovací a obnovovací procedura.
 - Testovací data a konfigurace musí být jednoznačně oddělené od produkčních.
 
-**Stav 19. 12. 2026:** tyto ověřovací kroky na testovacím VPS **nejsou** označené jako dokončené. MQTT collector, ACK publish, decode worker, ověřená obnova a provozní E2E zůstávají otevřené podle [project-state.md](project-state.md).
+**Stav 19. 12. 2026:** tyto ověřovací kroky na testovacím VPS **nejsou** označené jako dokončené. MQTT collector je ve zdrojovém kódu a zůstává neověřený a nenasazený. ACK publish, decode worker, ověřená obnova a provozní E2E zůstávají otevřené podle [project-state.md](project-state.md).
 
 ### 2. Produkční prostředí — budoucí požadovaný stav
 

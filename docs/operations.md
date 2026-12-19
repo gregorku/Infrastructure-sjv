@@ -249,7 +249,7 @@ Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-en
 
 ## Mimo aktuální provozní rozsah (B2)
 
-- Produkční `restore.sh`, FastAPI/React, collector, wmbusmeters a ESP firmware v kódu nejsou.
+- Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector` a v provozu není nasazený.
 - Mosquitto a PostgreSQL jsou připravené v Compose, ale nejsou součástí `deploy.sh` start seznamu.
 - Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
 - Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).

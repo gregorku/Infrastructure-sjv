@@ -94,7 +94,7 @@ Zásady:
 - Změna seznamu měřidel SJV nevyžaduje firmware, pokud přijímač výrobce už propouští.
 - Detail: [firmware-design.md](firmware-design.md), [data-ingestion.md](data-ingestion.md). Denní historie a raw 36 měsíců: [decisions.md](decisions.md) R39.
 
-**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker, AES a MQTT collector v této etapě nejsou. CRC neplatný telegram zůstane `crc_error` bez raw řádku.
+**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker a AES v této etapě nejsou. MQTT collector je ve zdrojovém kódu E2.4.2-B/C a zůstává neověřený. CRC neplatný telegram zůstane `crc_error` bez raw řádku.
 
 ## Služby
 
@@ -105,7 +105,7 @@ Zásady:
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
 | `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal` | žádný (jen plain `1883` uvnitř Docker sítě) | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
 | `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
-| `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-C **implementováno · neověřeno** |
+| `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B a E2.4.2-C **IMPLEMENTOVÁNO · TESTY PŘIPRAVENY · NEOVĚŘENO**; v provozu nenasazeno |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
 | `sjv-web` | lokální build `app/frontend` na `nginx-unprivileged` | `sjv-proxy` | žádný | HTTP na interní port |
 | `sjv-backup` | lokální build, Restic `0.19.1` | `sjv-egress` | žádný | soubor heartbeat plánovače |
@@ -130,7 +130,7 @@ Rozdíly proti referenci:
 
 Etapa B1b zavedla Traefik, CrowdSec a Compose základ. **B2** k tomu přidává bezpečnou lokální přípravu záloh a trvalý plánovač `sjv-backup`. Níže je současný stav repozitáře, ne historický popis B1b.
 
-V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` (už v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Služby aplikace v Compose ještě nejsou. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose; offline testy ani `deploy.sh` je nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; start brokeru je samostatný krok (veřejné MQTT TLS ukončuje Traefik). `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump` a `restore.sh` v repozitáři nejsou. `scripts/backup.sh` vytváří jen lokální přípravu.
+V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` (už v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Služby aplikace v Compose ještě nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; fragment `compose/60-collector.yml` existuje a v `compose.yml` není. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose; offline testy ani `deploy.sh` je nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; start brokeru je samostatný krok (veřejné MQTT TLS ukončuje Traefik). `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump` a `restore.sh` v repozitáři nejsou. `scripts/backup.sh` vytváří jen lokální přípravu.
 
 - Sítě jsou `external`. Zakládá je `deploy.sh` a označí je `com.infrastructure-sjv.managed=true`. Cizí síť se stejným jménem skript nemění ani nemaže. `sjv-internal` vzniká s `--internal`.
 - Pevná adresa Traefiku na `sjv-proxy` je první adresa za branou této sítě. Počítá ji `deploy.sh` při renderu, zapíše do `runtime/traefik-proxy-address` a předá Compose jako `TRAEFIK_PROXY_ADDRESS`. V `.env` tato hodnota **není**. Holý `docker compose` (i jen `up -d sjv-mosquitto`) bez exportu této proměnné selže, protože `compose/10-traefik.yml` má `${TRAEFIK_PROXY_ADDRESS:?}` a Compose interpoluje celý projekt. Obalené volání v `scripts/lib/deploy/docker.sh` soubor načte samo; ruční start Mosquitta musí hodnotu exportovat (viz [operations.md](operations.md)).
@@ -387,9 +387,9 @@ Infrastructure-sjv/
 ├── README.md  .env.example  .gitignore  compose.yml
 ├── compose/   00-networks.yml 10-traefik.yml 15-traefik-admin-port.yml 20-crowdsec.yml
 │              30-backup.yml 40-postgresql.yml 50-mosquitto.yml (v include:; deploy nespouští)
-│              55-backend.yml (plán) 60-collector.yml (plán) 65-worker.yml (plán) 70-web.yml (plán)
+│              55-backend.yml (plán) 60-collector.yml (připravený fragment, deploy nespouští) 65-worker.yml (plán) 70-web.yml (plán)
 ├── configs/   traefik/ crowdsec/ mosquitto/ postgres/ systemd/
-├── app/       backend/ ; collector/ a frontend/ jsou plánované, zatím nejsou
+├── app/       backend/ (včetně zdrojového `backend/sjv_collector`); collector/Dockerfile je připravený; frontend/ je plánovaný, zatím není
 ├── scripts/   config.sh init.sh update-env.sh check-env.sh deploy.sh init-backup.sh post-deploy.sh
 │              upgrade.sh reload.sh test.sh shellcheck.sh create-dashboard-user.sh
 │              create-admin.sh maintenance.sh
@@ -400,7 +400,7 @@ Infrastructure-sjv/
 └── docs/      architecture.md database-design.md data-ingestion.md security.md
                backup-strategy.md external-changes.md firmware-design.md
                implementation-plan.md decisions.md
-               (operations.md a checks.md vzniknou při implementaci)
+               operations.md checks.md
 ```
 
 Umístění firmware (`app/firmware/` nebo samostatný repozitář) se rozhodne při schválení jeho implementace.

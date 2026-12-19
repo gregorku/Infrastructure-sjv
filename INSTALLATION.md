@@ -315,7 +315,7 @@ SJV_DATABASE_URL="…" alembic -c alembic.ini upgrade head
 SJV_DATABASE_URL="…" alembic -c alembic.ini check
 ```
 
-Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0018_close_meter_day_select`**. To izolovaný test ověřuje dotazem `SELECT version_num FROM alembic_version`.
+Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0031_ingest_rejections_mqtt_delivery`**. Izolované testy to ověřují dotazem `SELECT version_num FROM alembic_version`.
 
 Řetěz revizí (aktuální head = poslední řádek):
 
@@ -339,8 +339,21 @@ Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři n
 | `0016_meter_verifications` | `0015_meter_replacement_events` | R31: `meter_verifications` + immutable `meter_id` |
 | `0017_meter_registry` | `0016_meter_verifications` | R31 B4: `meters.model`, `uq_meters_wmbus_id`, seed `nameplate` |
 | `0018_close_meter_day_select` | `0017_meter_registry` | M3 SELECT grant + rename legacy `uq_meters_wmbus_id_verified` → `uq_meters_wmbus_id` |
+| `0019_grants_security` | `0018_close_meter_day_select` | granty a omezení tajných sloupců pro collector, worker a readonly |
+| `0020_raw_telegram_daily_frame` | `0019_grants_security` | `raw_telegram_daily` uchová původní CRC-validní rámec |
+| `0021_retention_tiers` | `0020_raw_telegram_daily_frame` | retenční vrstvy payloadů, klíčů, keepra a událostí |
+| `0022_device_telemetry` | `0021_retention_tiers` | `device_telemetry` a telemetry message kind |
+| `0023_device_events` | `0022_device_telemetry` | index dohledání `device_events` |
+| `0024_rbac` | `0023_device_events` | RBAC, členství, audit, sessions |
+| `0025_meter_source_assignments` | `0024_rbac` | autoritativní zdrojový tok měřidla v čase |
+| `0026_meter_diagnostics` | `0025_meter_source_assignments` | diagnostický stav a historie měřidla |
+| `0027_meter_coverage_expectations` | `0026_meter_diagnostics` | očekávané rádiové pokrytí měřidel přijímači |
+| `0028_alerts_notifications` | `0027_meter_coverage_expectations` | pravidla alertů a notifikace |
+| `0029_daily_close_gapfill` | `0028_alerts_notifications` | denní uzávěrka doplní mezery dnů |
+| `0030_ingest_raw_queue` | `0029_daily_close_gapfill` | TX2 raw persist granty a `crc_error` |
+| `0031_ingest_rejections_mqtt_delivery` | `0030_ingest_raw_queue` | unikátní MQTT `delivery_sha256` na `ingest_rejections` |
 
-Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0018_close_meter_day_select`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty a R31 registr používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
+Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0031_ingest_rejections_mqtt_delivery`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty, R31 registr a pozdější migrace 0019–0031 používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
 
 Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
 

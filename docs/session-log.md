@@ -1,10 +1,19 @@
 # Session log
 
 Chronologie významných milníků. Ne každá drobná úprava.  
-Aktualizace: 2026-12-16.
+Aktualizace: 2026-12-19.
+
+Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-19 | E2.4.2-C / migrace 0007 | Cleanup izolovaného MQTT testu při selhání vypíše kontejnery, log PostgreSQL, log Mosquitto a Docker síť před úklidem. První běh `isolated-mqtt-collector-test.sh` na VPS skončil během Alembic 0007 chybou `DuplicateFunction`: `pg_temp.sjv_ensure_check()` už existovala z migrace 0006 ve stejném sezení. Oprava v `0007_post.sql`: `CREATE OR REPLACE FUNCTION` | První VPS běh selhal při migraci 0007; MQTT testy collectoru nedoběhly. Oprava 0007 čeká na opakované ověření na VPS. E2.4.2-C zůstává NEOVĚŘENO | docs necommitnuto | Opakovaný VPS běh izolovaného MQTT testu; E3 ACK publish |
+| 2026-12-19 | E2.4.2-B MQTT collector | Collector `sjv_collector` s Paho, `manual_ack`, QoS 1 a isolated harness P1–P10 | Ve zdrojovém kódu. MQTT testy collectoru neověřené; pozdější první VPS běh harnessu skončil při migraci 0007 | podle implementation-status | Ověření na VPS; E3 |
+| 2026-12-19 | E2.3 MQTT rejection writer | Knihovní writer nad 0031; isolated harness doběhl s chybou identity sequence | Isolated běh skončil chybou `pg_sequences.is_called`; oprava E2.3.9 neověřená | podle implementation-status | Opakovat isolated testy writeru |
+| 2026-12-19 | E2.2.6 migrace 0031 | `0031_ingest_rejections_mqtt_delivery`, unikátní MQTT hash, izolované testy migrace | Dokumentace: HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY | podle implementation-status | Collector |
+| 2026-12-19 | E1 Application ACK | Mapování interního `crc_error` na wire `invalid` | Izolovaný test PASS na `sjv` a `sjv_repeat` | `4142a85` | Collector; ACK publish; E2E |
+| 2026-12-19 | R42 testovací VPS | Aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí; produkční přenos samostatně | Zápis rozhodnutí v decisions.md / project-state.md | podle project-state | Produkční VPS; ověření sběrné části |
+| 2026-12-17 | R41 monitoring | Schválené R41 M1–M18, N1–N5; MQTT topics/envelope beze změny | Zápis v decisions.md | podle decisions.md | Implementace monitoringu |
 | 2026-12-16 | K4 MQTT/TLS | K4.1–K4.5: DNS `sjv-mqtt.serveftp.org`→`45.83.105.123`; Git docs+static; runtime jen `MQTT_HOSTNAME` + `--render-only`; restart Traefik; OpenSSL TLS 1.3 OK; MQTT healthcheck + neg. `0x87` z `testovaci` | VPS: render HostSNI, Traefik/Mosquitto healthy; `testovaci`: OpenSSL Verification OK; CONNECT/SUB `$SYS` PASS; SUB/PUB deny `0x87` PASS. **Ne:** ESP, collector, E2E telegramy | docs K4 necommitnuto; Git K4.2: `b55db97`+`5866387` | ESP/collector/E2E; K1 PG; N1 zálohy |
 | 2026-12-16 | K4.2 static | Odstraněn `--exclude='test-static.sh'` — kontrola produkční zóny nesmí mít slepé místo; FQDN jen parametrizovaný (`MQTT_HOSTNAME`) | commit na `origin/main` | `5866387` | — |
 | 2026-12-16 | MQTT hostname (K4.1–2 docs) | Oficiální `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (historické `mqtt.sjv.serveftp.org` DynDNS); docs + pojistka FQDN mimo config/code | DNS A ověřeno; staré jméno se nepřekládá | `b55db97` | (dokončeno v K4.3–5) |

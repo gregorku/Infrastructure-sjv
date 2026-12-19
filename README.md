@@ -50,3 +50,4 @@ sudo ./scripts/rotate-traefik-logs.sh   # copytruncate access.log, bez Dockeru
 - Do produkčního kontejneru patří jen runtime programy služby. Testovací a vývojové nástroje zůstávají na hostiteli nebo v `Dockerfile.test`. Matice je v [INSTALLATION.md](INSTALLATION.md#důležité-programy).
 - PostgreSQL je dlouhodobý zdroj pravdy; uchovávají se původní telegramy. ESP nešifruje AES klíče měřidel.
 - Dokumentace je česky, kód a komentáře anglicky, názvy souborů v `docs/` malými písmeny.
+- Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.

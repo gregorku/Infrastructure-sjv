@@ -7,6 +7,8 @@ Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](ses
 **Etapy:** A audit (hotovo) → **B** zálohy + R31 DB model → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2–K4 hotové: interní broker + veřejný TLS/Dynsec healthcheck; ESP/E2E telegramy otevřené) → **F** collector → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API.
 Bez schválení: produkční migrace, commit/push, import CLI.
 
+Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
+
 Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](data-contract.md) (R39).
 
 ## Pořadí práce na zálohách (N1 → N2 → Restic → obnova)
@@ -33,16 +35,16 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 
 ## E2.4.2-B — MQTT collector
 
-- **Stav:** implementováno ve zdrojovém kódu. Isolated MQTT testy P1–P10 jsou připravené, v této etapě **nespuštěné** a **neověřené**.
+- **Stav:** implementováno ve zdrojovém kódu. Isolated MQTT testy P1–P10 jsou připravené a **neověřené**. Pozdější první běh harnessu na VPS skončil během migrace 0007; MQTT testy collectoru v tom běhu nedoběhly.
 - **Hotovo v kódu:** `paho-mqtt==2.2.0`, callback bez DB, bounded workers, PUBACK až po TX1 nebo durable rejection, R7 all-reject bez PUBACK, recovery před subscribe, Application ACK bez publish.
 - **Nepřidáno do produkčního startu:** `compose.yml` a `deploy.sh` collector nespouštějí. `compose/60-collector.yml` je jen připravený fragment.
 
 ## E2.4.2-C — Oprava MQTT collector
 
-- **Stav:** opravy jsou ve zdrojovém kódu. Unit a isolated MQTT testy jsou rozšířené, v této etapě **nespuštěné** a **neověřené**.
-- **Hotovo v kódu:** rejection durability jen v aktuálním a předchozím UTC měsíci; SQL chyba ověření = FAIL_CLOSED bez PUBACK; worker handshake před MQTT; MQTT ready až po SUBACK QoS 1; dohled workerů; SIGTERM bez PUBACK nedokončeného jobu.
+- **Stav:** opravy collectoru jsou ve zdrojovém kódu. Unit a isolated MQTT testy jsou rozšířené a **neověřené**. První běh `isolated-mqtt-collector-test.sh` na VPS skončil během Alembic migrace 0007. Oprava `CREATE OR REPLACE FUNCTION` v `0007_post.sql` je v kódu připravená a čeká na opakované ověření na VPS.
+- **Hotovo v kódu:** rejection durability jen v aktuálním a předchozím UTC měsíci; SQL chyba ověření = FAIL_CLOSED bez PUBACK; worker handshake před MQTT; MQTT ready až po SUBACK QoS 1; dohled workerů; SIGTERM bez PUBACK nedokončeného jobu. Cleanup izolovaného MQTT testu při selhání vypíše diagnostiku před úklidem. Migrace 0007 nahrazuje `CREATE FUNCTION pg_temp.sjv_ensure_check()` za `CREATE OR REPLACE FUNCTION`.
 - **Připravené, neověřené:** unit `test_collector.py` a isolated `mqtt_collector_tests.py` včetně P2 pořadí, P3 `build_client()`, P10 souběhu, plné fronty a SIGTERM.
-- **Další:** spustit `app/backend/tests/isolated-mqtt-collector-test.sh` a unit `test_collector.py`. Teprve po úspěchu označit E2.4.2-C za ověřené. E3 publish ACK zůstává další etapa.
+- **Další:** opakovat `app/backend/tests/isolated-mqtt-collector-test.sh` na VPS. Až po úspěšném průchodu migrací pokračovat v ověřování MQTT testů. Při selhání nejdřív analyzovat diagnostický výstup a etapu neoznačovat za ověřenou. Teprve po úspěchu označit E2.4.2-C za ověřené. E3 publish ACK zůstává další etapa.
 
 ## Nejbližší úkoly
 
@@ -116,7 +118,8 @@ Marker `current` ani samotné snapshot ID **neznamenají** úspěšnou zálohu.
 ### K3 (historické jméno) — Srovnat Alembic head / PG verzi v dokumentaci — **HOTOVÉ** (2026-12-02; head od té doby posunut)
 
 - Historicky sjednoceno na head `0007_source_time_uint` + PostgreSQL 19.0 (R33).
-- **Aktuální head (pracovní strom 2026-12-15):** `0018_close_meter_day_select` (R31); kotva main bez R31: `d6b219b` / `0011`.
+- **Historický head pracovního stromu 2026-12-15:** `0018_close_meter_day_select` (R31); kotva main bez R31: `d6b219b` / `0011`.
+- **Aktuální head podle migračního řetězce:** `0031_ingest_rejections_mqtt_delivery`.
 - Záznam: [session-log.md](session-log.md).
 
 **Trvalé ověřovací pravidlo (po každé nové migraci / změně PG pinu):**  
