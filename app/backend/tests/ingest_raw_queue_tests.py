@@ -57,6 +57,11 @@ def bootstrap(conn, sql, params=None):
             conn.execute("SET ROLE sjv_collector")
 
 
+def decode_queue_count(conn, sql="SELECT count(*) FROM decode_queue", params=None):
+    # sjv_collector may INSERT into decode_queue, not SELECT it.
+    return bootstrap(conn, sql, params).fetchone()[0]
+
+
 def seed(conn):
     stamp = datetime.now(timezone.utc).strftime("%H%M%S%f")
     bootstrap(
@@ -286,7 +291,7 @@ def main():
         if first.receipt_status != "accepted" or first.outcome != "accepted":
             fail(f"first CRC-valid telegram was not accepted: {first}")
         raw_count = conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0]
-        queue_count = conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0]
+        queue_count = decode_queue_count(conn)
         daily = conn.execute(
             """
             SELECT original_frame, canonical_frame, meter_id
@@ -321,7 +326,7 @@ def main():
             fail(f"repeat delivery status {again.receipt_status}")
         if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 1:
             fail("duplicate_delivery created another raw telegram")
-        if conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0] != 1:
+        if decode_queue_count(conn) != 1:
             fail("duplicate_delivery created another decode_queue row")
         print("PASS duplicate_delivery keeps one telegram and one queue row")
 
@@ -333,7 +338,7 @@ def main():
             fail(f"same radio telegram from a new msg_key was {radio.receipt_status}")
         if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 1:
             fail("radio duplicate created another raw telegram")
-        if conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0] != 1:
+        if decode_queue_count(conn) != 1:
             fail("radio duplicate created another decode_queue row")
         print("PASS radio duplicate attaches to the existing telegram")
 
@@ -344,7 +349,7 @@ def main():
             fail(f"second unique telegram was {later_result.receipt_status}")
         if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != 2:
             fail("second unique telegram of the day was not stored")
-        if conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0] != 2:
+        if decode_queue_count(conn) != 2:
             fail("daily keeper must not be the decode source; both pending telegrams need a queue row")
         daily_frame = conn.execute(
             "SELECT original_frame FROM raw_telegram_daily WHERE meter_id = %s",
@@ -372,13 +377,13 @@ def main():
         print("PASS TX2 unknown meter writes no raw telegram")
 
         before_raw = conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0]
-        before_queue = conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0]
+        before_queue = decode_queue_count(conn)
         untrusted = format_b_frame(OTHER_ID, acc=0x31)
         stored = store_item(conn, ctx, untrusted, seq=6, boot_epoch=False)
         untrusted_result = evaluate(conn, stored)
         if untrusted_result.receipt_status != "needs_review":
             fail(f"server_only telegram was {untrusted_result.receipt_status}")
-        if conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0] != before_queue:
+        if decode_queue_count(conn) != before_queue:
             fail("needs_review telegram was enqueued")
         if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != before_raw + 1:
             fail("needs_review telegram was not stored")
@@ -387,7 +392,7 @@ def main():
         recovered = evaluate(conn, later_stored)
         if recovered.receipt_id != later_result.receipt_id:
             fail("short-circuit created another receipt")
-        if conn.execute("SELECT count(*) FROM decode_queue").fetchone()[0] != 2:
+        if decode_queue_count(conn) != 2:
             fail("short-circuit enqueued again")
         print("PASS repeated evaluate of the same TX1 item does not enqueue again")
 
@@ -484,10 +489,11 @@ def main():
             fail(f"receipt_count {telegram[0]} does not match two radio captures")
         if set(telegram[1] or []) != {ctx["device_id"], receiver_b["device_id"]}:
             fail(f"capture_device_ids {telegram[1]}")
-        queue_rows = conn.execute(
+        queue_rows = decode_queue_count(
+            conn,
             "SELECT count(*) FROM decode_queue WHERE raw_telegram_id = %s",
             (first_receipt[6],),
-        ).fetchone()[0]
+        )
         if queue_rows != 1 or telegram[2] != "pending":
             fail("multi-receiver duplicate created another decode job")
         print("PASS two receivers keep separate receipts and one telegram")
@@ -542,10 +548,11 @@ def main():
         ).fetchone()
         if replay_raw != ("suspect_replay", 1):
             fail(f"retransmission raw row {replay_raw}")
-        if conn.execute(
+        if decode_queue_count(
+            conn,
             "SELECT count(*) FROM decode_queue WHERE raw_telegram_id = %s",
             (replay_receipt[0],),
-        ).fetchone()[0]:
+        ):
             fail("suspect_replay retransmission was enqueued")
         print("PASS retransmission outside the dedup window is not merged")
         print("PASS ingest raw queue suite")
