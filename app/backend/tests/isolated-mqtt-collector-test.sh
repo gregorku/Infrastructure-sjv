@@ -11,6 +11,9 @@ BACKEND="${REPO_ROOT}/app/backend"
 PG_IMAGE="docker.io/library/postgres:19.0@sha256:bb6e70add742cd868fb62cb3b2f67d1dd2bdd2b65a521e778420748753687c60"
 MQTT_IMAGE="docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98"
 DOCKERFILE_TEST="${BACKEND}/Dockerfile.test"
+# eclipse-mosquitto:2.1.2-alpine creates user/group mosquitto as 1883:1883.
+MOSQUITTO_UID=1883
+MOSQUITTO_GID=1883
 
 if [[ "${REPO_ROOT}" == /docker-data || "${REPO_ROOT}" == /docker-data/* ]]; then
     printf '%s\n' "Refusing to run from /docker-data." >&2
@@ -34,13 +37,34 @@ WORKDIR="$(mktemp -d "/tmp/sjv-mqtt-collector-${RUN_ID}.XXXXXX")"
 PG_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 MQTT_PASSWORD="collector-test-pass"
 
+random_secret() {
+    python3 -c 'import secrets; print(secrets.token_hex(32))'
+}
+
+# Fresh role passwords for this isolated run only. Values are never printed.
+export POSTGRES_SJV_OWNER_PASSWORD="$(random_secret)"
+export POSTGRES_SJV_API_PASSWORD="$(random_secret)"
+export POSTGRES_SJV_COLLECTOR_PASSWORD="$(random_secret)"
+export POSTGRES_SJV_WORKER_PASSWORD="$(random_secret)"
+export POSTGRES_SJV_MAINTENANCE_PASSWORD="$(random_secret)"
+export POSTGRES_SJV_READONLY_PASSWORD="$(random_secret)"
+
 cleanup() {
     docker rm -f "${PG_CONTAINER}" "${MQTT_CONTAINER}" >/dev/null 2>&1 || true
     docker network rm "${NETWORK}" >/dev/null 2>&1 || true
     docker rmi -f "${TEST_IMAGE}" >/dev/null 2>&1 || true
-    rm -rf "${WORKDIR}"
+    if [[ -n "${WORKDIR-}" && -d "${WORKDIR}" ]]; then
+        docker run --rm --network none --user root --entrypoint /bin/rm \
+            -v "${WORKDIR}:/work" \
+            "${MQTT_IMAGE}" -rf /work/mosquitto >/dev/null 2>&1 || true
+        rm -rf "${WORKDIR}"
+    fi
 }
 trap cleanup EXIT
+
+# mktemp -d is 0700 for the invoking user. Mosquitto UID 1883 must still
+# traverse WORKDIR to reach the bind-mounted config and data directories.
+chmod 0711 "${WORKDIR}"
 
 mkdir -p "${WORKDIR}/mosquitto/data" "${WORKDIR}/mosquitto/config"
 cat > "${WORKDIR}/mosquitto/config/mosquitto.conf" <<'EOF'
@@ -62,12 +86,25 @@ docker run -d --name "${PG_CONTAINER}" --network "${NETWORK}" \
     -e POSTGRES_USER=sjv_bootstrap \
     -e POSTGRES_PASSWORD="${PG_PASSWORD}" \
     -e POSTGRES_DB=sjv \
+    -e POSTGRES_SJV_OWNER_PASSWORD \
+    -e POSTGRES_SJV_API_PASSWORD \
+    -e POSTGRES_SJV_COLLECTOR_PASSWORD \
+    -e POSTGRES_SJV_WORKER_PASSWORD \
+    -e POSTGRES_SJV_MAINTENANCE_PASSWORD \
+    -e POSTGRES_SJV_READONLY_PASSWORD \
     -v "${REPO_ROOT}/postgresql/docker-entrypoint-initdb.d:/docker-entrypoint-initdb.d:ro" \
     "${PG_IMAGE}" >/dev/null
 
 docker run --rm --network none --entrypoint mosquitto_passwd \
     -v "${WORKDIR}/mosquitto/config:/mosquitto/config" \
     "${MQTT_IMAGE}" -b -c /mosquitto/config/passwd collector-test "${MQTT_PASSWORD}" >/dev/null
+
+# mosquitto_passwd runs as root and mktemp/umask leave host-owned 0600 files.
+# Give UID/GID 1883 traverse and read/write access without world-readable secrets.
+docker run --rm --network none --user root --entrypoint /bin/sh \
+    -v "${WORKDIR}/mosquitto:/work" \
+    "${MQTT_IMAGE}" \
+    -c "chown -R ${MOSQUITTO_UID}:${MOSQUITTO_GID} /work && chmod 0750 /work /work/config /work/data && chmod 0640 /work/config/mosquitto.conf /work/config/acl /work/config/passwd" >/dev/null
 
 docker run -d --name "${MQTT_CONTAINER}" --network "${NETWORK}" \
     -v "${WORKDIR}/mosquitto/config:/mosquitto/config:ro" \
