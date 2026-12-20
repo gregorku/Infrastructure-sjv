@@ -2,8 +2,9 @@
 #
 # Infrastructure-sjv
 #
-# Traefik, CrowdSec, the Restic client, PostgreSQL and Mosquitto. Application
-# services are later stages. This file does not start containers by itself.
+# Traefik, CrowdSec, the Restic client, PostgreSQL, Mosquitto and the MQTT
+# collector definition. This file does not start containers by itself.
+# deploy.sh starts only Traefik, CrowdSec and the backup client.
 #
 ###############################################################################
 
@@ -17,3 +18,4 @@ include:
   - compose/30-backup.yml
   - compose/40-postgresql.yml
   - compose/50-mosquitto.yml
+  - compose/60-collector.yml

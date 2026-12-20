@@ -46,7 +46,7 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 
 - **Stav:** **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 19. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Izolované MQTT testy P1–P10 a R7.
 - **Hotovo v kódu:** `paho-mqtt==2.2.0`, callback bez DB, bounded workers, PUBACK až po TX1 nebo durable rejection, R7 all-reject bez PUBACK, recovery před subscribe. Application ACK publish je samostatná etapa E3.
-- **Nepřidáno do produkčního startu:** `compose.yml` a `deploy.sh` collector nespouštějí. `compose/60-collector.yml` je jen připravený fragment.
+- **Compose definice:** `compose.yml` includuje `compose/60-collector.yml`. `DEPLOY_ITEMS` synchronizuje Dockerfile a build context. `deploy.sh` collector nespouští. Collector zůstává **NENASAZENO · PROVOZNĚ NEOVĚŘENO**.
 
 ## E2.4.2-C — Oprava MQTT collector
 
@@ -66,7 +66,7 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 Pořadí v rámci etapy A po dokončení N2 20. 12. 2026. Izolovaný PASS **není** provozní dokončení. Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená.
 
 1. **Obnova celého Restic snapshotu** — skutečná obnova celého Restic snapshotu do izolovaného prostředí. `restic check` a `pgbackrest verify` jsou PROVOZNĚ OVĚŘENO a tuto obnovu nenahrazují. N2 je dokončené a obnovu celého Restic snapshotu automaticky neověřuje. `last-restorable` obnovitelnost snapshotu nenahrazuje. Ověřená záloha zůstává podmínkou před ukládáním skutečných dat i před produkčním přechodem. PITR na zvolený čas, obnova ze vzdálené kopie na domácím PC a produkční restore runbook s `restore.sh` zůstávají oddělené.
-2. **Collector Compose** — zapojit `compose/60-collector.yml` na testovacím VPS; PostgreSQL i broker už běží. `deploy.sh` collector zatím nespouští. Collector zůstává nenasazený, dokud tento krok neproběhne.
+2. **Collector start** — Compose definice a synchronizace build contextu jsou ve zdrojích připravené. Na testovacím VPS zbývá stack synchronizovat a collector samostatně sestavit a spustit. PostgreSQL i broker už běží. `deploy.sh` collector nespouští. Collector zůstává nenasazený, dokud tento start neproběhne. Provozní E2E tím ověřené není.
 3. **Evidence měřidel** — evidence měřidel podle implementačního plánu, včetně bezpečného importu. Provozní sběr ESP32 tím nasazený není.
 4. **ESP provisioning** — účty Dynsec `devices.code`; K4 ověřilo jen healthcheck.
 5. **E9 / historická interní etapa G** — provozní E2E T3S3 → MQTT → DB → ACK na testovacím VPS. Izolované testy toto ověření nenahrazují.
@@ -141,7 +141,7 @@ K1 start, migrace testovací PostgreSQL na `0031`, healthy PostgreSQL, stanza `s
 
 **Neověřeno K4 (16. 12. 2026):** ESP32, ESP ACL v provozu, ingest telegramů, provozní collector/ACK, E2E rádio→DB. Izolované collector testy 19. 12. 2026 K4 nenahrazuje.
 
-- **Další:** obnova celého Restic snapshotu do izolovaného prostředí; potom collector Compose, evidence měřidel a ESP provisioning. E3 je izolovaně uzavřené 20. 12. 2026. K1 je doložené 20. 12. 2026. N1 diagnostika 15. 12. 2026 je doložená. Lokální příprava, full backup, denní snapshoty, N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. N2 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS.
+- **Další:** obnova celého Restic snapshotu do izolovaného prostředí; potom samostatný start collectoru, evidence měřidel a ESP provisioning. Compose definice collectoru je připravená, collector zůstává NENASAZENO · PROVOZNĚ NEOVĚŘENO. E3 je izolovaně uzavřené 20. 12. 2026. K1 je doložené 20. 12. 2026. N1 diagnostika 15. 12. 2026 je doložená. Lokální příprava, full backup, denní snapshoty, N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. N2 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS.
 
 ## Dokončené (dokumentace)
 
@@ -204,8 +204,8 @@ Tento seznam je historický. R31 je commitnutý v `f792256`. Aktuální pořadí
 
 ### S2 — Collector / ingest runtime
 
-- **Stav 20. 12. 2026:** E2.3 writer izolovaně otestovaný 19. 12. 2026. E3 Application ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO** v izolovaném MQTT harnessu na VPS. Collector v Compose/`deploy.sh` není. Provozní E2E chybí.
-- **Další krok:** collector Compose na testovacím VPS. K1 PostgreSQL je doložené 20. 12. 2026.
+- **Stav 20. 12. 2026:** E2.3 writer izolovaně otestovaný 19. 12. 2026. E3 Application ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO** v izolovaném MQTT harnessu na VPS. Compose definice collectoru je v `compose.yml`. `deploy.sh` collector nespouští. Collector **NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Provozní E2E chybí.
+- **Další krok:** synchronizovat stack a collector samostatně sestavit a spustit. K1 PostgreSQL je doložené 20. 12. 2026. Compose definice není nasazení ani provozní E2E.
 - **Ověření:** izolovaný MQTT test publish E3 prošel 20. 12. 2026. Provozní E2E zpráva → receipt → ACK zůstává otevřené. Izolovaný PASS E2E nenahrazuje.
 
 ### S3 — Backend API + admin cesty

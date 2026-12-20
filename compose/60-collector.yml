@@ -1,7 +1,9 @@
 ###############################################################################
 #
-# MQTT collector. Prepared for a later explicit start.
-# This file is not included by compose.yml and deploy.sh does not start it.
+# MQTT collector. Included by compose.yml so the image can be built and the
+# service started explicitly. deploy.sh does not start this service.
+# Build context is the stack directory: compose context ".." resolves next to
+# compose.yml, where deploy sync places app/collector and the backend sources.
 #
 ###############################################################################
 

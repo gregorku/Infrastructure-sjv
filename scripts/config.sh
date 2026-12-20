@@ -87,7 +87,8 @@ else
 fi
 
 # Only files without secrets are copied from Git into the stack directory.
-# postgresql/ and backup/ are image build contexts. Database files stay in DATA_DIR.
+# postgresql/, backup/ and the collector sources are image build contexts.
+# Database files stay in DATA_DIR. Collector tests and Alembic stay out of the stack.
 readonly DEPLOY_ITEMS=(
     .env.example
     compose.yml
@@ -95,6 +96,11 @@ readonly DEPLOY_ITEMS=(
     configs
     postgresql
     backup
+    app/collector
+    app/backend/pyproject.toml
+    app/backend/uv.lock
+    app/backend/sjv_ingest
+    app/backend/sjv_collector
 )
 
 # Public hostnames are user-managed. The Git template only carries the
