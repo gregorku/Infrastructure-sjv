@@ -63,8 +63,26 @@ static_docker_filter_never_ops() {
 }
 
 # Production-destructive ops: forbidden outside docker.sh / fake-docker / IT harness.
+# The exact N4 restore helper may use docker run only. The match is command-shaped
+# so a test assertion that only mentions the command text is not treated as an invocation.
+# Command position includes if/elif/while/until, optional !, and && / ||.
 static_docker_prod_destructive_re() {
-    printf '%s\n' 'network[[:space:]]+rm|network[[:space:]]+remove|docker[[:space:]]+run'
+    printf '%s\n' 'network[[:space:]]+rm|network[[:space:]]+remove|(^[[:space:]]*|&&[[:space:]]*|\|\|[[:space:]]*|[;&|(][[:space:]]*|\$\([[:space:]]*|then[[:space:]]+|do[[:space:]]+|if[[:space:]]+(![[:space:]]+)?|elif[[:space:]]+|while[[:space:]]+|until[[:space:]]+)docker[[:space:]]+run'
+}
+
+# Keep N4 network rm/remove hits. Drop only exact-path N4 docker-run hits.
+static_docker_filter_n4_allowed_run() {
+    awk '
+        index($0, "scripts/lib/restore/n4.sh:") == 1 {
+            line = $0
+            sub(/^scripts\/lib\/restore\/n4\.sh:[0-9]+: /, "", line)
+            if (line ~ /network[[:space:]]+rm/ || line ~ /network[[:space:]]+remove/) {
+                print
+            }
+            next
+        }
+        { print }
+    '
 }
 
 static_docker_filter_prod_destructive() {
@@ -73,6 +91,7 @@ static_docker_filter_prod_destructive() {
         | grep -v "^${STATIC_ISOLATED_MQTT_REL}:" \
         | grep -v "^${STATIC_ISOLATED_BACKEND_UNIT_REL}:" \
         | grep -v '^scripts/lib/tests/fixtures/dynsec/fake-docker-passwd.sh:' \
+        | static_docker_filter_n4_allowed_run \
         || true
 }
 
@@ -219,6 +238,7 @@ static_test_forbidden() {
     fi
 
     # Production-destructive ops: docker run / network rm outside helper, fixture, IT harness.
+    # The exact N4 helper may keep docker run; network rm/remove there still fail.
     hits="$(static_grep_code "${docker_prod_destructive_re}" "${files[@]}" | static_docker_filter_prod_destructive)"
     if [[ -z "${hits}" ]]; then
         t_pass "no production-destructive Docker run/network-rm outside allowlisted helpers"
@@ -328,6 +348,8 @@ os.close(fd)
 static_test_docker_allowlist_canaries() {
     local docker_cmd_re="$1" docker_never_ops_re="$2" docker_prod_destructive_re="$3"
     local canary_dir exact_it exact_mqtt exact_backend_unit other_app scripts_evil never_in_it relocated
+    local n4_helper unauthorized_n4 n4_network_rm n4_network_remove n4_privileged n4_mention
+    local n4_if n4_elif n4_while n4_until n4_and n4_or
     local docker_sh_ok docker_sh_bad hits
 
     print_section "Docker allowlist canaries"
@@ -339,6 +361,18 @@ static_test_docker_allowlist_canaries() {
     scripts_evil="${canary_dir}/scripts/lib/evil-docker.sh"
     never_in_it="${canary_dir}/never-ops-in-it.sh"
     relocated="${canary_dir}/relocated.sh"
+    n4_helper="${canary_dir}/scripts/lib/restore/n4.sh"
+    unauthorized_n4="${canary_dir}/scripts/lib/restore/n4-other.sh"
+    n4_network_rm="${canary_dir}/n4-network-rm.sh"
+    n4_network_remove="${canary_dir}/n4-network-remove.sh"
+    n4_privileged="${canary_dir}/n4-privileged.sh"
+    n4_mention="${canary_dir}/n4-mention.sh"
+    n4_if="${canary_dir}/n4-if.sh"
+    n4_elif="${canary_dir}/n4-elif.sh"
+    n4_while="${canary_dir}/n4-while.sh"
+    n4_until="${canary_dir}/n4-until.sh"
+    n4_and="${canary_dir}/n4-and.sh"
+    n4_or="${canary_dir}/n4-or.sh"
     docker_sh_ok="${canary_dir}/docker-sh-allowed.sh"
     docker_sh_bad="${canary_dir}/docker-sh-forbidden.sh"
     mkdir -p \
@@ -346,7 +380,8 @@ static_test_docker_allowlist_canaries() {
         "$(dirname "${exact_mqtt}")" \
         "$(dirname "${exact_backend_unit}")" \
         "$(dirname "${other_app}")" \
-        "$(dirname "${scripts_evil}")"
+        "$(dirname "${scripts_evil}")" \
+        "$(dirname "${n4_helper}")"
 
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_it}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${exact_mqtt}"
@@ -355,6 +390,18 @@ static_test_docker_allowlist_canaries() {
     printf '%s\n' '#!/usr/bin/env bash' 'docker run --rm image' > "${scripts_evil}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --privileged image' > "${never_in_it}"
     printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${relocated}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${n4_helper}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run -d --name x image' > "${unauthorized_n4}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker network rm sjv-n4-net' > "${n4_network_rm}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker network remove sjv-n4-net' > "${n4_network_remove}"
+    printf '%s\n' '#!/usr/bin/env bash' 'docker run --privileged image' > "${n4_privileged}"
+    printf '%s\n' '#!/usr/bin/env bash' 'if [[ "${body}" != *"docker run -d"* ]]; then' '    :' 'fi' > "${n4_mention}"
+    printf '%s\n' '#!/usr/bin/env bash' 'if ! docker run --rm image; then' '    :' 'fi' > "${n4_if}"
+    printf '%s\n' '#!/usr/bin/env bash' 'if false; then' '    :' 'elif docker run --rm image; then' '    :' 'fi' > "${n4_elif}"
+    printf '%s\n' '#!/usr/bin/env bash' 'while docker run --rm image; do' '    break' 'done' > "${n4_while}"
+    printf '%s\n' '#!/usr/bin/env bash' 'until docker run --rm image; do' '    break' 'done' > "${n4_until}"
+    printf '%s\n' '#!/usr/bin/env bash' 'true && docker run --rm image' > "${n4_and}"
+    printf '%s\n' '#!/usr/bin/env bash' 'false || docker run --rm image' > "${n4_or}"
     # Lines matching the dedicated docker.sh allowlist (same patterns as production).
     printf '%s\n' \
         '#!/usr/bin/env bash' \
@@ -468,6 +515,58 @@ static_test_docker_allowlist_canaries() {
     hits="$(static_grep_code_labeled "scripts/lib/deploy/docker.sh" "${docker_never_ops_re}" "${never_in_it}" \
         | static_docker_filter_never_ops)"
     t_check "canary: never-allowed op labeled as docker.sh still fails never-ops check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4.sh" "${docker_prod_destructive_re}" "${n4_helper}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run -d in the exact N4 helper path passes prod-destructive filter" test -z "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${unauthorized_n4}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run -d in an unauthorized restore file fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4.sh" "${docker_prod_destructive_re}" "${n4_network_rm}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker network rm in the N4 helper fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4.sh" "${docker_prod_destructive_re}" "${n4_network_remove}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker network remove in the N4 helper fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4.sh" "${docker_never_ops_re}" "${n4_privileged}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: docker run --privileged in the N4 helper fails never-ops check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_mention}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: docker run mention outside command position is not an invocation" test -z "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_if}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: unauthorized if ! docker run fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_elif}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: unauthorized elif docker run fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_while}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: unauthorized while docker run fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_until}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: unauthorized until docker run fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_and}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: unauthorized docker run after && fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4-other.sh" "${docker_prod_destructive_re}" "${n4_or}" \
+        | static_docker_filter_prod_destructive)"
+    t_check "canary: unauthorized docker run after || fails prod-destructive check" test -n "${hits}"
+
+    hits="$(static_grep_code_labeled "scripts/lib/restore/n4.sh" "${docker_never_ops_re}" "${never_in_it}" \
+        | static_docker_filter_never_ops)"
+    t_check "canary: never-allowed Docker op labeled as the N4 helper still fails" test -n "${hits}"
 
     # Dedicated docker.sh invocation allowlist (same function as static_test_forbidden).
     hits="$(static_docker_sh_unexpected_invocations "${docker_sh_ok}")"

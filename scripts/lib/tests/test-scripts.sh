@@ -182,7 +182,7 @@ test_scripts_guard() {
     docker_data_before="$(docker_data_snapshot)"
     if prepare_unprivileged_launch; then
         for script in init.sh update-env.sh check-env.sh deploy.sh init-backup.sh init-mosquitto-dynsec.sh post-deploy.sh reload.sh create-dashboard-user.sh rotate-traefik-logs.sh backup.sh restore-test.sh restore-snapshot-test.sh; do
-            run_unprivileged env -u SJV_TEST_BASE_DIR NO_COLOR=1 "${REPO_ROOT}/scripts/${script}"
+            run_unprivileged env -u SJV_TEST_MODE -u SJV_TEST_BASE_DIR NO_COLOR=1 "${REPO_ROOT}/scripts/${script}"
             t_check "${script} without root is refused" \
                 bash -c '(( $1 != 0 )) && [[ "$2" == *"must be run as root"* ]]' _ "${T_RC}" "${T_OUT}"
         done
