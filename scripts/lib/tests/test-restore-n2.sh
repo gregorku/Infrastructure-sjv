@@ -256,6 +256,72 @@ run_restore_n2_tests() {
         docker_n2_restore_pause_state "sjv-postgresql" "5432"
     t_check "refused resume and pause checks never invoke docker" \
         test ! -s "${resume_log}"
+
+    local amcheck_log="${T_RUN_DIR}/n2-amcheck.log"
+    local amcheck_out="" amcheck_rc=0
+    local amcheck_client="yes" amcheck_install="ok" amcheck_run="ok"
+    : > "${amcheck_log}"
+    # shellcheck disable=SC2317,SC2329 # docker_n2_amcheck invokes this stub by name
+    docker() {
+        printf '%s\n' "$*" >> "${amcheck_log}"
+        case "$*" in
+            *"command -v pg_amcheck"*)
+                [[ "${amcheck_client}" == "yes" ]]
+                ;;
+            *"CREATE EXTENSION IF NOT EXISTS amcheck;"*)
+                [[ "${amcheck_install}" == "ok" ]]
+                ;;
+            *"pg_amcheck -d "*)
+                [[ "${amcheck_run}" == "ok" ]]
+                ;;
+            *)
+                return 0
+                ;;
+        esac
+    }
+    t_expect_ok "amcheck runs only in the N2 restore container" \
+        docker_n2_amcheck "sjv-n2-restore-20261220T120257Z-42" "55432"
+    t_check "amcheck installs the extension before pg_amcheck on the restore port" \
+        bash -c '
+            install="$(grep -n "CREATE EXTENSION IF NOT EXISTS amcheck;" "$1" | head -n 1 | cut -d: -f1)"
+            check="$(grep -n "pg_amcheck -d sjv -U sjv_bootstrap -p 55432" "$1" | head -n 1 | cut -d: -f1)"
+            grep -q "exec -u postgres -e LC_ALL=C sjv-n2-restore-20261220T120257Z-42 " "$1"
+            grep -q "psql -d sjv -U sjv_bootstrap -p 55432 " "$1"
+            [[ -n "$install" && -n "$check" && "$install" -lt "$check" ]]
+            ! grep -q "sjv-postgresql" "$1"
+            ! grep -q "sjv-n2-dump-" "$1"
+        ' _ "${amcheck_log}"
+    : > "${amcheck_log}"
+    t_expect_fail "amcheck refuses the live PostgreSQL container" "amcheck is allowed only in the restore container." \
+        docker_n2_amcheck "sjv-postgresql" "55432"
+    t_expect_fail "amcheck refuses the dump container" "amcheck is allowed only in the restore container." \
+        docker_n2_amcheck "sjv-n2-dump-20261220T120257Z-42" "5432"
+    t_expect_fail "amcheck refuses a restore container on the wrong port" "Refusing restore SQL port." \
+        docker_n2_amcheck "sjv-n2-restore-20261220T120257Z-42" "5432"
+    t_check "refused amcheck calls never invoke docker or SQL" \
+        test ! -s "${amcheck_log}"
+    amcheck_install="fail"
+    : > "${amcheck_log}"
+    t_expect_fail "a CREATE EXTENSION failure stops amcheck" "CREATE EXTENSION amcheck failed in the restore container." \
+        docker_n2_amcheck "sjv-n2-restore-20261220T120257Z-42" "55432"
+    t_check "a CREATE EXTENSION failure never starts pg_amcheck" \
+        bash -c 'grep -q "CREATE EXTENSION IF NOT EXISTS amcheck;" "$1" && ! grep -q "pg_amcheck -d " "$1"' _ "${amcheck_log}"
+    amcheck_install="ok"
+    amcheck_run="fail"
+    : > "${amcheck_log}"
+    amcheck_rc=0
+    amcheck_out="$(docker_n2_amcheck "sjv-n2-restore-20261220T120257Z-42" "55432" 2>/dev/null)" || amcheck_rc=$?
+    t_check "a pg_amcheck failure is not reported as ok" \
+        bash -c '[[ "$1" -ne 0 && "$2" != "ok" && "$2" != "unavailable" ]]' _ "${amcheck_rc}" "${amcheck_out}"
+    amcheck_run="ok"
+    amcheck_client="no"
+    : > "${amcheck_log}"
+    t_expect_ok "a missing pg_amcheck client stays unavailable" \
+        docker_n2_amcheck "sjv-n2-restore-20261220T120257Z-42" "55432"
+    t_run docker_n2_amcheck "sjv-n2-restore-20261220T120257Z-42" "55432"
+    t_check "unavailable amcheck is distinct from a successful check" \
+        bash -c '[[ "$1" -eq 0 && "$2" == "unavailable" ]] && ! grep -q "CREATE EXTENSION" "$3" && ! grep -q "pg_amcheck -d " "$3"' \
+        _ "${T_RC}" "${T_OUT}" "${amcheck_log}"
     unset -f docker || true
     if [[ -n "${saved_run_id}" ]]; then
         N2_RUN_ID="${saved_run_id}"

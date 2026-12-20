@@ -500,15 +500,28 @@ docker_n2_pg_restore() {
 
 docker_n2_amcheck() {
     local name="$1" port="$2" user="" db=""
+    [[ "${name}" == sjv-n2-restore-"${N2_RUN_ID}" ]] \
+        || fail "amcheck is allowed only in the restore container."
     docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    [[ "${port}" == "${N2_RESTORE_PORT}" ]] || fail "Refusing restore SQL port."
     user="$(docker_postgres_client_user)"
     db="$(docker_postgres_client_db)"
     if ! docker exec -u postgres -e LC_ALL=C "${name}" sh -c 'command -v pg_amcheck >/dev/null'; then
         printf '%s\n' unavailable
         return 0
     fi
-    docker exec -u postgres -e LC_ALL=C "${name}" \
-        pg_amcheck -d "${db}" -U "${user}" -p "${port}"
+    if ! docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc \
+        "CREATE EXTENSION IF NOT EXISTS amcheck;"; then
+        printf '%s\n' "CREATE EXTENSION amcheck failed in the restore container." >&2
+        return 1
+    fi
+    if ! docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_amcheck -d "${db}" -U "${user}" -p "${port}"; then
+        printf '%s\n' "pg_amcheck failed in the restore container." >&2
+        return 1
+    fi
+    printf '%s\n' ok
 }
 
 docker_n2_logs() {

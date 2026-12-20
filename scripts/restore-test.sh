@@ -423,12 +423,17 @@ n2_run_physical() {
     n2_resume_restore_recovery "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
     n2_wait_recovery_done "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
     n2_assert_cluster restore "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
-    amcheck="$(docker_n2_amcheck "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}")"
+    if ! amcheck="$(docker_n2_amcheck "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}")"; then
+        docker_n2_logs "${N2_RESTORE_CONTAINER}" >&2 || true
+        fail "Restored cluster amcheck did not complete successfully."
+    fi
     if [[ "${amcheck}" == "unavailable" ]]; then
         N2_AMCHECK="unavailable"
         warn "pg_amcheck is unavailable in the restore image."
-    else
+    elif [[ "${amcheck}" == "ok" ]]; then
         N2_AMCHECK="ok"
+    else
+        fail "Restored cluster amcheck returned an unexpected result."
     fi
     N2_PHYSICAL="ok"
     ok "Physical restore checks passed."
