@@ -1029,7 +1029,7 @@ test_ingest_migration() {
 test_init_backup_host() {
     print_section "Remote repository initialization"
     local docker_sh="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
-    local body hits stack env_file secrets key cert before
+    local body hits stack env_file secrets key cert before n4_fn n4_body n4_missing
     body="$(awk '/^docker_compose_init_backup\(\)/,/^}/' "${docker_sh}")"
     t_check "only sjv-backup init-repository may be started once" \
         bash -c '[[ "$(printf "%s\n" "$1" | grep -c "sjv-backup init-repository")" -eq 1 ]] && [[ "$1" == *"run --build --rm --no-deps sjv-backup init-repository"* ]] && ! printf "%s\n" "$1" | grep -Eq "down| rm |\\\$@"' \
@@ -1038,10 +1038,30 @@ test_init_backup_host() {
         bash -c '! printf "%s\n" "$1" | grep -Eq "sjv-traefik|sjv-crowdsec|sjv-postgresql|supervise"' _ "${body}"
     hits="$(awk '
         /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
+        /^docker_n2_restore_backup\(\)/ { in_fn=1 }
+        /^docker_n2_start_restore\(\)/ { in_fn=1 }
+        /^docker_n2_start_dump\(\)/ { in_fn=1 }
+        /^docker_n4_restic\(\)/ { in_fn=1 }
+        /^docker_n4_restore_backup\(\)/ { in_fn=1 }
+        /^docker_n4_start_restore\(\)/ { in_fn=1 }
+        /^docker_n4_start_dump\(\)/ { in_fn=1 }
         in_fn && /^}/ { in_fn=0 }
         /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
     ' "${docker_sh}")"
     t_check "an unrestricted run command stays unavailable" test -z "${hits}"
+    local n4_fn n4_body n4_missing=0
+    for n4_fn in docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump; do
+        n4_body="$(awk -v fn="${n4_fn}" '
+            $0 ~ "^" fn "\\(\\)" { in_fn=1 }
+            in_fn { print }
+            in_fn && /^}/ { exit }
+        ' "${docker_sh}")"
+        if [[ "${n4_body}" != *"docker run -d"* ]]; then
+            n4_missing=1
+        fi
+    done
+    t_check "each approved N4 helper starts its container with docker run -d" \
+        test "${n4_missing}" -eq 0
     t_check "deploy.sh starts the backup scheduler without PostgreSQL" deploy_first_phase_compose_line
     hits="$(grep -nE '(^|[[:space:]])(--insecure-tls|forget|prune)([[:space:]]|$)' \
         "${REPO_ROOT}/scripts/init-backup.sh" "${docker_sh}" "${REPO_ROOT}/backup/sjv-backup.sh" || true)"

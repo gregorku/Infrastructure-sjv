@@ -37,10 +37,17 @@ N4_DUMP_CONTAINER=""
 N4_DUMP_PATH=""
 N4_CREATED_WORK=0
 N4_LIVE_BASELINE=0
+# These names are written by printf -v and read by ${!var}. ShellCheck does
+# not see that indirect use.
+# shellcheck disable=SC2034
 N4_RESTIC_STATE="none"
+# shellcheck disable=SC2034
 N4_RESTORE_STATE="none"
+# shellcheck disable=SC2034
 N4_DUMP_STATE="none"
+# shellcheck disable=SC2034
 N4_JOB_LOCK_FD=""
+# shellcheck disable=SC2034
 N4_REPO_LOCK_FD=""
 N4_RESULT="FAIL"
 N4_CONTENT="not_run"

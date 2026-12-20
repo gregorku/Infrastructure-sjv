@@ -671,7 +671,7 @@ n4_wal_object() {
     [[ -s "${found}" ]] || return 1
     gzip -t -- "${found}" >/dev/null 2>&1 || return 1
     name="${found##*/}"
-    expected="${name#${wal}-}"
+    expected="${name#"${wal}-"}"
     expected="${expected%.gz}"
     [[ "${expected}" =~ ${N4_WAL_SHA1_RE} ]] || return 1
     hash="$(gzip -dc -- "${found}" | sha1sum)"

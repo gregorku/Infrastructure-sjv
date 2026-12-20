@@ -415,7 +415,7 @@ EOF
     t_check "N4 job locks use independent descriptors and never close restore-test.lock" \
         bash -c '! grep -Eq "exec [89]" "$1" && grep -q "n4_acquire_lock_fd" "$1" && grep -q "n4_release_lock_fd" "$1" && ! grep -q "restore-test.lock" <(awk "/^n4_release_job_locks\\(\\)/,/^}/" "$1")' _ "${script}"
     t_check "restore-test.lock is held and backup.lock is unused" \
-        bash -c 'grep -q "restore-test.lock" "$1" && grep -q "restic-job.lock" "$1" && ! grep -q "backup.lock" "$1"' _ "${script}"
+        bash -c 'grep -Fq "restore-test.lock" "$1" && grep -Fq "restic-job.lock" "$1" && grep -Fq "repo.lock" "$1" && ! grep -Fq "backup.lock" "$1" && ! grep -Fq "backup.lock" "$2" && ! awk "/^n4_release_job_locks\\(\\)/,/^}/" "$1" | grep -Fq "restore-test.lock"' _ "${script}" "${lib}"
     t_check "an existing work directory refuses a repeated run" \
         grep -q "N4 work directory already exists" "${script}"
     t_check "PASS requires content, physical restore, dump restore, amcheck and the live cluster" \
@@ -723,7 +723,7 @@ EOF
             n4_repo_listing_read "$@"
         }
         docker_n4_live_inspect() {
-            printf "%s\n" "changed-id running healthy image"
+            printf "%s running healthy image\n" "${N4_LIVE_ID}"
         }
         docker_n4_sql() {
             case "$4" in
@@ -734,6 +734,10 @@ EOF
         }
         docker_n4_ownership() {
             printf "%s\n" unknown
+        }
+        docker() {
+            printf "%s\n" "docker-called" >> "${log}"
+            return 1
         }
         n4_print_report() {
             if flock -n -x "${repo_lock}" true; then
@@ -764,6 +768,7 @@ EOF
         N4_LIVE_ALEMBIC="${N4_ALEMBIC_HEAD}"
         N4_LIVE_TABLES="3"
         N4_REPO_BEFORE="$(n4_repo_listing_read "${live_repo}")"
+        printf "%s\n" "changed" >> "${live_repo}/archive/sjv/keep"
         N4_LIVE_BASELINE=1
         N4_LIVE_CHECK="not_run"
         N4_CREATED_WORK=0
@@ -777,6 +782,8 @@ EOF
         bash -c 'grep -qx "restore-held-after-cleanup-error" "$1"' _ "${cleanup_log}"
     t_check "a failed live cluster check during cleanup stays FAIL" \
         bash -c '[[ "$1" -ne 0 ]] && [[ "$2" == *"live_cluster: failed"* ]] && [[ "$2" == *"fail_reason: live cluster changed during the test"* ]]' _ "${T_RC}" "${T_OUT}"
+    t_check "unknown container ownership is not removed during cleanup" \
+        bash -c '! grep -qx "docker-called" "$1"' _ "${cleanup_log}"
 
     unset -f docker || true
     if [[ -n "${saved_run_id}" ]]; then
