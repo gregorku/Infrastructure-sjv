@@ -640,13 +640,14 @@ Projekt rozlišuje dvě oddělená umístění. Samotná existence adresáře ne
 
 - Cesta (framework): `BACKUP_LOCAL_DIR` = `/docker-data/backups/infrastructure-sjv` (`scripts/config.sh`, `.env.example`, validace `check-env.sh`).
 - Obsah dle layoutu: `pgbackrest/`, `preparations/`, `dumps/`, `files/` (příprava publikuje pod `preparations/<id>`; denní Restic čte `pgbackrest` + přípravu, ne kořenové `dumps`/`files` mounty kontejneru).
-- Stav: adresářová struktura a skripty **implementovány**; provozní denní úspěch a obnova na VPS **neověřeny** (viz [project-state.md](project-state.md)).
+- Stav: adresářová struktura a skripty **implementovány**. Doložení 20. 12. 2026: lokální příprava a denní snapshot na testovacím VPS. Kontrola integrity a obnova **neověřené**. N2 OPEN (viz [project-state.md](project-state.md)).
 
 #### B. Samostatný PC server (vzdálená Restic kopie)
 
 - Účel: vzdálená šifrovaná kopie mimo disk VPS (rozhodnutí 3: push na append-only `rest-server` přes WireGuard).
 - Doloženo v dokumentaci / návrhu: cíl `domaPcServer`, DNAT na MikroTiku (E5), služba `rest-server` s `--append-only` / `--private-repos` (E6), klient `sjv-backup` na VPS (`RESTIC_REPOSITORY`, `RESTIC_REST_PASSWORD`, `restic-rest-server.crt`, `restic-key-password`).
-- **K doplnění / neověřeno v tomto checkoutu:** konkrétní LAN IP `domaPcServer`, porty `<P>` / `<P2>`, že rest-server na PC skutečně běží, že `RESTIC_REPOSITORY` na VPS míří na živý cíl, úspěšný přenos s nenulovými soubory, ověřená obnova ze vzdálené kopie.
+- **Doloženo 20. 12. 2026:** denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` z testovací přípravy. To není ověřená obnova ze vzdálené kopie.
+- **K doplnění / neověřeno v tomto checkoutu:** konkrétní LAN IP `domaPcServer`, porty `<P>` / `<P2>`, přítomnost pgBackRest backupu a WAL ve snapshotu, `restic check`, ověřená obnova ze vzdálené kopie.
 - Rozhodnutí 4 (další záložní kopie na domácím serveru **mimo** správu Infrastructure-sjv) se nemění: jde o případnou další kopii nad rámec rest-server cíle, ne o popření umístění B.
 
 Rozlišovat vždy: připravená infrastruktura · nakonfigurovaná záloha · úspěšně provedená záloha · ověřená obnova.
@@ -716,7 +717,7 @@ Znění **R7, R31, R39, R41**, stávajícího MQTT envelope, topic names a ACK k
 - Musí být ověřena zálohovací a obnovovací procedura.
 - Testovací data a konfigurace musí být jednoznačně oddělené od produkčních.
 
-**Stav 20. 12. 2026:** izolované schema a MQTT collector testy na testovacím VPS prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO, nenasazené a provozně neověřené. K1 migrace testovací PostgreSQL na Alembic `0031_ingest_rejections_mqtt_delivery` je doložená jako dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola prošla. Archivace WAL je úspěšná. Plná záloha a ověřená obnova doložené nejsou. N2 zůstává OPEN. Sběrná část jako celek **není** dokončená. MQTT collector je ve zdrojovém kódu a v provozu nenasazený. Decode worker, ověřená obnova a provozní E2E zůstávají otevřené podle [project-state.md](project-state.md). Izolovaný test se nezaměňuje za provozní ověření celého sběrového řetězce.
+**Stav 20. 12. 2026:** izolované schema a MQTT collector testy na testovacím VPS prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO, nenasazené a provozně neověřené. K1 migrace testovací PostgreSQL na Alembic `0031_ingest_rejections_mqtt_delivery` je doložená jako dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola prošla. Archivace WAL je úspěšná. Lokální příprava, full backup a denní snapshot jsou doložené. Kontrola integrity a ověřená obnova doložené nejsou. N2 zůstává OPEN. Sběrná část jako celek **není** dokončená. MQTT collector je ve zdrojovém kódu a v provozu nenasazený. Decode worker, ověřená obnova a provozní E2E zůstávají otevřené podle [project-state.md](project-state.md). Izolovaný test se nezaměňuje za provozní ověření celého sběrového řetězce.
 
 ### 2. Produkční prostředí — budoucí požadovaný stav
 

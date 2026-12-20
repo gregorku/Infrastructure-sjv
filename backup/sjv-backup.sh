@@ -30,6 +30,23 @@ readonly REPO_LOCK="${LOCK_DIR}/repo.lock"
 readonly LAST_RESTORABLE="${STATE_DIR}/sjv-backup-last-restorable.json"
 readonly LAST_ATTEMPT="${STATE_DIR}/sjv-backup-last-attempt.json"
 readonly DAILY_FAILURES="${STATE_DIR}/sjv-backup-daily.failures"
+readonly PGBACKREST_STANZA="sjv"
+readonly PGBACKREST_LABEL_RE='^[0-9]{8}-[0-9]{6}F(_[0-9]{8}-[0-9]{6}D)?$'
+readonly PGBACKREST_WAL_RE='^[0-9A-F]{24}$'
+# pgBackRest 2.60.1 archiveId is "<pgVersion>-<historyId>", for example 19-1.
+readonly PGBACKREST_ARCHIVE_ID_RE='^[0-9]+([.][0-9]+)?-[1-9][0-9]*$'
+readonly PGBACKREST_WAL_SHA1_RE='^[0-9a-f]{40}$'
+readonly PGBACKREST_WAL_COMPRESS_RE='^(\.(gz|lz4|zst|xz|bz2))?$'
+readonly PGBACKREST_LSN_RE='^[0-9A-Fa-f]+/[0-9A-Fa-f]+$'
+# PostgreSQL 19.0 WAL page magic and long-header flag. Segment size sits at
+# offset 32 of XLogLongPageHeaderData on the little-endian images this project uses.
+readonly PG_WAL_MAGIC_19=53538
+readonly PG_WAL_LONG_HEADER=2
+readonly PG_WAL_HEADER_SIZE=40
+readonly PG_WAL_SEG_MIN=1048576
+readonly PG_WAL_SEG_MAX=1073741824
+# Bound a malformed stop name so the daily check cannot walk an unbounded range.
+readonly PGBACKREST_WAL_RANGE_LIMIT=100000
 
 CHILD=0
 HEARTBEAT_PID=0
@@ -40,6 +57,14 @@ DAILY_APP_KEK_STATE=""
 DAILY_ACME_STATE=""
 DAILY_HTPASSWD_STATE=""
 DAILY_BOUNCER_STATE=""
+DAILY_PGBACKREST_LABEL=""
+DAILY_PGBACKREST_TYPE=""
+DAILY_ARCHIVE_START=""
+DAILY_ARCHIVE_STOP=""
+DAILY_LSN_START=""
+DAILY_LSN_STOP=""
+DAILY_ARCHIVE_ID=""
+SNAPSHOT_WAL_SEGMENT_SIZE=""
 
 log_msg() {
     printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"
@@ -195,8 +220,152 @@ daily_record() {
         "${snapshot_id}" "${started_at}" "${finished_at}" "${duration}" "${failures}"
 }
 
+pgbackrest_regular_file() {
+    local path="$1"
+    [[ -f "${path}" && ! -L "${path}" ]]
+}
+
+pgbackrest_info_label_record() {
+    local path="$1" label="$2" record=""
+    pgbackrest_regular_file "${path}" || return 1
+    record="$(grep -E "^${label}=\\{" "${path}" | tail -n 1 || true)"
+    [[ -n "${record}" ]] || return 1
+    printf '%s\n' "${record}"
+}
+
+pgbackrest_info_files_consistent() {
+    local primary="$1" copy="$2" label="$3" primary_record="" copy_record=""
+    primary_record="$(pgbackrest_info_label_record "${primary}" "${label}")" || return 1
+    copy_record="$(pgbackrest_info_label_record "${copy}" "${label}")" || return 1
+    [[ "${primary_record}" == "${copy_record}" ]]
+}
+
+pgbackrest_files_identical() {
+    local primary="$1" copy="$2"
+    pgbackrest_regular_file "${primary}" || return 1
+    pgbackrest_regular_file "${copy}" || return 1
+    cmp -s -- "${primary}" "${copy}"
+}
+
+# pgBackRest INI values are JSON. Numbers stay unquoted; strings are quoted.
+pgbackrest_ini_field() {
+    local path="$1" key="$2" line="" value=""
+    pgbackrest_regular_file "${path}" || return 1
+    line="$(grep -E "^${key}=" "${path}" | tail -n 1 || true)"
+    [[ -n "${line}" ]] || return 1
+    value="${line#*=}"
+    if [[ "${value}" =~ ^\"([^\"]*)\"$ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+    else
+        printf '%s\n' "${value}"
+    fi
+}
+
+pgbackrest_db_identity() {
+    local path="$1" db_id="" db_version="" db_system_id=""
+    db_id="$(pgbackrest_ini_field "${path}" db-id)" || return 1
+    db_version="$(pgbackrest_ini_field "${path}" db-version)" || return 1
+    db_system_id="$(pgbackrest_ini_field "${path}" db-system-id)" || return 1
+    [[ "${db_id}" =~ ^[1-9][0-9]*$ ]] || return 1
+    [[ "${db_version}" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+    [[ "${db_system_id}" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n%s\n%s\n' "${db_id}" "${db_version}" "${db_system_id}"
+}
+
+pgbackrest_archive_id_from_info() {
+    local path="$1" identity="" db_id="" db_version=""
+    identity="$(pgbackrest_db_identity "${path}")" || return 1
+    db_id="${identity%%$'\n'*}"
+    identity="${identity#*$'\n'}"
+    db_version="${identity%%$'\n'*}"
+    printf '%s-%s\n' "${db_version}" "${db_id}"
+}
+
+pgbackrest_archive_metadata_consistent() {
+    local archive_info="$1" archive_copy="$2" backup_info="$3"
+    local archive_id="" archive_identity="" backup_identity=""
+    pgbackrest_files_identical "${archive_info}" "${archive_copy}" || return 1
+    archive_identity="$(pgbackrest_db_identity "${archive_info}")" || return 1
+    backup_identity="$(pgbackrest_db_identity "${backup_info}")" || return 1
+    [[ "${archive_identity}" == "${backup_identity}" ]] || return 1
+    archive_id="$(pgbackrest_archive_id_from_info "${archive_info}")" || return 1
+    [[ "${archive_id}" =~ ${PGBACKREST_ARCHIVE_ID_RE} ]] || return 1
+    printf '%s\n' "${archive_id}"
+}
+
+# pgBackRest writes INI values as JSON. Labels, types and WAL names are JSON strings.
+pgbackrest_manifest_field() {
+    local path="$1" key="$2" line="" value=""
+    pgbackrest_regular_file "${path}" || return 1
+    line="$(grep -E "^${key}=" "${path}" | tail -n 1 || true)"
+    [[ -n "${line}" ]] || return 1
+    value="${line#*=}"
+    [[ "${value}" =~ ^\"([^\"]*)\"$ ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+pgbackrest_manifest_identity() {
+    local path="$1" label="" type="" start="" stop="" lsn_start="" lsn_stop=""
+    label="$(pgbackrest_manifest_field "${path}" backup-label)" || return 1
+    type="$(pgbackrest_manifest_field "${path}" backup-type)" || return 1
+    start="$(pgbackrest_manifest_field "${path}" backup-archive-start)" || return 1
+    stop="$(pgbackrest_manifest_field "${path}" backup-archive-stop)" || return 1
+    lsn_start="$(pgbackrest_manifest_field "${path}" backup-lsn-start)" || return 1
+    lsn_stop="$(pgbackrest_manifest_field "${path}" backup-lsn-stop)" || return 1
+    [[ "${start}" =~ ${PGBACKREST_WAL_RE} && "${stop}" =~ ${PGBACKREST_WAL_RE} ]] || return 1
+    [[ "${lsn_start}" =~ ${PGBACKREST_LSN_RE} && "${lsn_stop}" =~ ${PGBACKREST_LSN_RE} ]] || return 1
+    printf '%s\n%s\n%s\n%s\n%s\n%s\n' "${label}" "${type}" "${start}" "${stop}" "${lsn_start}" "${lsn_stop}"
+}
+
+pgbackrest_manifest_files_consistent() {
+    local primary="$1" copy="$2" label="$3" type="$4" start="$5" stop="$6" lsn_start="$7" lsn_stop="$8"
+    local primary_id="" copy_id=""
+    primary_id="$(pgbackrest_manifest_identity "${primary}")" || return 1
+    copy_id="$(pgbackrest_manifest_identity "${copy}")" || return 1
+    [[ "${primary_id}" == "${copy_id}" ]] || return 1
+    [[ "${primary_id}" == "${label}"$'\n'"${type}"$'\n'"${start}"$'\n'"${stop}"$'\n'"${lsn_start}"$'\n'"${lsn_stop}" ]]
+}
+
+pgbackrest_local_backup_ready() {
+    local label="$1" type="$2" repo backup_dir manifest_path info_path
+    local identity="" manifest_label="" manifest_type="" archive_start="" archive_stop=""
+    local lsn_start="" lsn_stop=""
+    repo="${BACKUP_ROOT}/pgbackrest"
+    backup_dir="${repo}/backup/${PGBACKREST_STANZA}/${label}"
+    info_path="${repo}/backup/${PGBACKREST_STANZA}/backup.info"
+    manifest_path="${backup_dir}/backup.manifest"
+    [[ -d "${repo}" && ! -L "${repo}" ]] || return 1
+    [[ -d "${repo}/backup/${PGBACKREST_STANZA}" && ! -L "${repo}/backup/${PGBACKREST_STANZA}" ]] || return 1
+    [[ -d "${backup_dir}" && ! -L "${backup_dir}" ]] || return 1
+    pgbackrest_info_files_consistent "${info_path}" "${info_path}.copy" "${label}" || return 1
+    DAILY_ARCHIVE_ID="$(pgbackrest_archive_metadata_consistent \
+        "${repo}/archive/${PGBACKREST_STANZA}/archive.info" \
+        "${repo}/archive/${PGBACKREST_STANZA}/archive.info.copy" \
+        "${info_path}")" || return 1
+    identity="$(pgbackrest_manifest_identity "${manifest_path}")" || return 1
+    manifest_label="${identity%%$'\n'*}"
+    identity="${identity#*$'\n'}"
+    manifest_type="${identity%%$'\n'*}"
+    identity="${identity#*$'\n'}"
+    archive_start="${identity%%$'\n'*}"
+    identity="${identity#*$'\n'}"
+    archive_stop="${identity%%$'\n'*}"
+    identity="${identity#*$'\n'}"
+    lsn_start="${identity%%$'\n'*}"
+    lsn_stop="${identity#*$'\n'}"
+    pgbackrest_manifest_files_consistent "${manifest_path}" "${manifest_path}.copy" \
+        "${label}" "${type}" "${archive_start}" "${archive_stop}" "${lsn_start}" "${lsn_stop}" || return 1
+    [[ "${manifest_label}" == "${label}" && "${manifest_type}" == "${type}" ]] || return 1
+    DAILY_ARCHIVE_START="${archive_start}"
+    DAILY_ARCHIVE_STOP="${archive_stop}"
+    DAILY_LSN_START="${lsn_start}"
+    DAILY_LSN_STOP="${lsn_stop}"
+    return 0
+}
+
 daily_preparation() {
     local preparation_id="" preparation_dir="" manifest="" dump_file="" app_kek_state=""
+    local pgbackrest_label="" pgbackrest_type=""
     [[ -d "${PREPARATIONS}" && ! -L "${PREPARATIONS}" ]] || return 1
     [[ -f "${CURRENT_PREPARATION}" && ! -L "${CURRENT_PREPARATION}" ]] || return 1
     [[ "$(stat -c '%a' "${CURRENT_PREPARATION}")" == 600 && "$(stat -c '%u' "${CURRENT_PREPARATION}")" == "${EUID}" ]] || return 1
@@ -225,9 +394,19 @@ daily_preparation() {
         ((.acme // "absent") == "copied" or (.acme // "absent") == "absent") and
         ((.dashboard_htpasswd // "absent") == "copied" or (.dashboard_htpasswd // "absent") == "absent") and
         ((.crowdsec_bouncer_key // "absent") == "copied" or (.crowdsec_bouncer_key // "absent") == "absent") and
-        (.dump_file | type == "string")
+        (.dump_file | type == "string") and
+        (.pgbackrest_label | type == "string") and
+        (.pgbackrest_type == "full" or .pgbackrest_type == "diff")
     ' "${manifest}" >/dev/null || return 1
     dump_file="$("${JQ_BIN}" -r '.dump_file' "${manifest}")"
+    pgbackrest_label="$("${JQ_BIN}" -r '.pgbackrest_label' "${manifest}")"
+    pgbackrest_type="$("${JQ_BIN}" -r '.pgbackrest_type' "${manifest}")"
+    [[ "${pgbackrest_label}" =~ ${PGBACKREST_LABEL_RE} ]] || return 1
+    if [[ "${pgbackrest_type}" == full ]]; then
+        [[ "${pgbackrest_label}" != *_* ]] || return 1
+    else
+        [[ "${pgbackrest_label}" == *_*D ]] || return 1
+    fi
     [[ "${dump_file}" =~ ^sjv-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?\.dump$ ]] || return 1
     [[ -f "${preparation_dir}/dumps/${dump_file}" && ! -L "${preparation_dir}/dumps/${dump_file}" ]] || return 1
     [[ "$(stat -c '%a' "${preparation_dir}/dumps/${dump_file}")" == 600 && "$(stat -c '%u' "${preparation_dir}/dumps/${dump_file}")" == "${EUID}" ]] || return 1
@@ -270,8 +449,11 @@ daily_preparation() {
         [[ "$(stat -c '%a' "${file}")" == 600 && "$(stat -c '%u' "${file}")" == "${EUID}" ]] || return 1
     done < <(find "${preparation_dir}/files" -xdev -type f -print0)
     [[ -d "${BACKUP_ROOT}/pgbackrest" && ! -L "${BACKUP_ROOT}/pgbackrest" ]] || return 1
+    pgbackrest_local_backup_ready "${pgbackrest_label}" "${pgbackrest_type}" || return 1
     DAILY_PREPARATION_ID="${preparation_id}"
     DAILY_PREPARATION_DIR="${preparation_dir}"
+    DAILY_PGBACKREST_LABEL="${pgbackrest_label}"
+    DAILY_PGBACKREST_TYPE="${pgbackrest_type}"
     return 0
 }
 
@@ -285,8 +467,322 @@ daily_snapshot_id() {
     fi
 }
 
+snapshot_listing_file_paths() {
+    local listing="$1"
+    # shellcheck disable=SC2016
+    "${JQ_BIN}" -s -r '
+        .[]
+        | select((.message_type // "") == "node" or (.struct_type // "") == "node")
+        | select((.type // "") == "file")
+        | .path // empty
+    ' "${listing}"
+}
+
+wal_le_uint() {
+    local file="$1" offset="$2" count="$3" bytes="" value=0 shift=0 byte=""
+    command -v dd >/dev/null && command -v od >/dev/null || return 1
+    bytes="$(dd if="${file}" bs=1 skip="${offset}" count="${count}" 2>/dev/null | od -An -tu1)" || return 1
+    # od prints a decimal byte list.
+    # shellcheck disable=SC2086
+    for byte in ${bytes}; do
+        [[ "${byte}" =~ ^[0-9]+$ ]] || return 1
+        value=$((value + byte * (1 << shift)))
+        shift=$((shift + 8))
+    done
+    [[ "${shift}" -eq $((count * 8)) ]] || return 1
+    printf '%s\n' "${value}"
+}
+
+wal_segment_size_valid() {
+    local size="$1"
+    [[ "${size}" =~ ^[0-9]+$ ]] || return 1
+    (( size >= PG_WAL_SEG_MIN && size <= PG_WAL_SEG_MAX )) || return 1
+    (( (size & (size - 1)) == 0 ))
+}
+
+# PostgreSQL 19 long page header: magic, flags, timeline, then xlp_seg_size.
+wal_header_segment_size() {
+    local file="$1" wal="$2" magic="" flags="" timeline="" size="" name_timeline=""
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    [[ "$(stat -c '%s' "${file}")" -ge "${PG_WAL_HEADER_SIZE}" ]] || return 1
+    magic="$(wal_le_uint "${file}" 0 2)" || return 1
+    flags="$(wal_le_uint "${file}" 2 2)" || return 1
+    timeline="$(wal_le_uint "${file}" 4 4)" || return 1
+    size="$(wal_le_uint "${file}" 32 4)" || return 1
+    [[ "${magic}" -eq "${PG_WAL_MAGIC_19}" ]] || return 1
+    (( (flags & PG_WAL_LONG_HEADER) != 0 )) || return 1
+    name_timeline=$((16#${wal:0:8}))
+    [[ "${timeline}" -eq "${name_timeline}" ]] || return 1
+    wal_segment_size_valid "${size}" || return 1
+    printf '%s\n' "${size}"
+}
+
+wal_timeline() {
+    printf '%s\n' "$((16#${1:0:8}))"
+}
+
+wal_log_id() {
+    printf '%s\n' "$((16#${1:8:8}))"
+}
+
+wal_segment_no() {
+    printf '%s\n' "$((16#${1:16:8}))"
+}
+
+wal_name() {
+    printf '%08X%08X%08X\n' "$1" "$2" "$3"
+}
+
+# Same increment as pgBackRest 2.60.1 walSegmentNext(): timeline stays, minor
+# wraps after UINT32_MAX / walSegmentSize and the log id advances.
+wal_segment_next() {
+    local wal="$1" size="$2" timeline="" major="" minor=""
+    timeline="$(wal_timeline "${wal}")"
+    major="$(wal_log_id "${wal}")"
+    minor="$(wal_segment_no "${wal}")"
+    minor=$((minor + 1))
+    if (( minor > 0xFFFFFFFF / size )); then
+        major=$((major + 1))
+        minor=0
+    fi
+    wal_name "${timeline}" "${major}" "${minor}"
+}
+
+lsn_high() {
+    printf '%s\n' "$((16#${1%%/*}))"
+}
+
+lsn_low() {
+    printf '%s\n' "$((16#${1#*/}))"
+}
+
+lsn_after() {
+    local left="$1" right="$2" left_high="" left_low="" right_high="" right_low=""
+    left_high="$(lsn_high "${left}")"
+    left_low="$(lsn_low "${left}")"
+    right_high="$(lsn_high "${right}")"
+    right_low="$(lsn_low "${right}")"
+    (( left_high > right_high || (left_high == right_high && left_low > right_low) ))
+}
+
+# pgBackRest pgLsnToWalSegment(): timeline, LSN high 32 bits, low 32 bits / size.
+wal_from_lsn() {
+    local timeline="$1" lsn="$2" size="$3"
+    wal_name "${timeline}" "$(lsn_high "${lsn}")" "$(( $(lsn_low "${lsn}") / size ))"
+}
+
+wal_segment_before() {
+    local left="$1" right="$2" left_log="" left_seg="" right_log="" right_seg=""
+    left_log="$(wal_log_id "${left}")"
+    left_seg="$(wal_segment_no "${left}")"
+    right_log="$(wal_log_id "${right}")"
+    right_seg="$(wal_segment_no "${right}")"
+    (( left_log < right_log || (left_log == right_log && left_seg < right_seg) ))
+}
+
+snapshot_wal_plain_file() {
+    local snapshot_id="$1" path="$2" compress="$3" plain_tmp="$4"
+    local dump_tmp=""
+    dump_tmp="$(mktemp)" || return 1
+    if ! daily_dump_snapshot_file "${snapshot_id}" "${path}" "${dump_tmp}"; then
+        rm -f -- "${dump_tmp}"
+        return 1
+    fi
+    case "${compress}" in
+        "")
+            cp -- "${dump_tmp}" "${plain_tmp}" || {
+                rm -f -- "${dump_tmp}"
+                return 1
+            }
+            ;;
+        .gz)
+            command -v gzip >/dev/null || {
+                log_msg "daily snapshot WAL SHA1 cannot be verified: gzip is unavailable"
+                rm -f -- "${dump_tmp}"
+                return 1
+            }
+            gzip -dc "${dump_tmp}" > "${plain_tmp}" || {
+                rm -f -- "${dump_tmp}"
+                return 1
+            }
+            ;;
+        .bz2)
+            command -v bunzip2 >/dev/null || {
+                log_msg "daily snapshot WAL SHA1 cannot be verified: bunzip2 is unavailable"
+                rm -f -- "${dump_tmp}"
+                return 1
+            }
+            bunzip2 -c "${dump_tmp}" > "${plain_tmp}" || {
+                rm -f -- "${dump_tmp}"
+                return 1
+            }
+            ;;
+        *)
+            log_msg "daily snapshot WAL SHA1 cannot be verified for compression ${compress}"
+            rm -f -- "${dump_tmp}"
+            return 1
+            ;;
+    esac
+    rm -f -- "${dump_tmp}"
+}
+
+snapshot_has_wal() {
+    local listing="$1" snapshot_id="$2" wal="$3" expected_archive_id="$4"
+    local paths="" path="" rel="" archive_id="" wal_dir="" name="" extra="" _wal_file=""
+    local prefix="" checksum="" compress="" actual="" plain_tmp="" size=""
+    local found_valid=0 found_archive=0 found_name=0 found_sha=0 found_header=0
+    [[ "${wal}" =~ ${PGBACKREST_WAL_RE} ]] || return 1
+    [[ "${expected_archive_id}" =~ ${PGBACKREST_ARCHIVE_ID_RE} ]] || return 1
+    prefix="${wal:0:16}"
+    paths="$(snapshot_listing_file_paths "${listing}")" || return 1
+    while IFS= read -r path || [[ -n "${path}" ]]; do
+        [[ "${path}" == /backup/pgbackrest/archive/"${PGBACKREST_STANZA}"/* ]] || continue
+        rel="${path#/backup/pgbackrest/archive/"${PGBACKREST_STANZA}"/}"
+        name="${rel##*/}"
+        [[ "${name}" == "${wal}" || "${name}" == "${wal}-"* || "${name}" == "${wal}."* ]] || continue
+        archive_id=""
+        wal_dir=""
+        extra=""
+        IFS=/ read -r archive_id wal_dir _wal_file extra <<< "${rel}"
+        if [[ -n "${_wal_file}" && -z "${extra}" && "${archive_id}" == "${expected_archive_id}" && "${wal_dir}" == "${prefix}" ]]; then
+            checksum=""
+            compress=""
+            if [[ "${name}" =~ ^${wal}-([0-9a-f]{40})(.*)$ ]]; then
+                checksum="${BASH_REMATCH[1]}"
+                compress="${BASH_REMATCH[2]}"
+            fi
+            if [[ "${checksum}" =~ ${PGBACKREST_WAL_SHA1_RE} && "${compress}" =~ ${PGBACKREST_WAL_COMPRESS_RE} ]]; then
+                plain_tmp="$(mktemp)" || return 1
+                actual=""
+                size=""
+                if snapshot_wal_plain_file "${snapshot_id}" "${path}" "${compress}" "${plain_tmp}"; then
+                    if command -v sha1sum >/dev/null; then
+                        actual="$(sha1sum "${plain_tmp}")" || actual=""
+                        actual="${actual%% *}"
+                    else
+                        log_msg "daily snapshot WAL SHA1 cannot be verified: sha1sum is unavailable"
+                    fi
+                    if [[ "${actual}" == "${checksum}" ]]; then
+                        size="$(wal_header_segment_size "${plain_tmp}" "${wal}")" || size=""
+                        if [[ -n "${size}" ]]; then
+                            if [[ -z "${SNAPSHOT_WAL_SEGMENT_SIZE}" ]]; then
+                                SNAPSHOT_WAL_SEGMENT_SIZE="${size}"
+                            fi
+                            if [[ "${size}" == "${SNAPSHOT_WAL_SEGMENT_SIZE}" ]]; then
+                                found_valid=1
+                            else
+                                found_header=1
+                            fi
+                        else
+                            found_header=1
+                        fi
+                    else
+                        found_sha=1
+                    fi
+                else
+                    found_sha=1
+                fi
+                rm -f -- "${plain_tmp}"
+            else
+                found_name=1
+            fi
+        else
+            found_archive=1
+        fi
+    done <<< "${paths}"
+    if [[ "${found_valid}" -eq 1 ]]; then
+        return 0
+    fi
+    if [[ "${found_sha}" -eq 1 ]]; then
+        log_msg "daily snapshot WAL ${wal}: sha1 mismatch"
+    elif [[ "${found_header}" -eq 1 ]]; then
+        log_msg "daily snapshot WAL range cannot be determined: WAL segment size is unavailable for ${wal}"
+    elif [[ "${found_name}" -eq 1 ]]; then
+        log_msg "daily snapshot WAL ${wal}: invalid checksum or name"
+    elif [[ "${found_archive}" -eq 1 ]]; then
+        log_msg "daily snapshot WAL ${wal}: wrong archive id"
+    else
+        log_msg "daily snapshot WAL ${wal}: missing segment"
+    fi
+    return 1
+}
+
+# pgBackRest 2.60.1 backupArchiveCheckCopy builds the required WAL list with
+# pgLsnRangeToWalSegmentList(timeline, lsnStart, lsnStop, walSegmentSize).
+snapshot_has_wal_range() {
+    local listing="$1" snapshot_id="$2" start="$3" stop="$4" lsn_start="$5" lsn_stop="$6" archive_id="$7"
+    local timeline="" current="" expected_start="" expected_stop="" count=0 max_minor=""
+    SNAPSHOT_WAL_SEGMENT_SIZE=""
+    if [[ ! "${start}" =~ ${PGBACKREST_WAL_RE} || ! "${stop}" =~ ${PGBACKREST_WAL_RE} ]]; then
+        log_msg "daily snapshot WAL range cannot be determined: archive start or stop is not a WAL name"
+        return 1
+    fi
+    if [[ ! "${lsn_start}" =~ ${PGBACKREST_LSN_RE} || ! "${lsn_stop}" =~ ${PGBACKREST_LSN_RE} ]]; then
+        log_msg "daily snapshot WAL range cannot be determined: backup-lsn-start or backup-lsn-stop is missing"
+        return 1
+    fi
+    if [[ "$(wal_timeline "${start}")" -ne "$(wal_timeline "${stop}")" ]]; then
+        log_msg "daily snapshot WAL range cannot be determined: timeline differs between backup-archive-start and backup-archive-stop"
+        return 1
+    fi
+    if lsn_after "${lsn_start}" "${lsn_stop}"; then
+        log_msg "daily snapshot WAL range cannot be determined: backup-lsn-start is after backup-lsn-stop"
+        return 1
+    fi
+    if wal_segment_before "${stop}" "${start}"; then
+        log_msg "daily snapshot WAL range cannot be determined: backup-archive-start is after backup-archive-stop"
+        return 1
+    fi
+    snapshot_has_wal "${listing}" "${snapshot_id}" "${start}" "${archive_id}" || return 1
+    if [[ -z "${SNAPSHOT_WAL_SEGMENT_SIZE}" ]]; then
+        log_msg "daily snapshot WAL range cannot be determined: WAL segment size is unavailable"
+        return 1
+    fi
+    timeline="$(wal_timeline "${start}")"
+    expected_start="$(wal_from_lsn "${timeline}" "${lsn_start}" "${SNAPSHOT_WAL_SEGMENT_SIZE}")"
+    expected_stop="$(wal_from_lsn "${timeline}" "${lsn_stop}" "${SNAPSHOT_WAL_SEGMENT_SIZE}")"
+    if [[ "${expected_start}" != "${start}" || "${expected_stop}" != "${stop}" ]]; then
+        log_msg "daily snapshot WAL range cannot be determined: archive names do not match backup LSN and WAL segment size"
+        return 1
+    fi
+    max_minor=$((0xFFFFFFFF / SNAPSHOT_WAL_SEGMENT_SIZE))
+    if (( $(wal_segment_no "${start}") > max_minor || $(wal_segment_no "${stop}") > max_minor )); then
+        log_msg "daily snapshot WAL range cannot be determined: WAL segment number is invalid for the segment size"
+        return 1
+    fi
+    current="${start}"
+    while true; do
+        count=$((count + 1))
+        if (( count > PGBACKREST_WAL_RANGE_LIMIT )); then
+            log_msg "daily snapshot WAL range cannot be determined: range exceeds the verification limit"
+            return 1
+        fi
+        if [[ "${current}" != "${start}" ]]; then
+            snapshot_has_wal "${listing}" "${snapshot_id}" "${current}" "${archive_id}" || return 1
+        fi
+        [[ "${current}" == "${stop}" ]] && return 0
+        current="$(wal_segment_next "${current}" "${SNAPSHOT_WAL_SEGMENT_SIZE}")" || return 1
+    done
+}
+
+daily_dump_snapshot_file() {
+    local snapshot_id="$1" path="$2" dest="$3"
+    run_restic --cacert "${CACERT}" dump "${snapshot_id}" "${path}" > "${dest}" || return 1
+    [[ -s "${dest}" && ! -L "${dest}" ]]
+}
+
 daily_snapshot_contains_manifest() {
     local snapshot_id="$1" output="$2"
+    local info_tmp="" manifest_tmp="" info_copy_tmp="" manifest_copy_tmp=""
+    local archive_info_tmp="" archive_copy_tmp=""
+    local backup_root info_path manifest_path archive_info_path
+    local dumped_label="" dumped_type="" dumped_start="" dumped_stop="" dumped_archive_id=""
+    local dumped_lsn_start="" dumped_lsn_stop=""
+    local rc=1
+    backup_root="/backup/pgbackrest/backup/${PGBACKREST_STANZA}"
+    info_path="${backup_root}/backup.info"
+    manifest_path="${backup_root}/${DAILY_PGBACKREST_LABEL}/backup.manifest"
+    archive_info_path="/backup/pgbackrest/archive/${PGBACKREST_STANZA}/archive.info"
     run_restic --cacert "${CACERT}" ls --json "${snapshot_id}" > "${output}" || return 1
     # shellcheck disable=SC2016
     "${JQ_BIN}" -s -e \
@@ -296,6 +792,9 @@ daily_snapshot_contains_manifest() {
         --arg acme "${DAILY_ACME_STATE}" \
         --arg htpasswd "${DAILY_HTPASSWD_STATE}" \
         --arg bouncer "${DAILY_BOUNCER_STATE}" \
+        --arg label "${DAILY_PGBACKREST_LABEL}" \
+        --arg backup_root "${backup_root}" \
+        --arg archive_info "${archive_info_path}" \
         'def has($path): any(.[]; (.path // "") == $path);
          has($root + "/backup-manifest.json") and
          has($root + "/dumps/" + $dump) and
@@ -303,8 +802,59 @@ daily_snapshot_contains_manifest() {
          ($app_kek != "copied" or has($root + "/files/app-kek")) and
          ($acme != "copied" or has($root + "/files/acme.json")) and
          ($htpasswd != "copied" or has($root + "/files/dashboard.htpasswd")) and
-         ($bouncer != "copied" or has($root + "/files/crowdsec-bouncer-key"))' \
-        "${output}" >/dev/null
+         ($bouncer != "copied" or has($root + "/files/crowdsec-bouncer-key")) and
+         has($backup_root + "/backup.info") and
+         has($backup_root + "/backup.info.copy") and
+         has($backup_root + "/" + $label + "/backup.manifest") and
+         has($backup_root + "/" + $label + "/backup.manifest.copy") and
+         has($archive_info) and
+         has($archive_info + ".copy")' \
+        "${output}" >/dev/null || return 1
+    info_tmp="$(mktemp)" || return 1
+    manifest_tmp="$(mktemp)" || { rm -f -- "${info_tmp}"; return 1; }
+    info_copy_tmp="$(mktemp)" || { rm -f -- "${info_tmp}" "${manifest_tmp}"; return 1; }
+    manifest_copy_tmp="$(mktemp)" || { rm -f -- "${info_tmp}" "${manifest_tmp}" "${info_copy_tmp}"; return 1; }
+    archive_info_tmp="$(mktemp)" || { rm -f -- "${info_tmp}" "${manifest_tmp}" "${info_copy_tmp}" "${manifest_copy_tmp}"; return 1; }
+    archive_copy_tmp="$(mktemp)" || { rm -f -- "${info_tmp}" "${manifest_tmp}" "${info_copy_tmp}" "${manifest_copy_tmp}" "${archive_info_tmp}"; return 1; }
+    if daily_dump_snapshot_file "${snapshot_id}" "${info_path}" "${info_tmp}" &&
+        daily_dump_snapshot_file "${snapshot_id}" "${info_path}.copy" "${info_copy_tmp}" &&
+        daily_dump_snapshot_file "${snapshot_id}" "${manifest_path}" "${manifest_tmp}" &&
+        daily_dump_snapshot_file "${snapshot_id}" "${manifest_path}.copy" "${manifest_copy_tmp}" &&
+        daily_dump_snapshot_file "${snapshot_id}" "${archive_info_path}" "${archive_info_tmp}" &&
+        daily_dump_snapshot_file "${snapshot_id}" "${archive_info_path}.copy" "${archive_copy_tmp}"; then
+        if ! pgbackrest_manifest_field "${manifest_tmp}" backup-lsn-start >/dev/null ||
+            ! pgbackrest_manifest_field "${manifest_tmp}" backup-lsn-stop >/dev/null ||
+            ! pgbackrest_manifest_field "${manifest_copy_tmp}" backup-lsn-start >/dev/null ||
+            ! pgbackrest_manifest_field "${manifest_copy_tmp}" backup-lsn-stop >/dev/null; then
+            log_msg "daily snapshot WAL range cannot be determined: backup-lsn-start or backup-lsn-stop is missing"
+        elif pgbackrest_info_files_consistent "${info_tmp}" "${info_copy_tmp}" "${DAILY_PGBACKREST_LABEL}" &&
+        dumped_archive_id="$(pgbackrest_archive_metadata_consistent \
+            "${archive_info_tmp}" "${archive_copy_tmp}" "${info_tmp}")" &&
+        [[ "${dumped_archive_id}" == "${DAILY_ARCHIVE_ID}" ]] &&
+        dumped_label="$(pgbackrest_manifest_field "${manifest_tmp}" backup-label)" &&
+        dumped_type="$(pgbackrest_manifest_field "${manifest_tmp}" backup-type)" &&
+        dumped_start="$(pgbackrest_manifest_field "${manifest_tmp}" backup-archive-start)" &&
+        dumped_stop="$(pgbackrest_manifest_field "${manifest_tmp}" backup-archive-stop)" &&
+        pgbackrest_manifest_files_consistent "${manifest_tmp}" "${manifest_copy_tmp}" \
+            "${DAILY_PGBACKREST_LABEL}" "${DAILY_PGBACKREST_TYPE}" \
+            "${DAILY_ARCHIVE_START}" "${DAILY_ARCHIVE_STOP}" \
+            "${DAILY_LSN_START}" "${DAILY_LSN_STOP}" &&
+        [[ "${dumped_label}" == "${DAILY_PGBACKREST_LABEL}" && "${dumped_type}" == "${DAILY_PGBACKREST_TYPE}" ]] &&
+        [[ "${dumped_start}" == "${DAILY_ARCHIVE_START}" && "${dumped_stop}" == "${DAILY_ARCHIVE_STOP}" ]]; then
+        if ! dumped_lsn_start="$(pgbackrest_manifest_field "${manifest_tmp}" backup-lsn-start)" ||
+            ! dumped_lsn_stop="$(pgbackrest_manifest_field "${manifest_tmp}" backup-lsn-stop)"; then
+            log_msg "daily snapshot WAL range cannot be determined: backup-lsn-start or backup-lsn-stop is missing"
+        elif [[ "${dumped_lsn_start}" != "${DAILY_LSN_START}" || "${dumped_lsn_stop}" != "${DAILY_LSN_STOP}" ]]; then
+            log_msg "daily snapshot WAL range cannot be determined: snapshot LSN does not match the local backup manifest"
+        elif snapshot_has_wal_range "${output}" "${snapshot_id}" "${dumped_start}" "${dumped_stop}" \
+            "${dumped_lsn_start}" "${dumped_lsn_stop}" "${dumped_archive_id}"; then
+            rc=0
+        fi
+        fi
+    fi
+    rm -f -- "${info_tmp}" "${manifest_tmp}" "${info_copy_tmp}" "${manifest_copy_tmp}" \
+        "${archive_info_tmp}" "${archive_copy_tmp}"
+    return "${rc}"
 }
 
 write_epoch() {
@@ -487,13 +1037,16 @@ prepare_repository() {
     unset RESTIC_PASSWORD
 }
 
-# A real WAL segment is a regular file. Temporary pgBackRest files do not count.
+# A real WAL segment is a regular file. Temporary pgBackRest files and archive
+# metadata do not count.
 wal_archive_ready() {
-    local archive="${BACKUP_ROOT}/pgbackrest/archive" file
+    local archive="${BACKUP_ROOT}/pgbackrest/archive" file base
     [[ -d "${archive}" && ! -L "${archive}" ]] || return 1
     while IFS= read -r -d '' file; do
         [[ -f "${file}" && ! -L "${file}" ]] || continue
-        [[ "$(basename -- "${file}")" == *.pgbackrest.tmp ]] && continue
+        base="$(basename -- "${file}")"
+        [[ "${base}" == *.pgbackrest.tmp ]] && continue
+        [[ "${base}" == archive.info || "${base}" == archive.info.copy ]] && continue
         return 0
     done < <(find "${archive}" -xdev -type f -print0)
     return 1
@@ -659,9 +1212,10 @@ backup_run() {
     log_msg "${mode} backup finished"
     if [[ "${mode}" == daily ]]; then
         finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        if ! state_write_atomic "${LAST_RESTORABLE}" "$(printf '{"status":"ok","preparation_id":"%s","snapshot_tag":"%s","snapshot_id":"%s","finished_at":"%s"}' \
-            "$(json_escape "${DAILY_PREPARATION_ID}")" "$(json_escape "${snapshot_tag}")" \
-            "$(json_escape "${snapshot_id}")" "$(json_escape "${finished_at}")")"; then
+        if ! state_write_atomic "${LAST_RESTORABLE}" "$(printf '{"status":"ok","preparation_id":"%s","pgbackrest_label":"%s","snapshot_tag":"%s","snapshot_id":"%s","finished_at":"%s"}' \
+            "$(json_escape "${DAILY_PREPARATION_ID}")" "$(json_escape "${DAILY_PGBACKREST_LABEL}")" \
+            "$(json_escape "${snapshot_tag}")" "$(json_escape "${snapshot_id}")" \
+            "$(json_escape "${finished_at}")")"; then
             failures="$(( $(daily_failure_count) + 1 ))"
             daily_record "failed-evidence" 1 "${DAILY_PREPARATION_ID}" \
                 "${snapshot_tag}" "${snapshot_id}" "${started_at}" "${started_epoch}" "${failures}"

@@ -210,6 +210,36 @@ install -m 644 /cesta/k/rest-server.crt /docker-data/infrastructure-sjv/secrets/
 7. Po deployi lze stav kontrolovat v `docker logs sjv-backup`, healthcheckem `docker inspect sjv-backup` a soubory `state/sjv-backup-daily.json`, `state/sjv-backup-wal.json`, `state/sjv-backup-last-attempt.json` a `state/sjv-backup-last-restorable.json`. Healthcheck ověřuje heartbeat plánovače, nikoli úspěch snapshotu.
 8. Při `failed` se záloha za úspěšnou nepovažuje. Plánovač pokračuje. Další `wal` je až po 300 s. Přeskočení kvůli obsazenému `restic-job.lock` nebo `repo.lock` má vlastní stav a další pokus po 60 s (`SJV_BACKUP_WAL_RETRY_SECONDS`). Čas posledního pokusu je `state/sjv-backup-wal.epoch`, čas dalšího pokusu `state/sjv-backup-wal.next`. Restart se řídí tím druhým a nespouští sérii pokusů. `wal` na zámky nečeká. Dlouhá denní úloha může interval `wal` překročit; druhý Restic se nespouští. `forget` a `prune` se na VPS nespouštějí.
 
+### Co provozní stavy potvrzují
+
+Lokální přípravu potvrzují `backup.json`, `backup-last-success.json`, `backup-last-preparation.json`, manifest `ready` a marker `preparations/current`. `backup.sh run` denní Restic nespouští.
+
+Denní Restic potvrzují `sjv-backup-daily.json` se `status: ok` a `sjv-backup-last-restorable.json`. `last-restorable` potvrzuje kontrolu snapshotu: jeden snapshot dané `preparation_id`, manifest, dump, `runtime.env`, zkopírované recovery soubory, shodné kopie `backup.info`, `backup.manifest` a `archive.info`, konkrétní backup podle `pgbackrest_label` a celý WAL rozsah od `backup-archive-start` do `backup-archive-stop`, včetně názvu, archive ID z `archive.info` a SHA1 dekomprimovaného obsahu každého segmentu. Název markeru zůstává kvůli kompatibilitě. Obnovitelnost to nepotvrzuje a nenahrazuje `restic check` ani `pgbackrest verify`.
+
+`backup-last-restic.json` scheduler neaktualizuje. Prázdné `restic_finished_at` proto samo o sobě neznamená selhání denního Resticu a není důkazem jeho úspěchu.
+
+Rozlišovat:
+
+1. kontrola snapshotu — implementováno ve zdrojovém kódu `sjv-backup`: celý WAL rozsah backupu, u každého segmentu název, archive ID z `archive.info` a SHA1 dekomprimovaného WAL; provozní ověření po nasazení nového image ještě neproběhlo;
+2. kontrola integrity celého repozitáře — `restic check` a `pgbackrest verify` chybí;
+3. skutečná obnova — testovací restore, dump a PITR chybí.
+
+Při neúspěšné kontrole snapshotu se nový `last-restorable` nezapisuje a předchozí marker zůstává. Detail je v [backup-strategy.md](backup-strategy.md#kontrola-obsahu-denního-snapshotu).
+
+### Provozní evidence záloh 20. 12. 2026
+
+Podle doložení z testovacího VPS, tento zápis VPS znovu nekontroloval:
+
+- lokální příprava `20261220T065832Z-3913888-20855` vznikla po úspěšném `backup.sh run`;
+- pgBackRest full backup `20261220-075833F` a dump `sjv-20261220T065837Z.dump` jsou v `backup-last-success.json`;
+- denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a `last-restorable` se `status: ok`;
+- `backup-last-restic.json` zůstalo prázdné, v souladu se statickým auditem;
+- po opravě přístupu `sjv-backup` přes `group_add: "999"` scheduler hlásí denní zálohu `status: ok`.
+
+Oficiální image PostgreSQL používá UID/GID 999. pgBackRest vytváří adresáře 0750 a soubory 0640. Kontejner `sjv-backup` běží jako UID 0 s `cap_drop: ALL`, takže bez doplňkové skupiny nemohl číst pgBackRest adresáře. Provozní oprava přidala do `compose/30-backup.yml` `group_add: "999"`. Vlastníci a oprávnění pgBackRest se neměnili. Po nasazení je denní běh ověřený jako `status: ok`.
+
+N2 zůstává OPEN, dokud neproběhne kontrola integrity a skutečná obnova.
+
 ## Záloha a obnova PostgreSQL
 
 Běžná záloha a obnova do samostatného clusteru jsou různé operace. První start obnoveného clusteru je další krok po příkazu `pgbackrest restore`. Návrat do provozu se rozhoduje až po něm.
@@ -341,7 +371,7 @@ sudo ls -la /docker-data/backups/infrastructure-sjv/pgbackrest
 docker logs --tail 80 sjv-postgresql
 ```
 
-Hotovo pro tuto etapu startu: kontejner healthy, role ověřené, stanza `sjv` existuje, `check` prošel. To **není** plná záloha, **není** N2, **není** Restic s >0 soubory a **není** ověřená obnova. Po archivaci WAL může `sjv-backup` spustit úlohu `wal`; denní Restic dál přeskočí bez platné přípravy. WAL snapshot sám o sobě není úspěšná denní záloha.
+Hotovo pro tuto etapu startu: kontejner healthy, role ověřené, stanza `sjv` existuje, `check` prošel. To **není** plná záloha, **není** N2, **není** Restic s >0 soubory a **není** ověřená obnova. Po archivaci WAL může `sjv-backup` spustit úlohu `wal`; v okamžiku K1 denní Restic dál přeskočil bez platné přípravy. WAL snapshot sám o sobě není úspěšná denní záloha. Pozdější lokální příprava a denní Restic jsou v evidenci záloh výše.
 
 ### Doložený výsledek K1 20. 12. 2026
 
@@ -352,14 +382,14 @@ Podle doložení z 20. 12. 2026:
 - PostgreSQL: running, healthy,
 - pgBackRest stanza `sjv`: vytvořená a kontrola úspěšná,
 - WAL archivace: úspěšná,
-- plná záloha a ověřená obnova: zatím nedoložené,
-- N2: OPEN.
+- plná záloha a ověřená obnova: v okamžiku zápisu K1 ještě nedoložené,
+- N2: v okamžiku zápisu K1 OPEN.
 
-Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Tento zápis testy, Docker ani VPS nespouštěl. Historický připravený postup výše zůstává záznamem auditu.
+Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Pozdější doložení lokální přípravy, full backupu a denního Resticu je v [Provozní evidence záloh 20. 12. 2026](#provozní-evidence-záloh-20-12-2026). N2 zůstává OPEN kvůli chybějící kontrole integrity a obnově. Tento zápis testy, Docker ani VPS nespouštěl. Historický připravený postup výše zůstává záznamem auditu.
 
 ### Migrace Alembic na head `0031` (připravený postup auditu; doložené provedení výše)
 
-Migrace **nebyla** součástí původního schválení startu K1. Vyžadovala další výslovné schválení. Izolované testy ji ověřily na dočasné databázi. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Doložení 20. 12. 2026: migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je úspěšně dokončená. N2 zůstává OPEN, takže plná záloha před touto migrací **není** doložená. Následující body zůstávají záznamem připraveného postupu auditu.
+Migrace **nebyla** součástí původního schválení startu K1. Vyžadovala další výslovné schválení. Izolované testy ji ověřily na dočasné databázi. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Doložení 20. 12. 2026: migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je úspěšně dokončená. Plná záloha před touto migrací **není** doložená. Pozdější lokální příprava a full backup jsou v evidenci záloh výše. N2 zůstává OPEN kvůli integritě a obnově. Následující body zůstávají záznamem připraveného postupu auditu.
 
 Předpoklady po schválení: K1 start a stanza ověřené; role existují; host nemá publikovaný port 5432, proto Alembic musí běžet v jednorázovém kontejneru na `sjv-internal`. `isolated-schema-test.sh` se na VPS nespouští: zakládá vlastní dočasnou databázi a odmítá `/docker-data`.
 
@@ -384,8 +414,8 @@ Připravený postup auditu (historický záznam; doložené provedení je výše
 | Init vzdáleného Restic | `sudo ./scripts/init-backup.sh` (jednorázový `run … init-repository`) |
 | Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
 | Logy plánovače | `docker logs sjv-backup` |
-| Stav zálohy | soubory `state/sjv-backup-*.json` pod `DATA_DIR` |
-| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, migrace `0031`, stanza `sjv`, WAL archivace. Plná záloha a N2 zůstávají otevřené |
+| Stav zálohy | lokální příprava: `state/backup.json`, `backup-last-success.json`, `backup-last-preparation.json`; denní Restic: `state/sjv-backup-*.json`. `backup-last-restic.json` scheduler neaktualizuje. `sjv-backup-last-restorable.json` potvrzuje kontrolu snapshotu, nikoli obnovitelnost |
+| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, migrace `0031`, stanza `sjv`, WAL archivace. Lokální příprava, full backup a denní Restic jsou doložené v evidenci záloh výše. N2 zůstává OPEN kvůli integritě a obnově |
 
 Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`.
 

@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola 2026-12-20 po doložení K1, po potvrzení etap A–D a po rozhodnutí, že testovací data se do produkce nepřenášejí. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl. E3 zůstává IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO.
+Kontrola 2026-12-20 po doložení K1, po potvrzení etap A–D, po rozhodnutí, že testovací data se do produkce nepřenášejí, a po auditu N2 s provozní evidencí záloh. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl. E3 zůstává IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO. N2 zůstává OPEN.
 Historická kontrola níže: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · tehdejší Git HEAD `5866387`. Historický checkout E1: `4142a85` (`corsor E1`).
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / IZOLOVANĚ OTESTOVÁNO / PROVOZNĚ OVĚŘENO / NASAZENO / HOTOVO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
@@ -132,8 +132,8 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | --- | --- |
 | Stav | Testovací VPS 20. 12. 2026: **running · healthy** · migrace `0031_ingest_rejections_mqtt_delivery` · 91 uživatelských tabulek. `deploy.sh` PostgreSQL nespouští |
 | Implementováno | `postgresql/Dockerfile` (PG 19.0 + pgBackRest 2.60.1), `compose/40-postgresql.yml`, role init, checks SQL |
-| Otestováno | Historicky izolovaná záloha/obnova 20. 11. 2026; schema IT 19. 12. 2026. Doložení 20. 12. 2026: stanza `sjv` vytvořena a kontrola úspěšná; WAL archivace úspěšná |
-| Chybí | Plná záloha, ověřená obnova, N2, `restore.sh`. Stanza a WAL archivace full backup nenahrazují |
+| Otestováno | Historicky izolovaná záloha/obnova 20. 11. 2026; schema IT 19. 12. 2026. Doložení 20. 12. 2026: stanza `sjv` vytvořena a kontrola úspěšná; WAL archivace úspěšná; pgBackRest full backup `20261220-075833F` a dump v lokální přípravě |
+| Chybí | Ověřená obnova, `pgbackrest verify`, obnova dumpu, PITR, N2, `restore.sh`. Full backup obnovitelnost nedokazuje |
 | Další krok | Etapa A: collector, ESP, E2E, záloha a obnova. Etapy B–D až po dokončení A |
 | Závislosti | Volné `sjv-internal`; hesla v runtime `.env` |
 
@@ -261,15 +261,16 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | | |
 | --- | --- |
-| Stav | HOTOVO (repo implementace) · OTESTOVÁNO offline · VPS denní běh SELHAL (report) · vzdálený PC NEOVĚŘENO |
-| Implementováno | `scripts/backup.sh`, `backup/sjv-backup.sh`, `compose/30-backup.yml`, `init-backup.sh`, pgBackRest v PG image |
-| Umístění A (VPS) | `/docker-data/backups/infrastructure-sjv` — layout/kód ano; provozní úspěch ne |
-| Umístění B (PC) | Návrh `domaPcServer` + rest-server (E5/E6); klientské proměnné ano; živý přenos/obnova neověřeny |
-| Denní Restic zdroje | `/backup/pgbackrest` + `/backup/preparations/<id>` (ne kořenové `dumps`/`files`) |
+| Stav | HOTOVO (repo implementace) · rozšířená kontrola snapshotu ve zdrojovém kódu · offline testy této změny zatím nespuštěné · lokální příprava a denní snapshot 20. 12. 2026 doložené · `last-restorable` potvrzuje kontrolu snapshotu včetně SHA1 celého WAL rozsahu backupu, nikoli obnovitelnost · N2 OPEN |
+| Implementováno | `scripts/backup.sh` vytváří jen lokální přípravu; denní Restic vlastní `sjv-backup`; kontrola snapshotu ověřuje přípravu, pgBackRest label, shodné kopie metadat včetně `archive.info`, archive ID a SHA1 celého WAL rozsahu backupu; `compose/30-backup.yml` včetně `group_add: "999"`; `init-backup.sh`; pgBackRest v PG image |
+| Umístění A (VPS) | `/docker-data/backups/infrastructure-sjv` — lokální příprava `20261220T065832Z-3913888-20855` doložená; kontrola integrity a obnova ne |
+| Umístění B (PC) | denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` doložený; obnova ze vzdálené kopie neověřená; LAN IP/porty dál k doplnění |
+| Denní Restic zdroje | `/backup/pgbackrest` + `/backup/preparations/<id>` (ne kořenové `dumps`/`files`). `backup.sh` denní snapshot nespouští |
 | WAL Restic | `/backup/pgbackrest/archive`; skip při prázdném archivu |
-| Obnova | Izolovaný pgBackRest postup v operations; produkční `restore.sh` chybí |
-| Chybí | Úspěšná provozní denní záloha; restorable na VPS; dynsec v preparations; doložené PC IP/porty |
-| Další krok | N1 diagnostika je hotová 15. 12. 2026. PostgreSQL běží. N2 zůstává OPEN. Dále Restic **>0**, pgBackRest full backup, kontrola integrity a obnova. Stanza a WAL archivace full backup nenahrazují. [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) |
+| Stavové soubory | `backup-last-success.json` potvrzuje lokální přípravu. `backup-last-restic.json` scheduler neaktualizuje. `sjv-backup-last-restorable.json` potvrzuje kontrolu snapshotu včetně pgBackRest labelu, archive ID a SHA1 celého WAL rozsahu backupu; obnovitelnost nepotvrzuje |
+| Obnova | Izolovaný pgBackRest postup v operations; produkční `restore.sh` chybí; testovací obnova 20. 12. 2026 neproběhla |
+| Chybí | Provozní ověření rozšířené kontroly snapshotu; `restic check`; `pgbackrest verify`; obnova do samostatného clusteru; obnova logického dumpu; recovery/PITR; restore runbook a skripty; dynsec v preparations; doložené PC IP/porty |
+| Další krok | Nasadit nový `sjv-backup` na testovacím VPS a ověřit kontrolu snapshotu. N2 zůstává OPEN do kontroly integrity a skutečné obnovy. [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) |
 | Závislosti | rest-server, secrets, běžící plánovač; PG pro smysluplný WAL |
 
 **Pravidlo:** vznik Restic snapshotu ≠ úspěšná záloha (musí být zpracované zdroje + restorable evidence). Rozlišovat připraveno / nakonfigurováno / provedeno / obnoveno (R39).
@@ -294,5 +295,5 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit v dočasném image, izolované schema IT, izolované MQTT collector testy |
 | Nepokryto | Live Traefik ACME, provozní Mosquitto E2E, ESP HW, rest-server E2E, CI, nasazený collector |
 | Poslední výsledek | 2026-12-20 VPS: E3 izolovaný MQTT harness PASS. 2026-12-19: `test.sh`, schema IT. Viz [project-state.md](project-state.md). Izolovaný PASS není provozní ověření |
-| Další krok | collector a provozní E2E; zálohy N2 → Restic → full backup → obnova zůstávají otevřené. Testovací PostgreSQL je doložená 20. 12. 2026 |
+| Další krok | collector a provozní E2E; N2 zůstává OPEN do kontroly integrity snapshotu, `restic check`, `pgbackrest verify` a skutečné obnovy. Lokální příprava, full backup a denní snapshot jsou doložené 20. 12. 2026. Testovací PostgreSQL je doložená 20. 12. 2026 |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |

@@ -357,7 +357,7 @@ Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako 
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy mimo `deploy.sh`; migrace `0031`; stanza `sjv` a WAL archivace úspěšné; plná záloha a N2 otevřené. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy mimo `deploy.sh`; migrace `0031`; stanza `sjv` a WAL archivace úspěšné; lokální příprava, full backup a denní snapshot doložené; N2 OPEN, protože kontrola integrity a obnova chybí. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
 
 Kontroly, které projekt sám popisuje:
 

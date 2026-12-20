@@ -40,9 +40,9 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 
 ### 2. PostgreSQL a lokální zálohy
 
-- Vlastní image z připnutého `postgres:19.0` a pgBackRest 2.60.1, `--data-checksums`, archivace WAL, `expire-auto = n`. Soubory image a `compose/40-postgresql.yml` jsou v repozitáři. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu a obnovu. Doložení 20. 12. 2026 na testovacím VPS: PostgreSQL running a healthy, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná. Plná záloha provozního clusteru, PITR na zvolený čas, ověřená obnova a `restore.sh` doložené nejsou, takže kritéria hotovo této fáze splněná nejsou. N2 zůstává OPEN.
+- Vlastní image z připnutého `postgres:19.0` a pgBackRest 2.60.1, `--data-checksums`, archivace WAL, `expire-auto = n`. Soubory image a `compose/40-postgresql.yml` jsou v repozitáři. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu a obnovu. Doložení 20. 12. 2026 na testovacím VPS: PostgreSQL running a healthy, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná, pgBackRest full backup `20261220-075833F`. PITR na zvolený čas, `pgbackrest verify`, ověřená obnova a `restore.sh` doložené nejsou, takže kritéria hotovo této fáze splněná nejsou. N2 zůstává OPEN.
 - Role DB přes `\getenv`, pořadí deploye „nejdřív DB“.
-- `scripts/backup.sh` vytvoří lokální podklady a jeden denní Restic snapshot. `backup-verify.sh`, `backup-status.sh`, `restore.sh` (lokální zdroj) a systemd timery se zámky zatím nejsou. Expire a mazání dumpů skript nedělá.
+- `scripts/backup.sh` vytvoří jen lokální přípravu: pgBackRest backup, PostgreSQL dump a recovery soubory. Denní Restic snapshot vytváří výhradně `sjv-backup`. `backup-verify.sh`, `backup-status.sh`, `restore.sh` (lokální zdroj) a systemd timery se zámky zatím nejsou. Expire a mazání dumpů skript nedělá.
 - Hotovo, když:
   - proběhne PITR obnova do izolovaného kontejneru na zvolený čas,
   - `backup-status.sh` hlásí stáří WAL do 2 minut.
@@ -63,6 +63,7 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
   - všechny testy projdou,
   - `restore-test.sh` ze vzdáleného zdroje projde,
   - vzdálené RPO je v běžném provozu naměřené do 15 minut. Při obsazeném `restic-job.lock` nebo `repo.lock` se `wal` přeskočí a další pokus je až po `SJV_BACKUP_WAL_RETRY_SECONDS` (výchozí 60 s). Dlouhá denní úloha Resticu může 15minutový interval RPO překročit. Souběžný Restic se nespouští.
+- Doložení 20. 12. 2026: denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a `last-restorable` se `status: ok`. `last-restorable` potvrzuje základní kontrolu snapshotu, nikoli obnovitelnost. Tato fáze zůstává nesplněná, dokud neproběhne kontrola integrity a test obnovy.
 - **Bez splnění této fáze se do systému nenahrávají skutečná data.**
 
 ### 4. Schéma databáze a migrace

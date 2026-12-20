@@ -12,7 +12,8 @@ backup_compose() {
 
 backup_prepare_tree() {
     local root="$1" secret="fixture-restic-key-not-logged"
-    mkdir -p "${root}/bin" "${root}/locks" "${root}/state" "${root}/backup/pgbackrest/archive" \
+    mkdir -p "${root}/bin" "${root}/locks" "${root}/state" "${root}/backup/pgbackrest/archive/sjv" \
+        "${root}/backup/pgbackrest/backup/sjv/20261126-120000F" \
         "${root}/backup/preparations/fixture-preparation/dumps" \
         "${root}/backup/preparations/fixture-preparation/files" "${root}/certs" "${root}/run"
     chmod 700 "${root}/state"
@@ -33,6 +34,36 @@ backup_prepare_tree() {
 {"schema":1,"preparation_id":"fixture-preparation","created_at":"2026-11-26T12:00:00Z","status":"ready","pgbackrest":"ok","pgbackrest_label":"20261126-120000F","pgbackrest_type":"full","wal_archive":"ok","pg_dump":"ok","runtime_config":"ok","app_kek":"not_required","dump_file":"sjv-20261126T120000Z.dump"}
 EOF
     chmod 600 "${root}/backup/preparations/fixture-preparation/backup-manifest.json"
+    cat > "${root}/backup/pgbackrest/backup/sjv/backup.info" <<'EOF'
+[backup:current]
+20261126-120000F={"backup-type":"full"}
+
+[db]
+db-id=1
+db-system-id=1
+db-version="19"
+EOF
+    cp -- "${root}/backup/pgbackrest/backup/sjv/backup.info" \
+        "${root}/backup/pgbackrest/backup/sjv/backup.info.copy"
+    cat > "${root}/backup/pgbackrest/archive/sjv/archive.info" <<'EOF'
+[db]
+db-id=1
+db-system-id=1
+db-version="19"
+EOF
+    cp -- "${root}/backup/pgbackrest/archive/sjv/archive.info" \
+        "${root}/backup/pgbackrest/archive/sjv/archive.info.copy"
+    cat > "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest" <<'EOF'
+[backup]
+backup-label="20261126-120000F"
+backup-type="full"
+backup-archive-start="000000010000000000000001"
+backup-archive-stop="000000010000000000000002"
+backup-lsn-start="0/1000028"
+backup-lsn-stop="0/2000028"
+EOF
+    cp -- "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest" \
+        "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest.copy"
     cat > "${root}/bin/jq-stub" <<'EOF'
 #!/usr/bin/env python3
 import json
@@ -68,6 +99,26 @@ if "-s" in args:
         required.add(root + "/files/dashboard.htpasswd")
     if pairs.get("bouncer") == "copied":
         required.add(root + "/files/crowdsec-bouncer-key")
+    label = pairs.get("label", "")
+    backup_root = pairs.get("backup_root", "")
+    archive_info = pairs.get("archive_info", "")
+    if label and backup_root and archive_info:
+        required.update({
+            backup_root + "/backup.info",
+            backup_root + "/backup.info.copy",
+            backup_root + "/" + label + "/backup.manifest",
+            backup_root + "/" + label + "/backup.manifest.copy",
+            archive_info,
+            archive_info + ".copy",
+        })
+    program = " ".join(args)
+    if "message_type" in program:
+        for item in values:
+            if (item.get("message_type") == "node" or item.get("struct_type") == "node") and item.get("type") == "file":
+                path = item.get("path")
+                if path:
+                    print(path)
+        sys.exit(0)
     if required <= paths:
         sys.exit(0)
     sys.exit(1)
@@ -77,6 +128,12 @@ if args and args[0] == "length":
     sys.exit(0)
 if ".dump_file" in args:
     print(json.load(open(path))["dump_file"])
+    sys.exit(0)
+if ".pgbackrest_label" in args:
+    print(json.load(open(path)).get("pgbackrest_label", ""))
+    sys.exit(0)
+if ".pgbackrest_type" in args:
+    print(json.load(open(path)).get("pgbackrest_type", ""))
     sys.exit(0)
 if args and args[0] == "-r" and len(args) > 1 and args[1].split()[0] in (
         ".acme", ".dashboard_htpasswd", ".crowdsec_bouncer_key"):
@@ -101,7 +158,9 @@ if "--arg" in args:
               and value.get("acme", "absent") in ("copied", "absent")
               and value.get("dashboard_htpasswd", "absent") in ("copied", "absent")
               and value.get("crowdsec_bouncer_key", "absent") in ("copied", "absent")
-              and isinstance(value.get("dump_file"), str) else 1)
+              and isinstance(value.get("dump_file"), str)
+              and isinstance(value.get("pgbackrest_label"), str)
+              and value.get("pgbackrest_type") in ("full", "diff") else 1)
 sys.exit(1)
 EOF
     chmod 755 "${root}/bin/jq-stub"
@@ -109,6 +168,32 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "${STUB_LOG}"
+fixture_wal_payload() {
+    python3 - "$1" <<'PY'
+import struct
+import sys
+
+name = sys.argv[1]
+timeline = int(name[0:8], 16)
+header = struct.pack("<HHIQI", 0xD122, 0x0002, timeline, 0, 0)
+header += b"\x00\x00\x00\x00"
+header += struct.pack("<QII", 1, 16 * 1024 * 1024, 8192)
+sys.stdout.buffer.write(header + f"fixture-wal-{name}".encode())
+PY
+}
+fixture_wal_next() {
+    local wal="$1" size=$((16 * 1024 * 1024))
+    local timeline=$((16#${wal:0:8})) major=$((16#${wal:8:8})) minor=$((16#${wal:16:8}))
+    minor=$((minor + 1))
+    if (( minor > 0xFFFFFFFF / size )); then
+        major=$((major + 1))
+        minor=0
+    fi
+    printf '%08X%08X%08X\n' "${timeline}" "${major}" "${minor}"
+}
+fixture_wal_sha1() {
+    fixture_wal_payload "$1" | sha1sum | awk '{print $1}'
+}
 daily_backup=0
 backup_rc=0
 if [[ "${1:-}" == forget || "${1:-}" == prune ]]; then
@@ -138,25 +223,137 @@ if [[ "$*" == *" ls --json "* ]]; then
     if [[ "${STUB_LS_RC:-0}" -ne 0 ]]; then
         exit "${STUB_LS_RC}"
     fi
+    emit_ls_node() {
+        local path="$1"
+        if [[ "${STUB_LS_SPACED:-0}" -eq 1 ]]; then
+            printf '{"message_type": "node", "struct_type": "node", "type": "file", "path": "%s"}\n' "${path}"
+        else
+            printf '{"message_type":"node","struct_type":"node","type":"file","path":"%s"}\n' "${path}"
+        fi
+    }
+    printf '%s\n' '{"message_type":"snapshot","struct_type":"snapshot","paths":["/backup/pgbackrest","/backup/preparations/fixture-preparation"]}'
     if [[ "${STUB_LS_MISSING_MANIFEST:-0}" -eq 1 ]]; then
-        printf '%s\n' '{"path":"/backup/pgbackrest/backup-manifest.json"}'
+        emit_ls_node "/backup/pgbackrest/backup-manifest.json"
     else
-        printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/backup-manifest.json"}'
+        emit_ls_node "/backup/preparations/fixture-preparation/backup-manifest.json"
     fi
     [[ "${STUB_LS_MISSING_DUMP:-0}" -eq 1 ]] ||
-        printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/dumps/sjv-20261126T120000Z.dump"}'
+        emit_ls_node "/backup/preparations/fixture-preparation/dumps/sjv-20261126T120000Z.dump"
     [[ "${STUB_LS_MISSING_RUNTIME:-0}" -eq 1 ]] ||
-        printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/files/runtime.env"}'
+        emit_ls_node "/backup/preparations/fixture-preparation/files/runtime.env"
     if [[ -n "${STUB_LS_COPIED_FILES:-}" ]]; then
         [[ "${STUB_LS_MISSING_PATH:-}" == acme ]] ||
-            printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/files/acme.json"}'
+            emit_ls_node "/backup/preparations/fixture-preparation/files/acme.json"
         [[ "${STUB_LS_MISSING_PATH:-}" == htpasswd ]] ||
-            printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/files/dashboard.htpasswd"}'
+            emit_ls_node "/backup/preparations/fixture-preparation/files/dashboard.htpasswd"
         [[ "${STUB_LS_MISSING_PATH:-}" == bouncer ]] ||
-            printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/files/crowdsec-bouncer-key"}'
+            emit_ls_node "/backup/preparations/fixture-preparation/files/crowdsec-bouncer-key"
         [[ "${STUB_LS_MISSING_PATH:-}" == app-kek ]] ||
-            printf '%s\n' '{"path":"/backup/preparations/fixture-preparation/files/app-kek"}'
+            emit_ls_node "/backup/preparations/fixture-preparation/files/app-kek"
     fi
+    if [[ "${STUB_LS_MISSING_PGBACKREST_BACKUP:-0}" -ne 1 ]]; then
+        emit_ls_node "/backup/pgbackrest/backup/sjv/backup.info"
+        emit_ls_node "/backup/pgbackrest/backup/sjv/backup.info.copy"
+        emit_ls_node "/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest"
+        emit_ls_node "/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest.copy"
+    fi
+    emit_ls_node "/backup/pgbackrest/archive/sjv/archive.info"
+    emit_ls_node "/backup/pgbackrest/archive/sjv/archive.info.copy"
+    if [[ "${STUB_LS_MISSING_WAL:-0}" -ne 1 ]]; then
+        wal_archive_id="19-1"
+        wal_current="${STUB_WAL_START:-000000010000000000000001}"
+        wal_stop="${STUB_WAL_STOP:-000000010000000000000002}"
+        wal_guard=0
+        if [[ "${STUB_LS_WAL_WRONG_ARCHIVE:-0}" -eq 1 ]]; then
+            wal_archive_id="19-2"
+        fi
+        if [[ "${wal_current:0:8}" != "${wal_stop:0:8}" || "${wal_current}" > "${wal_stop}" ]]; then
+            for wal_current in "${STUB_WAL_START:-000000010000000000000001}" "${STUB_WAL_STOP:-000000010000000000000002}"; do
+                wal_sha="$(fixture_wal_sha1 "${wal_current}")"
+                emit_ls_node "/backup/pgbackrest/archive/sjv/${wal_archive_id}/${wal_current:0:16}/${wal_current}-${wal_sha}.gz"
+            done
+            wal_stop=""
+        fi
+        while [[ -n "${wal_stop}" ]]; do
+            wal_guard=$((wal_guard + 1))
+            [[ "${wal_guard}" -le 32 ]] || exit 1
+            if [[ "${wal_current}" != "${STUB_LS_MISSING_WAL_SEGMENT:-}" ]]; then
+                wal_sha="$(fixture_wal_sha1 "${wal_current}")"
+                if [[ "${STUB_LS_WAL_BAD_SHA1:-0}" -eq 1 ]]; then
+                    wal_sha="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                fi
+                wal_path="/backup/pgbackrest/archive/sjv/${wal_archive_id}/${wal_current:0:16}/${wal_current}-${wal_sha}.gz"
+                if [[ "${STUB_LS_WAL_BAD_NAME:-0}" -eq 1 ]]; then
+                    wal_path="/backup/pgbackrest/archive/sjv/19-1/${wal_current:0:16}/${wal_current}-abcd.gz"
+                fi
+                emit_ls_node "${wal_path}"
+            fi
+            [[ "${wal_current}" == "${wal_stop}" ]] && break
+            wal_current="$(fixture_wal_next "${wal_current}")"
+        done
+        if [[ -n "${STUB_LS_EXTRA_WAL:-}" ]]; then
+            wal_sha="$(fixture_wal_sha1 "${STUB_LS_EXTRA_WAL}")"
+            emit_ls_node "/backup/pgbackrest/archive/sjv/19-1/${STUB_LS_EXTRA_WAL:0:16}/${STUB_LS_EXTRA_WAL}-${wal_sha}.gz"
+        fi
+    fi
+    exit 0
+fi
+if [[ "$*" == *" dump "* ]]; then
+    dump_path="${@: -1}"
+    dump_label="20261126-120000F"
+    dump_copy_label="${dump_label}"
+    dump_type="full"
+    dump_copy_type="full"
+    dump_start="${STUB_WAL_START:-000000010000000000000001}"
+    dump_copy_start="${dump_start}"
+    dump_stop="${STUB_WAL_STOP:-000000010000000000000002}"
+    dump_copy_stop="${dump_stop}"
+    dump_lsn_start="${STUB_WAL_LSN_START:-0/1000028}"
+    dump_copy_lsn_start="${dump_lsn_start}"
+    dump_lsn_stop="${STUB_WAL_LSN_STOP:-0/2000028}"
+    dump_copy_lsn_stop="${dump_lsn_stop}"
+    [[ "${STUB_DUMP_LABEL_MISMATCH:-0}" -eq 1 ]] && dump_label="20261126-130000F" && dump_copy_label="${dump_label}"
+    [[ "${STUB_DUMP_INFO_COPY_MISMATCH:-0}" -eq 1 ]] && dump_copy_label="20261126-130000F"
+    [[ "${STUB_DUMP_MANIFEST_COPY_TYPE:-}" == diff ]] && dump_copy_type="diff"
+    [[ "${STUB_DUMP_MANIFEST_COPY_START:-0}" -eq 1 ]] && dump_copy_start="000000010000000000000003"
+    [[ "${STUB_DUMP_MANIFEST_COPY_STOP:-0}" -eq 1 ]] && dump_copy_stop="000000010000000000000004"
+    [[ "${STUB_DUMP_OMIT_LSN:-0}" -eq 1 ]] && dump_lsn_start="" && dump_lsn_stop=""
+    archive_db_id="1"
+    archive_copy_db_id="1"
+    [[ "${STUB_DUMP_ARCHIVE_COPY_MISMATCH:-0}" -eq 1 ]] && archive_copy_db_id="2"
+    case "${dump_path}" in
+        /backup/pgbackrest/backup/sjv/backup.info)
+            printf '[backup:current]\n%s={"backup-type":"full"}\n\n[db]\ndb-id=1\ndb-system-id=1\ndb-version="19"\n' "${dump_label}"
+            ;;
+        /backup/pgbackrest/backup/sjv/backup.info.copy)
+            printf '[backup:current]\n%s={"backup-type":"full"}\n\n[db]\ndb-id=1\ndb-system-id=1\ndb-version="19"\n' "${dump_copy_label}"
+            ;;
+        /backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest)
+            printf '[backup]\nbackup-label="%s"\nbackup-type="%s"\nbackup-archive-start="%s"\nbackup-archive-stop="%s"\n' \
+                "${dump_label}" "${dump_type}" "${dump_start}" "${dump_stop}"
+            if [[ -n "${dump_lsn_start}" && -n "${dump_lsn_stop}" ]]; then
+                printf 'backup-lsn-start="%s"\nbackup-lsn-stop="%s"\n' "${dump_lsn_start}" "${dump_lsn_stop}"
+            fi
+            ;;
+        /backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest.copy)
+            printf '[backup]\nbackup-label="%s"\nbackup-type="%s"\nbackup-archive-start="%s"\nbackup-archive-stop="%s"\n' \
+                "${dump_copy_label}" "${dump_copy_type}" "${dump_copy_start}" "${dump_copy_stop}"
+            printf 'backup-lsn-start="%s"\nbackup-lsn-stop="%s"\n' "${dump_copy_lsn_start}" "${dump_copy_lsn_stop}"
+            ;;
+        /backup/pgbackrest/archive/sjv/archive.info)
+            printf '[db]\ndb-id=%s\ndb-system-id=1\ndb-version="19"\n' "${archive_db_id}"
+            ;;
+        /backup/pgbackrest/archive/sjv/archive.info.copy)
+            printf '[db]\ndb-id=%s\ndb-system-id=1\ndb-version="19"\n' "${archive_copy_db_id}"
+            ;;
+        /backup/pgbackrest/archive/sjv/*/*/*.gz)
+            wal_file="${dump_path##*/}"
+            fixture_wal_payload "${wal_file%%-*}" | gzip -c
+            ;;
+        *)
+            exit 1
+            ;;
+    esac
     exit 0
 fi
 if [[ "${RESTIC_REPOSITORY:-}" == *@* ]]; then
@@ -191,6 +388,21 @@ fi
 exit 0
 EOF
     chmod 755 "${root}/bin/restic-stub"
+}
+
+backup_write_wal_manifest() {
+    local root="$1" start="$2" stop="$3" lsn_start="$4" lsn_stop="$5"
+    cat > "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest" <<EOF
+[backup]
+backup-label="20261126-120000F"
+backup-type="full"
+backup-archive-start="${start}"
+backup-archive-stop="${stop}"
+backup-lsn-start="${lsn_start}"
+backup-lsn-stop="${lsn_stop}"
+EOF
+    cp -- "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest" \
+        "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest.copy"
 }
 
 backup_pids_dead() {
@@ -826,7 +1038,7 @@ test_backup_daily_restic_errors() {
         "${root}/backup/preparations/fixture-preparation/files/acme.json" \
         "${root}/backup/preparations/fixture-preparation/files/dashboard.htpasswd" \
         "${root}/backup/preparations/fixture-preparation/files/crowdsec-bouncer-key"
-    printf '%s\n' '{"schema":1,"preparation_id":"fixture-preparation","status":"ready","pgbackrest":"ok","pg_dump":"ok","runtime_config":"ok","wal_archive":"ok","app_kek":"copied","acme":"copied","dashboard_htpasswd":"copied","crowdsec_bouncer_key":"copied","dump_file":"sjv-20261126T120000Z.dump"}' \
+    printf '%s\n' '{"schema":1,"preparation_id":"fixture-preparation","status":"ready","pgbackrest":"ok","pgbackrest_label":"20261126-120000F","pgbackrest_type":"full","pg_dump":"ok","runtime_config":"ok","wal_archive":"ok","app_kek":"copied","acme":"copied","dashboard_htpasswd":"copied","crowdsec_bouncer_key":"copied","dump_file":"sjv-20261126T120000Z.dump"}' \
         > "${root}/backup/preparations/fixture-preparation/backup-manifest.json"
     chmod 600 "${root}/backup/preparations/fixture-preparation/backup-manifest.json"
     backup_env "${root}" 0 0
@@ -853,6 +1065,384 @@ test_backup_daily_restic_errors() {
     t_check "failed verification preserves last-restorable" \
         bash -c '[[ "$1" -ne 0 ]] && cmp -s "$2" "$3"' _ \
             "${T_RC}" "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-complete-pgbackrest"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a complete snapshot with pgBackRest metadata is accepted" \
+        bash -c '[[ "$1" -eq 0 ]] && grep -q "\"status\":\"ok\"" "$2" && grep -q "\"pgbackrest_label\":\"20261126-120000F\"" "$3"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-missing-pgbackrest-backup"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_MISSING_PGBACKREST_BACKUP=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot without the pgBackRest backup is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-missing-wal"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_MISSING_WAL=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot missing the required WAL range is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-label-mismatch"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_LABEL_MISMATCH=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot whose pgBackRest label does not match is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-preserve-after-pgbackrest-check"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_MISSING_PGBACKREST_BACKUP=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "failed pgBackRest snapshot check preserves last-restorable" \
+        bash -c '[[ "$1" -ne 0 ]] && cmp -s "$2" "$3"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-spaced-ls-json"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_SPACED=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "restic ls JSON with spaces after colons is accepted" \
+        bash -c '[[ "$1" -eq 0 ]] && grep -q "\"status\":\"ok\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json"
+
+    root="${T_RUN_DIR}/daily-wal-wrong-archive"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_WAL_WRONG_ARCHIVE=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a WAL file under a different valid archive id is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "wrong archive id" <<< "$2" && grep -q "\"status\":\"failed\"" "$3" && [[ ! -e "$4" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-wal-bad-name"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_WAL_BAD_NAME=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a WAL file with an invalid checksum or name is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "invalid checksum or name" <<< "$2" && grep -q "\"status\":\"failed\"" "$3" && [[ ! -e "$4" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-missing-wal-reason"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_MISSING_WAL=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a missing WAL segment is reported separately" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "missing segment" <<< "$2"' _ \
+            "${T_RC}" "${T_OUT}"
+
+    root="${T_RUN_DIR}/daily-manifest-copy-mismatch"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_MANIFEST_COPY_TYPE=diff \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent backup.manifest.copy type is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-manifest-copy-archive"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_MANIFEST_COPY_START=1 STUB_DUMP_MANIFEST_COPY_STOP=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent backup.manifest.copy archive range is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-info-copy-mismatch"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_INFO_COPY_MISMATCH=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent backup.info.copy label is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-preserve-after-copy-mismatch"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_MANIFEST_COPY_TYPE=diff \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "failed metadata copy check preserves last-restorable" \
+        bash -c '[[ "$1" -ne 0 ]] && cmp -s "$2" "$3"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-local-manifest-copy"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    cat > "${root}/backup/pgbackrest/backup/sjv/20261126-120000F/backup.manifest.copy" <<'EOF'
+[backup]
+backup-label="20261126-120000F"
+backup-type="diff"
+backup-archive-start="000000010000000000000001"
+backup-archive-stop="000000010000000000000002"
+backup-lsn-start="0/1000028"
+backup-lsn-stop="0/2000028"
+EOF
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent local backup.manifest.copy is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"skipped-invalid-preparation\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json"
+    t_check "inconsistent local metadata preserves last-restorable" \
+        cmp -s "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-local-info-copy"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    printf '%s\n' '[backup:current]' '20261126-130000F={"backup-type":"full"}' \
+        > "${root}/backup/pgbackrest/backup/sjv/backup.info.copy"
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent local backup.info.copy is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"skipped-invalid-preparation\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json"
+    t_check "inconsistent local backup.info copy preserves last-restorable" \
+        cmp -s "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-wal-bad-sha1"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_WAL_BAD_SHA1=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a WAL file whose SHA1 suffix does not match its content is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "sha1 mismatch" <<< "$2" && grep -q "\"status\":\"failed\"" "$3" && [[ ! -e "$4" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-preserve-after-bad-sha1"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_WAL_BAD_SHA1=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "failed WAL SHA1 check preserves last-restorable" \
+        bash -c '[[ "$1" -ne 0 ]] && cmp -s "$2" "$3"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-preserve-after-wrong-archive"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_WAL_WRONG_ARCHIVE=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "failed archive ID check preserves last-restorable" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "wrong archive id" <<< "$2" && cmp -s "$3" "$4"' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-archive-copy-mismatch"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_ARCHIVE_COPY_MISMATCH=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent snapshot archive.info.copy is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"failed\"" "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json" \
+            "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-preserve-after-archive-copy"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_DUMP_ARCHIVE_COPY_MISMATCH=1 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "failed archive.info copy check preserves last-restorable" \
+        bash -c '[[ "$1" -ne 0 ]] && cmp -s "$2" "$3"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-local-archive-copy"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    printf '%s\n' '[db]' 'db-id=2' 'db-system-id=1' 'db-version="19"' \
+        > "${root}/backup/pgbackrest/archive/sjv/archive.info.copy"
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an inconsistent local archive.info.copy is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "\"status\":\"skipped-invalid-preparation\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json"
+    t_check "inconsistent local archive.info copy preserves last-restorable" \
+        cmp -s "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
+
+    root="${T_RUN_DIR}/daily-complete-wal-range"
+    backup_prepare_tree "${root}"
+    backup_write_wal_manifest "${root}" \
+        "000000010000000000000001" "000000010000000000000003" "0/1000028" "0/3000028"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=000000010000000000000001 STUB_WAL_STOP=000000010000000000000003 \
+        STUB_WAL_LSN_START=0/1000028 STUB_WAL_LSN_STOP=0/3000028 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot with the complete WAL range is accepted" \
+        bash -c '[[ "$1" -eq 0 ]] && grep -q "\"status\":\"ok\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json"
+
+    root="${T_RUN_DIR}/daily-missing-middle-wal"
+    backup_prepare_tree "${root}"
+    backup_write_wal_manifest "${root}" \
+        "000000010000000000000001" "000000010000000000000003" "0/1000028" "0/3000028"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=000000010000000000000001 STUB_WAL_STOP=000000010000000000000003 \
+        STUB_WAL_LSN_START=0/1000028 STUB_WAL_LSN_STOP=0/3000028 \
+        STUB_LS_MISSING_WAL_SEGMENT=000000010000000000000002 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot missing a middle WAL segment is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "missing segment" <<< "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-preserve-after-missing-middle-wal"
+    backup_prepare_tree "${root}"
+    backup_write_wal_manifest "${root}" \
+        "000000010000000000000001" "000000010000000000000003" "0/1000028" "0/3000028"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=000000010000000000000001 STUB_WAL_STOP=000000010000000000000003 \
+        STUB_WAL_LSN_START=0/1000028 STUB_WAL_LSN_STOP=0/3000028 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a complete WAL range creates last-restorable before a missing middle segment" \
+        bash -c '[[ "$1" -eq 0 ]] && grep -q "\"status\":\"ok\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-last-restorable.json"
+    cp -- "${root}/state/sjv-backup-last-restorable.json" "${root}/last-restorable-before"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=000000010000000000000001 STUB_WAL_STOP=000000010000000000000003 \
+        STUB_WAL_LSN_START=0/1000028 STUB_WAL_LSN_STOP=0/3000028 \
+        STUB_LS_MISSING_WAL_SEGMENT=000000010000000000000002 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a later snapshot missing a middle WAL segment is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "missing segment" <<< "$2"' _ \
+            "${T_RC}" "${T_OUT}"
+    t_check "missing middle WAL preserves last-restorable" \
+        cmp -s "${root}/state/sjv-backup-last-restorable.json" "${root}/last-restorable-before"
+
+    root="${T_RUN_DIR}/daily-missing-first-wal"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_MISSING_WAL_SEGMENT=000000010000000000000001 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot missing the first WAL segment is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "missing segment" <<< "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-missing-last-wal"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" STUB_LS_MISSING_WAL_SEGMENT=000000010000000000000002 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a snapshot missing the last WAL segment is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "missing segment" <<< "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-wal-wrong-order"
+    backup_prepare_tree "${root}"
+    backup_write_wal_manifest "${root}" \
+        "000000010000000000000002" "000000010000000000000001" "0/2000028" "0/1000028"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=000000010000000000000002 STUB_WAL_STOP=000000010000000000000001 \
+        STUB_WAL_LSN_START=0/2000028 STUB_WAL_LSN_STOP=0/1000028 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a WAL range in the wrong order is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "backup-lsn-start is after backup-lsn-stop" <<< "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-wal-invalid-range"
+    backup_prepare_tree "${root}"
+    backup_write_wal_manifest "${root}" \
+        "000000010000000000000001" "000000010000000000000002" "0/1000028" "0/3000028"
+    backup_env "${root}" 0 0
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_LSN_STOP=0/3000028 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "an invalid WAL range is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "archive names do not match backup LSN" <<< "$2" && [[ ! -e "$3" ]]' _ \
+            "${T_RC}" "${T_OUT}" "${root}/state/sjv-backup-last-restorable.json"
+
+    root="${T_RUN_DIR}/daily-wal-log-transition"
+    backup_prepare_tree "${root}"
+    backup_write_wal_manifest "${root}" \
+        "0000000100000000000000FF" "000000010000000100000000" "0/FF000028" "1/28"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=0000000100000000000000FF STUB_WAL_STOP=000000010000000100000000 \
+        STUB_WAL_LSN_START=0/FF000028 STUB_WAL_LSN_STOP=1/28 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a WAL range that crosses a log boundary is accepted" \
+        bash -c '[[ "$1" -eq 0 ]] && grep -q "\"status\":\"ok\"" "$2"' _ \
+            "${T_RC}" "${root}/state/sjv-backup-daily.json"
+
+    root="${T_RUN_DIR}/daily-wal-timeline-transition"
+    backup_prepare_tree "${root}"
+    backup_env "${root}" 0 0
+    t_run env "${BACKUP_ENV[@]}" bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    saved="$(cat "${root}/state/sjv-backup-last-restorable.json")"
+    backup_write_wal_manifest "${root}" \
+        "000000010000000000000001" "000000020000000000000002" "0/1000028" "0/2000028"
+    : > "${root}/daily-snapshot"
+    t_run env "${BACKUP_ENV[@]}" \
+        STUB_WAL_START=000000010000000000000001 STUB_WAL_STOP=000000020000000000000002 \
+        STUB_WAL_LSN_START=0/1000028 STUB_WAL_LSN_STOP=0/2000028 \
+        bash "${REPO_ROOT}/backup/sjv-backup.sh" run daily
+    t_check "a WAL range with a timeline change is rejected" \
+        bash -c '[[ "$1" -ne 0 ]] && grep -q "timeline differs" <<< "$2"' _ \
+            "${T_RC}" "${T_OUT}"
+    t_check "failed WAL range check preserves last-restorable" \
+        cmp -s "${root}/state/sjv-backup-last-restorable.json" <(printf '%s\n' "${saved}")
 }
 
 test_backup_state_guards() {

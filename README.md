@@ -4,7 +4,7 @@ Informační systém SJV: sběr odečtů měřidel (wM-Bus), aplikace pro členy
 
 **Výchozí bod pro pokračování práce:** [docs/project-state.md](docs/project-state.md) — co je hotové, otestované, nasazené, co chybí a nejbližší krok.
 
-Stav: etapa **B2** v historickém fázovém označení záloh zůstává; aktuální dlouhodobá práce je etapa A na testovacím VPS. Testovací data se do produkce nepřenášejí. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose, ale deploy je nespouští. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, migrace `0031`, N2 OPEN. Zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`) existuje; collector je izolovaně otestovaný a v Compose startu nenasazený. Produkční aplikační služby v Compose zatím nejsou. Cílová databáze je PostgreSQL 19.0. Aktuální HEAD a evidence: [docs/project-state.md](docs/project-state.md).
+Stav: etapa **B2** v historickém fázovém označení záloh zůstává; aktuální dlouhodobá práce je etapa A na testovacím VPS. Testovací data se do produkce nepřenášejí. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose, ale deploy je nespouští. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, migrace `0031`, lokální příprava, full backup a denní snapshot; N2 OPEN, protože kontrola integrity a obnova chybí. Zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`) existuje; collector je izolovaně otestovaný a v Compose startu nenasazený. Produkční aplikační služby v Compose zatím nejsou. Cílová databáze je PostgreSQL 19.0. Aktuální HEAD a evidence: [docs/project-state.md](docs/project-state.md).
 
 ## Dokumentace
 

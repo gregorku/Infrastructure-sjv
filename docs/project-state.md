@@ -1,10 +1,10 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-20. Aktuální HEAD pracovního stromu před tímto dokumentačním zápisem: `1070a88` (`docs`). Tento dokumentační zápis testy nespouštěl, Docker nespouštěl a na VPS nic neměnil. Výsledky přebírá doložené běhy a uživatelské doložení k 20. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-20. Aktuální HEAD pracovního stromu před tímto dokumentačním zápisem: `7d865d4` (`oprava`). Tento dokumentační zápis testy nespouštěl, Docker nespouštěl a na VPS nic neměnil. Výsledky přebírá doložené běhy a uživatelské doložení k 20. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **IZOLOVANĚ OTESTOVÁNO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO**. Izolovaný PASS není provozní ověření ani nasazení.
 
-Starší záznam kontroly 2026-12-16 níže zůstává historický. Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Historický checkout před E3: `67ef974` (`cursor`). Historický checkout po E3: `97838fd` (`oprava`). Historický checkout po zápisu etap A–D: `1070a88` (`docs`). Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
+Starší záznam kontroly 2026-12-16 níže zůstává historický. Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Historický checkout před E3: `67ef974` (`cursor`). Historický checkout po E3: `97838fd` (`oprava`). Historický checkout po zápisu etap A–D: `1070a88` (`docs`). Historický checkout před tímto zápisem N2: `7d865d4` (`oprava`). Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
 
 ## Evidence 2026-12-20 — testovací data se do produkce nepřenášejí
 
@@ -14,9 +14,35 @@ Historické znění R42 z 19. 12. 2026 zůstává dohledatelné. Požadavek pře
 
 Etapy A–D tím nejsou dokončené. Čistá produkční instalace nezačala. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 
+## Evidence 2026-12-20 — audit N2 a provozní zálohy
+
+Tento zápis je aktuální evidence po statickém auditu N2 a po doložení provozních záloh 20. 12. 2026. Testy, Docker ani VPS tento zápis nespouštěl. Podklady převzal z doložení a ze statického auditu kódu.
+
+Rozlišení:
+
+1. Lokální příprava zálohy vytváří jen `scripts/backup.sh`: pgBackRest backup, PostgreSQL dump a recovery soubory.
+2. Denní Restic snapshot vytváří jen kontejner `sjv-backup`.
+3. `backup-last-restic.json` scheduler neaktualizuje. Prázdné `restic_finished_at` není důkaz selhání ani úspěchu denního Resticu.
+4. `sjv-backup-last-restorable.json` potvrzuje základní kontrolu snapshotu, nikoli ověřenou obnovitelnost.
+5. Skutečná obnova dosud neproběhla a je nutná pro dokončení N2.
+
+Provozní doložení testovacího VPS 20. 12. 2026:
+
+- `backup.sh run` dokončil pgBackRest full backup, dump a recovery soubory.
+- Příprava `20261220T065832Z-3913888-20855`.
+- Label `20261220-075833F`, dump `sjv-20261220T065837Z.dump`.
+- Denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951`.
+- `sjv-backup-last-restorable.json` má `status: ok` a stejné preparation ID.
+- `backup-last-restic.json` zůstalo `{"restic_finished_at":""}`, v souladu se statickým auditem.
+- Po opravě přístupu přes `group_add: "999"` scheduler hlásí denní zálohu `status: ok`.
+
+Otevřené pro dokončení N2: ověření konkrétního pgBackRest backupu a WAL ve snapshotu, `restic check`, `pgbackrest verify`, testovací obnova do samostatného PostgreSQL clusteru, obnova logického dumpu, recovery/PITR a provozní restore runbook se skripty. Obnovitelnost není ověřená.
+
+Detail: [backup-strategy.md](backup-strategy.md#provozní-evidence-20-12-2026) a [operations.md](operations.md#provozní-evidence-záloh-20-12-2026).
+
 ## Evidence 2026-12-20 — K1, zálohy a dlouhodobé etapy A–D
 
-Tento zápis je aktuální evidence po doložení K1 a po potvrzení dlouhodobého postupu. Testy tento zápis nespouštěl.
+Tento zápis zůstává evidencí po doložení K1. Pozdější provozní zálohy jsou v evidenci auditu N2 výše. Testy tento zápis nespouštěl.
 
 | Položka | Stav 20. 12. 2026 |
 | --- | --- |
@@ -26,14 +52,14 @@ Tento zápis je aktuální evidence po doložení K1 a po potvrzení dlouhodobé
 | PostgreSQL | **running**, **healthy** |
 | pgBackRest stanza `sjv` | vytvořená a kontrola úspěšná |
 | WAL archivace | úspěšná |
-| Lokální příprava zálohy | **N2 OPEN**; platná příprava není doložená |
-| Restic záloha a skutečný obsah | úspěšný denní běh s nenulovým obsahem **není doložený** |
-| pgBackRest full backup | **není doložený**. Stanza a WAL archivace full backup nenahrazují |
+| Lokální příprava zálohy | **provozně doložená** 20. 12. 2026: `20261220T065832Z-3913888-20855` |
+| Restic záloha a skutečný obsah | denní snapshot a základní kontrola cest přípravy **doložené**; přítomnost konkrétního pgBackRest backupu a WAL ve snapshotu **není ověřená** |
+| pgBackRest full backup | **doložený** `20261220-075833F`. Stanza a WAL archivace samy full backup nenahrazují |
 | Retenční politika | definovaná v dokumentaci; provozní expire / prune **neověřené** |
-| Kontrola integrity záloh | **není doložená** |
+| Kontrola integrity záloh | **není doložená** (`restic check`, `pgbackrest verify`) |
 | Ověřená obnova databáze | **není doložená** |
-| Postup obnovy po výpadku | izolovaný pgBackRest postup z 20. 11. 2026 zůstává historií; provozní obnova po výpadku **není doložená** |
-| **N2** | **OPEN** |
+| Postup obnovy po výpadku | izolovaný pgBackRest postup z 20. 11. 2026 zůstává historií; provozní restore runbook a skripty **nejsou** |
+| **N2** | **OPEN**. Lokální příprava a denní snapshot evidenci obnovitelnosti nenahrazují |
 | Collector | **NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | Provozní E2E celého sběrového řetězce | **PROVOZNĚ NEOVĚŘENO** |
 | Etapa A | probíhá; **není dokončená** |
@@ -41,7 +67,7 @@ Tento zápis je aktuální evidence po doložení K1 a po potvrzení dlouhodobé
 | Etapa C produkční nasazení | **NEPROVEDENO**; produkční VPS neidentifikované |
 | Etapa D vývoj na testu po produkci | **NEZAČALO**; produkční přechod ještě nenastal |
 
-Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Izolovaný PASS **není** provozní ověření celého sběrového řetězce.
+Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Doložený full backup, dump a denní snapshot **neznamenají** ověřenou obnovitelnost. Izolovaný PASS **není** provozní ověření celého sběrového řetězce.
 
 Dlouhodobý postup je [R42 a etapy A–D](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad). Historické interní etapy z 15. 12. 2026 níže mají jiný význam.
 
@@ -70,7 +96,7 @@ Tento zápis je aktuální evidence po E3. Tento dokumentační audit testy nesp
 | Provozní E2E na skutečných zařízeních | **PROVOZNĚ NEOVĚŘENO** |
 | Produkční nasazení | **NE** |
 
-Kód E3: `9844441` (`colector`). Oprava fixture: `97838fd` (`oprava`). Collector zůstává mimo `compose.yml` a `deploy.sh`. Historický další krok po E3 byl E6/K1. Aktuální doložení K1, stanza, WAL a N2 OPEN je v evidenci výše. N1 diagnostika je doložená 15. 12. 2026.
+Kód E3: `9844441` (`colector`). Oprava fixture: `97838fd` (`oprava`). Collector zůstává mimo `compose.yml` a `deploy.sh`. Historický další krok po E3 byl E6/K1. Aktuální doložení záloh a N2 OPEN je v evidenci auditu N2 výše. N1 diagnostika je doložená 15. 12. 2026.
 
 ## Evidence 2026-12-19 — R42 testovací VPS a produkční přenos
 
@@ -79,7 +105,7 @@ Schválené architektonické rozhodnutí [R42](decisions.md): aktuální VPS `sj
 | Položka | Stav |
 | --- | --- |
 | **R42** zápis rozhodnutí | **HOTOVO v dokumentaci** |
-| Sběrná část ověřená na testovacím VPS | **ČÁSTEČNĚ / nekompletní**. Izolované testy schématu a MQTT collectoru 19. 12. 2026 prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026. K1 testovací PostgreSQL, migrace `0031`, 91 uživatelských tabulek, healthy PostgreSQL, stanza `sjv` a WAL archivace jsou doložené 20. 12. 2026. Nasazený collector, worker, E2E, plná záloha a ověřená obnova zůstávají otevřené. N2 je OPEN. Aktuální stav je v evidenci K1 výše |
+| Sběrná část ověřená na testovacím VPS | **ČÁSTEČNĚ / nekompletní**. Izolované testy schématu a MQTT collectoru 19. 12. 2026 prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026. K1 testovací PostgreSQL, migrace `0031`, 91 uživatelských tabulek, healthy PostgreSQL, stanza `sjv` a WAL archivace jsou doložené 20. 12. 2026. Lokální příprava, full backup a denní snapshot jsou doložené 20. 12. 2026. Nasazený collector, worker, E2E, kontrola integrity a ověřená obnova zůstávají otevřené. N2 je OPEN. Aktuální stav je v evidenci auditu N2 výše |
 | Produkční VPS identifikované a založené | **NE** |
 | Řízený přenos dat test → produkce | historický požadavek R42 z 19. 12. 2026; **nahrazený** 20. 12. 2026. Testovací data se do produkce nepřenášejí |
 | Produkční secrets / účty / zálohy / monitoring | **NEZALOŽENO** |
@@ -185,8 +211,9 @@ Informační systém SJV: sběr Wireless M-Bus odečtů (ESP32 a další koncent
 **B2** — v repozitáři existuje implementace lokální přípravy záloh (`scripts/backup.sh`) a trvalého Restic plánovače (`sjv-backup`).
 To **neznamená** provozně dokončené zálohování:
 
-- úspěšný provozní denní Restic běh na VPS **není ověřen** (report 2. 12. 2026: selhání, 0 souborů; stav k 15. 12. 2026 bez nového provozního důkazu);
-- obnovitelnost zálohy na VPS **není ověřena**. Doložení 20. 12. 2026: stanza `sjv` a WAL archivace úspěšné; plná záloha a obnova nedoložené; N2 OPEN.
+- historický report 2. 12. 2026: selhání denního Resticu, 0 souborů; stav k 15. 12. 2026 bez nového provozního důkazu;
+- doložení 20. 12. 2026: lokální příprava, full backup `20261220-075833F` a denní snapshot po opravě GID 999;
+- obnovitelnost zálohy na VPS **není ověřena**. N2 zůstává OPEN. Detail je v evidenci auditu N2 výše.
 
 **B1b** = historický Traefik/CrowdSec základ (jen historie, ne popis „teď“).
 
@@ -234,12 +261,12 @@ Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto 
 
 - Čtyři Docker sítě: `sjv-proxy`, `sjv-internal`, `sjv-mqtt`, `sjv-egress`.
 - Edge: Traefik (file provider, bez `docker.sock`) + CrowdSec.
-- Data: PostgreSQL 19.0 + pgBackRest 2.60.1 — Compose ano; **`deploy.sh` nespouští**. Doložení 20. 12. 2026: na testovacím VPS **running**, **healthy**; migrace `0031`; 91 uživatelských tabulek; stanza `sjv` a WAL archivace úspěšné. Plná záloha a ověřená obnova doložené nejsou.
+- Data: PostgreSQL 19.0 + pgBackRest 2.60.1 — Compose ano; **`deploy.sh` nespouští**. Doložení 20. 12. 2026: na testovacím VPS **running**, **healthy**; migrace `0031`; 91 uživatelských tabulek; stanza `sjv` a WAL archivace úspěšné; lokální příprava a full backup doložené. Ověřená obnova doložená není.
 - MQTT: Mosquitto 2.1.2 Alpine — Compose + conf + dynsec; **`deploy.sh` nespouští**; K3 interní healthy; **K4** veřejný TLS/Dynsec healthcheck OTESTOVÁNO (`sjv-mqtt.serveftp.org:8883`).
 - Aktuální testovací `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` → `45.83.105.123` (R42; historické `mqtt.sjv.serveftp.org` se nepřekládá). Runtime na VPS: hodnota nastavena (K4.3). Izolované MQTT testy collectoru 19. 12. 2026 prošly. ESP / provozní collector / E2E telegramy **neověřeny**. Produkční hostname po přenosu není přiřazené.
 - Záloha A (VPS): `/docker-data/backups/infrastructure-sjv` — příprava + pgBackRest.
   Záloha B (PC): Restic → `rest-server` na `domaPcServer` (návrh E5/E6).
-  **Snapshot ≠ úspěšná záloha; obnova na VPS/PC neověřena.**
+  Doložení 20. 12. 2026: denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a základní kontrola cest přípravy. **Snapshot ≠ úspěšná záloha; `last-restorable` ≠ ověřená obnovitelnost; obnova na VPS/PC neověřena.**
 - Aplikace: zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`); collector je ve zdrojovém kódu, izolované MQTT testy 19. 12. 2026 prošly a v provozu není nasazený. **Žádný** produkční backend/collector/web Compose. `compose/60-collector.yml` není v `compose.yml`.
 - Git remote v tomto checkoutu: `origin` `git@github.com:gregorku/Infrastructure-sjv.git`.
 

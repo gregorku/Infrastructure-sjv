@@ -282,8 +282,8 @@ Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evi
 | | A — VPS | B — PC server |
 | --- | --- | --- |
 | Umístění | `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR`) | `domaPcServer` + append-only `rest-server` (E5/E6) |
-| Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*` |
-| Neověřeno | provozní denní úspěch; plná záloha; ověřená obnova. Doložení 20. 12. 2026: stanza `sjv` a WAL archivace úspěšné; N2 OPEN | LAN IP/porty; živý přenos; obnova |
+| Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty. Doložení 20. 12. 2026: lokální příprava, full backup `20261220-075833F`, dump, stanza `sjv` a WAL archivace | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*`; denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` |
+| Neověřeno | přítomnost pgBackRest backupu a WAL ve snapshotu; `restic check`; `pgbackrest verify`; ověřená obnova; N2 OPEN | LAN IP/porty; obnova ze vzdálené kopie |
 
 Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.md), [operations.md](operations.md).
 
