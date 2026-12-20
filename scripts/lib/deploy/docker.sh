@@ -6,6 +6,10 @@
 # Dynsec bootstrap may call docker_mosquitto_passwd_u (network-none,
 # read-only, digest-pinned mosquitto_passwd -U). Nothing here removes a
 # network, a volume or another project.
+# The N2 restore test may call the docker_n2_* helpers below. Those helpers
+# inspect the live PostgreSQL container read-only and create or remove only
+# containers named sjv-n2-restore-* or sjv-n2-dump-*. They do not change the
+# production service allow-list.
 
 docker_require_managed_name() {
     case "$1" in
@@ -276,4 +280,240 @@ docker_compose_config() {
         --project-directory "${STACK_DIR}" \
         -f "${STACK_DIR}/compose.yml" \
         config
+}
+
+# --- N2 one-shot restore test ------------------------------------------------
+# Live PostgreSQL stays outside docker_require_service. These helpers never
+# mount the live PGDATA and never mount the pgBackRest repository writable.
+# Callers must source scripts/lib/restore/n2.sh first.
+# The names below are defined by that library or by restore-test.sh.
+# shellcheck disable=SC2154
+
+docker_n2_require_test_container() {
+    local name="$1" run_id="$2"
+    n2_container_name_valid "${name}" "${run_id}" \
+        || fail "Refusing Docker container ${name}."
+}
+
+docker_n2_require_work_path() {
+    local path="$1" run_id="$2" root=""
+    root="$(n2_work_root "${run_id}")" || fail "Invalid N2 run id."
+    [[ "${path}" == "${root}" || "${path}" == "${root}/"* ]] \
+        || fail "N2 path is outside the run directory."
+    [[ "${path}" != *..* ]] || fail "N2 path is unsafe."
+    [[ "${path}" != "${POSTGRES_DIR}" && "${path}" != "${POSTGRES_DIR}/"* ]] \
+        || fail "N2 path must not be the live PostgreSQL directory."
+    [[ "${path}" != "${BACKUP_LOCAL_DIR}/pgbackrest" && "${path}" != "${BACKUP_LOCAL_DIR}/pgbackrest/"* ]] \
+        || fail "N2 path must not be the pgBackRest repository."
+}
+
+docker_n2_live_inspect() {
+    docker inspect -f '{{.Id}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Image}}' \
+        "${POSTGRES_CONTAINER}"
+}
+
+docker_n2_live_ports() {
+    docker port "${POSTGRES_CONTAINER}"
+}
+
+docker_n2_image_id() {
+    docker image inspect -f '{{.Id}}' "${N2_IMAGE}"
+}
+
+docker_n2_live_version() {
+    case "$1" in
+        postgres)
+            docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" postgres --version
+            ;;
+        pgbackrest)
+            docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" pgbackrest version
+            ;;
+        *)
+            fail "Refusing version command."
+            ;;
+    esac
+}
+
+docker_n2_live_info_json() {
+    docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" \
+        pgbackrest --stanza=sjv info --output=json
+}
+
+docker_n2_sql() {
+    local target="$1" name="$2" port="$3" query_id="$4" sql="" user="" db=""
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    case "${query_id}" in
+        version) sql="SELECT version()" ;;
+        alembic) sql="SELECT version_num FROM alembic_version" ;;
+        tables) sql="$(n2_table_count_sql)" ;;
+        recovery) sql="SELECT pg_is_in_recovery()" ;;
+        archive_mode) sql="SELECT current_setting('archive_mode')" ;;
+        port) sql="SELECT current_setting('port')" ;;
+        *) fail "Refusing SQL query." ;;
+    esac
+    case "${target}" in
+        live)
+            [[ "${name}" == "${POSTGRES_CONTAINER}" && "${port}" == "5432" ]] \
+                || fail "Refusing live SQL target."
+            ;;
+        restore|dump)
+            docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+            if [[ "${target}" == restore ]]; then
+                [[ "${port}" == "${N2_RESTORE_PORT}" ]] || fail "Refusing restore SQL port."
+            else
+                [[ "${port}" == "5432" ]] || fail "Refusing dump SQL port."
+            fi
+            ;;
+        *)
+            fail "Refusing SQL target."
+            ;;
+    esac
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc "${sql}"
+}
+
+docker_n2_restore_backup() {
+    local name="$1" pgdata="$2" repo="$3"
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    docker_n2_require_work_path "${pgdata}" "${N2_RUN_ID}"
+    [[ "${repo}" == "${BACKUP_LOCAL_DIR}/pgbackrest" ]] \
+        || fail "N2 restore repository path is not the project repository."
+    [[ -d "${pgdata}" && ! -L "${pgdata}" ]] || fail "N2 restore directory is missing."
+    [[ -d "${repo}" && ! -L "${repo}" ]] || fail "pgBackRest repository is missing."
+    # Keep the container after exit. Cleanup, not --rm, owns removal so an
+    # interrupt during restore still leaves a labeled container to verify.
+    docker run -d \
+        --name "${name}" \
+        --network none \
+        --user 999:999 \
+        --label "${N2_LABEL_KEY}=1" \
+        --label "${N2_RUN_LABEL_KEY}=${N2_RUN_ID}" \
+        -v "${pgdata}:/var/lib/postgresql" \
+        -v "${repo}:/backup/pgbackrest:ro" \
+        --entrypoint pgbackrest \
+        "${N2_IMAGE}" \
+        --stanza=sjv \
+        --pg1-path=/var/lib/postgresql/19/docker \
+        --set=20261220-120257F \
+        --type=immediate \
+        restore >/dev/null
+    local _attempt status="" code=""
+    for _attempt in $(seq 1 3600); do
+        status="$(docker inspect -f '{{.State.Status}}' "${name}")"
+        if [[ "${status}" == "exited" || "${status}" == "dead" ]]; then
+            code="$(docker inspect -f '{{.State.ExitCode}}' "${name}")"
+            [[ "${code}" == "0" ]] || return 1
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+docker_n2_start_restore() {
+    local name="$1" pgdata="$2" repo="$3"
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    docker_n2_require_work_path "${pgdata}" "${N2_RUN_ID}"
+    [[ "${repo}" == "${BACKUP_LOCAL_DIR}/pgbackrest" ]] \
+        || fail "N2 restore repository path is not the project repository."
+    docker run -d \
+        --name "${name}" \
+        --network none \
+        --label "${N2_LABEL_KEY}=1" \
+        --label "${N2_RUN_LABEL_KEY}=${N2_RUN_ID}" \
+        -v "${pgdata}:/var/lib/postgresql" \
+        -v "${repo}:/backup/pgbackrest:ro" \
+        "${N2_IMAGE}" \
+        postgres -c archive_mode=off -c port=55432
+}
+
+docker_n2_start_dump() {
+    local name="$1" pgdata="$2" env_file="$3" dump_file="$4"
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    docker_n2_require_work_path "${pgdata}" "${N2_RUN_ID}"
+    docker_n2_require_work_path "${env_file}" "${N2_RUN_ID}"
+    docker_n2_require_work_path "${dump_file}" "${N2_RUN_ID}"
+    [[ -f "${env_file}" && ! -L "${env_file}" ]] || fail "N2 dump environment file is missing."
+    [[ -f "${dump_file}" && ! -L "${dump_file}" ]] || fail "N2 dump copy is missing."
+    docker run -d \
+        --name "${name}" \
+        --network none \
+        --label "${N2_LABEL_KEY}=1" \
+        --label "${N2_RUN_LABEL_KEY}=${N2_RUN_ID}" \
+        --env-file "${env_file}" \
+        -v "${pgdata}:/var/lib/postgresql" \
+        -v "${dump_file}:/n2/sjv.dump:ro" \
+        "${N2_IMAGE}" \
+        postgres -c archive_mode=off
+}
+
+docker_n2_ready() {
+    local name="$1" port="$2" user="" db=""
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_isready -d "${db}" -U "${user}" -p "${port}" -q
+}
+
+docker_n2_pg_restore() {
+    local name="$1" user="" db=""
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    [[ "${name}" == sjv-n2-dump-"${N2_RUN_ID}" ]] || fail "pg_restore is allowed only in the dump container."
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_restore --no-password --exit-on-error -U "${user}" --dbname="${db}" /n2/sjv.dump
+}
+
+docker_n2_amcheck() {
+    local name="$1" port="$2" user="" db=""
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    if ! docker exec -u postgres -e LC_ALL=C "${name}" sh -c 'command -v pg_amcheck >/dev/null'; then
+        printf '%s\n' unavailable
+        return 0
+    fi
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_amcheck -d "${db}" -U "${user}" -p "${port}"
+}
+
+docker_n2_logs() {
+    local name="$1"
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    docker logs --tail 80 "${name}"
+}
+
+# Removes a container only when its run label matches this test run.
+# Returns 0 only after the owned container is verified gone. A missing
+# container, a foreign label or an inspect error returns 1 and removes nothing
+# that could not be proven to belong to this run.
+docker_n2_remove_owned() {
+    local name="$1" run_id="$2" label="" err="" rc=0
+    docker_n2_require_test_container "${name}" "${run_id}"
+    err="$(docker inspect -f "{{index .Config.Labels \"${N2_RUN_LABEL_KEY}\"}}" "${name}" 2>&1)" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        printf '%s\n' "Cannot verify ${name}: ${err}" >&2
+        return 1
+    fi
+    label="${err}"
+    if [[ "${label}" != "${run_id}" ]]; then
+        printf '%s\n' "Refusing to remove ${name}: run label does not match." >&2
+        return 1
+    fi
+    docker stop --time 20 "${name}" >/dev/null || true
+    docker rm -f "${name}" >/dev/null || return 1
+    rc=0
+    err="$(docker inspect -f '{{.Id}}' "${name}" 2>&1)" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+        printf '%s\n' "Container ${name} is still present after removal." >&2
+        return 1
+    fi
+    if ! grep -qiE 'no such object:|no such container:' <<<"${err}"; then
+        printf '%s\n' "Cannot confirm removal of ${name}: ${err}" >&2
+        return 1
+    fi
+    return 0
 }

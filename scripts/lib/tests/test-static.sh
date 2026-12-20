@@ -93,6 +93,14 @@ static_docker_sh_unexpected_invocations() {
         [[ "${line}" =~ ^[[:space:]]*timeout[[:space:]].*[[:space:]]docker[[:space:]]+exec[[:space:]] ]] && continue
         # Dynsec bootstrap: digest-pinned, network-none mosquitto_passwd -U only.
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+run[[:space:]]+--rm[[:space:]]*(\\[[:space:]]*)?$ ]] && continue
+        # N2 restore test: fixed inspect/run/stop/rm against live read-only
+        # checks and disposable sjv-n2-* containers only.
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+image[[:space:]]+inspect([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+port([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+logs([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+stop([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+rm([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+run[[:space:]]+-d[[:space:]]*(\\[[:space:]]*)?$ ]] && continue
         printf '%s\n' "${line}"
     done < "${file}"
 }
@@ -195,7 +203,7 @@ static_test_forbidden() {
 
     hits="$(static_docker_sh_unexpected_invocations "${REPO_ROOT}/scripts/lib/deploy/docker.sh")"
     if [[ -z "${hits}" ]]; then
-        t_pass "docker.sh only uses inspect, create, exec, restart, compose and mosquitto_passwd run"
+        t_pass "docker.sh only uses inspect, create, exec, restart, compose, mosquitto_passwd run and N2 restore helpers"
     else
         t_fail "docker.sh has an unexpected docker invocation"
         printf '    %s\n' "${hits}"
@@ -610,9 +618,12 @@ static_test_backup_init() {
         bash -c '! printf "%s\n" "$1" | grep -Eq "\\\$[@*]|\\\$\\{?[0-9]"' _ "${body}"
     t_check "compose up remains the only general compose operation" \
         bash -c 'awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "up) ;;" && ! awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "run)"' _ "${docker_sh}"
-    # docker run is allowed only inside docker_mosquitto_passwd_u (dynsec hash).
+    # docker run is allowed only inside docker_mosquitto_passwd_u and the N2 helpers.
     hits="$(awk '
         /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
+        /^docker_n2_restore_backup\(\)/ { in_fn=1 }
+        /^docker_n2_start_restore\(\)/ { in_fn=1 }
+        /^docker_n2_start_dump\(\)/ { in_fn=1 }
         in_fn && /^}/ { in_fn=0 }
         /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
     ' "${docker_sh}")"

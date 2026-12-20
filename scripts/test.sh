@@ -44,6 +44,10 @@ source "${SCRIPT_DIR}/lib/tests/test-backup-local.sh"
 source "${SCRIPT_DIR}/lib/tests/test-dynsec.sh"
 # shellcheck source=scripts/lib/tests/test-dynsec-bootstrap.sh
 source "${SCRIPT_DIR}/lib/tests/test-dynsec-bootstrap.sh"
+# shellcheck source=scripts/lib/restore/n2.sh
+source "${SCRIPT_DIR}/lib/restore/n2.sh"
+# shellcheck source=scripts/lib/tests/test-restore-n2.sh
+source "${SCRIPT_DIR}/lib/tests/test-restore-n2.sh"
 
 T_RUN_DIR=""
 BACKEND_UNIT_TEST="${REPO_ROOT}/app/backend/tests/isolated-backend-unit-test.sh"
@@ -157,6 +161,7 @@ main() {
     export TMPDIR="${T_RUN_DIR}/tmp"
 
     run_static_tests
+    run_restore_n2_tests
     run_env_lib_tests
     run_script_tests
     run_infra_tests
