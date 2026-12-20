@@ -10,6 +10,10 @@
 # inspect the live PostgreSQL container read-only and create or remove only
 # containers named sjv-n2-restore-* or sjv-n2-dump-*. They do not change the
 # production service allow-list.
+# The N4 snapshot restore test may call the docker_n4_* helpers below. Those
+# helpers read the Restic repository through a one-shot sjv-backup container
+# and create or remove only containers named sjv-n4-restic-*, sjv-n4-restore-*
+# or sjv-n4-dump-*. They do not mount the live PGDATA or the live repository.
 
 docker_require_managed_name() {
     case "$1" in
@@ -550,6 +554,399 @@ docker_n2_remove_owned() {
     docker stop --time 20 "${name}" >/dev/null || true
     docker rm -f "${name}" >/dev/null || return 1
     rc=0
+    err="$(docker inspect -f '{{.Id}}' "${name}" 2>&1)" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+        printf '%s\n' "Container ${name} is still present after removal." >&2
+        return 1
+    fi
+    if ! grep -qiE 'no such object:|no such container:' <<<"${err}"; then
+        printf '%s\n' "Cannot confirm removal of ${name}: ${err}" >&2
+        return 1
+    fi
+    return 0
+}
+
+# --- N4 one-shot snapshot restore test ---------------------------------------
+# Live PostgreSQL stays outside docker_require_service. These helpers never
+# mount the live PGDATA and never mount the live pgBackRest repository.
+# Callers must source scripts/lib/restore/n4.sh first.
+# The names below are defined by that library or by restore-snapshot-test.sh.
+# shellcheck disable=SC2154
+
+docker_n4_require_test_container() {
+    local name="$1" run_id="$2"
+    n4_container_name_valid "${name}" "${run_id}" \
+        || fail "Refusing Docker container ${name}."
+}
+
+docker_n4_require_work_path() {
+    local path="$1" run_id="$2" root=""
+    root="$(n4_work_root "${run_id}")" || fail "Invalid N4 run id."
+    [[ "${path}" == "${root}" || "${path}" == "${root}/"* ]] \
+        || fail "N4 path is outside the run directory."
+    [[ "${path}" != *..* ]] || fail "N4 path is unsafe."
+    [[ "${path}" != "${POSTGRES_DIR}" && "${path}" != "${POSTGRES_DIR}/"* ]] \
+        || fail "N4 path must not be the live PostgreSQL directory."
+    [[ "${path}" != "${BACKUP_LOCAL_DIR}/pgbackrest" && "${path}" != "${BACKUP_LOCAL_DIR}/pgbackrest/"* ]] \
+        || fail "N4 path must not be the live pgBackRest repository."
+}
+
+docker_n4_live_inspect() {
+    docker inspect -f '{{.Id}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.Image}}' \
+        "${POSTGRES_CONTAINER}"
+}
+
+docker_n4_live_ports() {
+    docker port "${POSTGRES_CONTAINER}"
+}
+
+docker_n4_pg_image_id() {
+    docker image inspect -f '{{.Id}}' "${N4_PG_IMAGE}"
+}
+
+docker_n4_backup_image_id() {
+    docker image inspect -f '{{.Id}}' "${N4_BACKUP_IMAGE}"
+}
+
+docker_n4_live_version() {
+    case "$1" in
+        postgres)
+            docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" postgres --version
+            ;;
+        pgbackrest)
+            docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" pgbackrest version
+            ;;
+        *)
+            fail "Refusing version command."
+            ;;
+    esac
+}
+
+docker_n4_sql() {
+    local target="$1" name="$2" port="$3" query_id="$4" sql="" user="" db=""
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    case "${query_id}" in
+        version) sql="SELECT version()" ;;
+        alembic) sql="SELECT version_num FROM alembic_version" ;;
+        tables) sql="$(n4_table_count_sql)" ;;
+        recovery) sql="SELECT pg_is_in_recovery()" ;;
+        archive_mode) sql="SELECT current_setting('archive_mode')" ;;
+        port) sql="SELECT current_setting('port')" ;;
+        *) fail "Refusing SQL query." ;;
+    esac
+    case "${target}" in
+        live)
+            [[ "${name}" == "${POSTGRES_CONTAINER}" && "${port}" == "5432" ]] \
+                || fail "Refusing live SQL target."
+            ;;
+        restore|dump)
+            docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+            if [[ "${target}" == restore ]]; then
+                [[ "${port}" == "${N4_RESTORE_PORT}" ]] || fail "Refusing restore SQL port."
+            else
+                [[ "${port}" == "5432" ]] || fail "Refusing dump SQL port."
+            fi
+            ;;
+        *)
+            fail "Refusing SQL target."
+            ;;
+    esac
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc "${sql}"
+}
+
+docker_n4_restore_only() {
+    local name="$1" port="$2"
+    [[ "${name}" == sjv-n4-restore-"${N4_RUN_ID}" ]] \
+        || fail "WAL replay control is allowed only in the restore container."
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    [[ "${port}" == "${N4_RESTORE_PORT}" ]] || fail "Refusing restore SQL port."
+}
+
+docker_n4_restore_pause_state() {
+    local name="$1" port="$2" user="" db=""
+    docker_n4_restore_only "${name}" "${port}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc \
+        "SELECT pg_get_wal_replay_pause_state()"
+}
+
+docker_n4_replay_resume() {
+    local name="$1" port="$2" user="" db=""
+    docker_n4_restore_only "${name}" "${port}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc \
+        "SELECT pg_wal_replay_resume()"
+}
+
+# One-shot Restic client. Only snapshots and restore of the pinned snapshot
+# are allowed. The live repository and the live PGDATA are not mounted.
+docker_n4_restic() {
+    local action="$1" name="$2" work="$3"
+    local repo_url="" username="" cache="" out="" target=""
+    local -a repo_parts=()
+    local cert="${SECRETS_DIR}/restic-rest-server.crt"
+    local key="${SECRETS_DIR}/restic-key-password"
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    [[ "${name}" == sjv-n4-restic-"${N4_RUN_ID}" ]] \
+        || fail "Restic is allowed only in the N4 restic container."
+    case "${action}" in
+        snapshots|restore) ;;
+        *) fail "Refusing Restic action." ;;
+    esac
+    docker_n4_require_work_path "${work}" "${N4_RUN_ID}"
+    n4_snapshot_id_allowed "${N4_SNAPSHOT_ID}" || fail "Refusing snapshot id."
+    mapfile -t repo_parts < <(n4_split_repository "${RUNTIME_ENV[RESTIC_REPOSITORY]:-}") \
+        || fail "Restic repository URL is missing or invalid."
+    [[ "${#repo_parts[@]}" -eq 2 && -n "${repo_parts[0]}" ]] \
+        || fail "Restic repository URL is missing or invalid."
+    repo_url="${repo_parts[0]}"
+    username="${repo_parts[1]}"
+    [[ -f "${cert}" && ! -L "${cert}" && -s "${cert}" ]] || fail "Restic certificate is missing."
+    [[ -f "${key}" && ! -L "${key}" && -s "${key}" ]] || fail "Restic key file is missing."
+    [[ -n "${RUNTIME_ENV[RESTIC_REST_PASSWORD]:-}" ]] || fail "Restic repository password is missing."
+    export RESTIC_REST_PASSWORD="${RUNTIME_ENV[RESTIC_REST_PASSWORD]}"
+    cache="${work}/restic-cache"
+    out="${work}/restic-out"
+    target="${work}/restore-target"
+    docker_n4_require_work_path "${cache}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${out}" "${N4_RUN_ID}"
+    [[ -d "${cache}" && ! -L "${cache}" ]] || fail "N4 Restic cache directory is missing."
+    [[ -d "${out}" && ! -L "${out}" ]] || fail "N4 Restic output directory is missing."
+    docker_require_managed_name "${NETWORK_EGRESS}"
+    # Keep the container after exit. Cleanup, not --rm, owns removal.
+    if [[ "${action}" == snapshots ]]; then
+        docker run -d \
+            --name "${name}" \
+            --network "${NETWORK_EGRESS}" \
+            --user 0:0 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --read-only \
+            --tmpfs /tmp \
+            --label "${N4_LABEL_KEY}=1" \
+            --label "${N4_RUN_LABEL_KEY}=${N4_RUN_ID}" \
+            -e RESTIC_REPOSITORY="${repo_url}" \
+            -e RESTIC_REST_USERNAME="${username}" \
+            -e RESTIC_REST_PASSWORD \
+            -e RESTIC_PASSWORD_FILE=/run/secrets/restic-key-password \
+            -e RESTIC_CACHE_DIR=/cache \
+            -v "${cert}:/certs/rest-server.crt:ro" \
+            -v "${key}:/run/secrets/restic-key-password:ro" \
+            -v "${cache}:/cache" \
+            -v "${out}:/out" \
+            --entrypoint /bin/bash \
+            "${N4_BACKUP_IMAGE}" \
+            -c 'restic --cacert /certs/rest-server.crt snapshots --json > /out/snapshots.json' >/dev/null
+    else
+        docker_n4_require_work_path "${target}" "${N4_RUN_ID}"
+        [[ -d "${target}" && ! -L "${target}" ]] || fail "N4 restore target is missing."
+        docker run -d \
+            --name "${name}" \
+            --network "${NETWORK_EGRESS}" \
+            --user 0:0 \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --read-only \
+            --tmpfs /tmp \
+            --label "${N4_LABEL_KEY}=1" \
+            --label "${N4_RUN_LABEL_KEY}=${N4_RUN_ID}" \
+            -e RESTIC_REPOSITORY="${repo_url}" \
+            -e RESTIC_REST_USERNAME="${username}" \
+            -e RESTIC_REST_PASSWORD \
+            -e RESTIC_PASSWORD_FILE=/run/secrets/restic-key-password \
+            -e RESTIC_CACHE_DIR=/cache \
+            -v "${cert}:/certs/rest-server.crt:ro" \
+            -v "${key}:/run/secrets/restic-key-password:ro" \
+            -v "${cache}:/cache" \
+            -v "${target}:/restore" \
+            --entrypoint /bin/bash \
+            "${N4_BACKUP_IMAGE}" \
+            -c 'restic --cacert /certs/rest-server.crt restore "$1" --target /restore' \
+            bash "${N4_SNAPSHOT_ID}" >/dev/null
+    fi
+    local _attempt status="" code=""
+    for _attempt in $(seq 1 3600); do
+        status="$(docker inspect -f '{{.State.Status}}' "${name}")"
+        if [[ "${status}" == "exited" || "${status}" == "dead" ]]; then
+            code="$(docker inspect -f '{{.State.ExitCode}}' "${name}")"
+            [[ "${code}" == "0" ]] || return 1
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+docker_n4_restore_backup() {
+    local name="$1" pgdata="$2" repo="$3"
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${pgdata}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${repo}" "${N4_RUN_ID}"
+    n4_source_repo_allowed "${repo}" "${N4_RUN_ID}" "${BACKUP_LOCAL_DIR}/pgbackrest" \
+        || fail "N4 restore repository path is not the restored snapshot repository."
+    [[ -d "${pgdata}" && ! -L "${pgdata}" ]] || fail "N4 restore directory is missing."
+    [[ -d "${repo}" && ! -L "${repo}" ]] || fail "Restored pgBackRest repository is missing."
+    docker run -d \
+        --name "${name}" \
+        --network none \
+        --user 999:999 \
+        --label "${N4_LABEL_KEY}=1" \
+        --label "${N4_RUN_LABEL_KEY}=${N4_RUN_ID}" \
+        -v "${pgdata}:/var/lib/postgresql" \
+        -v "${repo}:/backup/pgbackrest:ro" \
+        --entrypoint pgbackrest \
+        "${N4_PG_IMAGE}" \
+        --stanza=sjv \
+        --pg1-path=/var/lib/postgresql/19/docker \
+        --set=20261220-120257F \
+        --type=immediate \
+        restore >/dev/null
+    local _attempt status="" code=""
+    for _attempt in $(seq 1 3600); do
+        status="$(docker inspect -f '{{.State.Status}}' "${name}")"
+        if [[ "${status}" == "exited" || "${status}" == "dead" ]]; then
+            code="$(docker inspect -f '{{.State.ExitCode}}' "${name}")"
+            [[ "${code}" == "0" ]] || return 1
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+docker_n4_start_restore() {
+    local name="$1" pgdata="$2" repo="$3"
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${pgdata}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${repo}" "${N4_RUN_ID}"
+    n4_source_repo_allowed "${repo}" "${N4_RUN_ID}" "${BACKUP_LOCAL_DIR}/pgbackrest" \
+        || fail "N4 restore repository path is not the restored snapshot repository."
+    docker run -d \
+        --name "${name}" \
+        --network none \
+        --label "${N4_LABEL_KEY}=1" \
+        --label "${N4_RUN_LABEL_KEY}=${N4_RUN_ID}" \
+        -v "${pgdata}:/var/lib/postgresql" \
+        -v "${repo}:/backup/pgbackrest:ro" \
+        "${N4_PG_IMAGE}" \
+        postgres -c archive_mode=off -c port=55432
+}
+
+docker_n4_start_dump() {
+    local name="$1" pgdata="$2" env_file="$3" dump_file="$4"
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${pgdata}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${env_file}" "${N4_RUN_ID}"
+    docker_n4_require_work_path "${dump_file}" "${N4_RUN_ID}"
+    [[ -f "${env_file}" && ! -L "${env_file}" ]] || fail "N4 dump environment file is missing."
+    [[ -f "${dump_file}" && ! -L "${dump_file}" ]] || fail "N4 dump copy is missing."
+    docker run -d \
+        --name "${name}" \
+        --network none \
+        --label "${N4_LABEL_KEY}=1" \
+        --label "${N4_RUN_LABEL_KEY}=${N4_RUN_ID}" \
+        --env-file "${env_file}" \
+        -v "${pgdata}:/var/lib/postgresql" \
+        -v "${dump_file}:/n4/sjv.dump:ro" \
+        "${N4_PG_IMAGE}" \
+        postgres -c archive_mode=off
+}
+
+docker_n4_ready() {
+    local name="$1" port="$2" user="" db=""
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_isready -d "${db}" -U "${user}" -p "${port}" -q
+}
+
+docker_n4_pg_restore() {
+    local name="$1" user="" db=""
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    [[ "${name}" == sjv-n4-dump-"${N4_RUN_ID}" ]] || fail "pg_restore is allowed only in the dump container."
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_restore --no-password --exit-on-error -U "${user}" --dbname="${db}" /n4/sjv.dump
+}
+
+docker_n4_amcheck() {
+    local name="$1" port="$2" user="" db=""
+    [[ "${name}" == sjv-n4-restore-"${N4_RUN_ID}" ]] \
+        || fail "amcheck is allowed only in the restore container."
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    [[ "${port}" == "${N4_RESTORE_PORT}" ]] || fail "Refusing restore SQL port."
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    if ! docker exec -u postgres -e LC_ALL=C "${name}" sh -c 'command -v pg_amcheck >/dev/null'; then
+        printf '%s\n' unavailable
+        return 0
+    fi
+    if ! docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc \
+        "CREATE EXTENSION IF NOT EXISTS amcheck;"; then
+        printf '%s\n' "CREATE EXTENSION amcheck failed in the restore container." >&2
+        return 1
+    fi
+    if ! docker exec -u postgres -e LC_ALL=C "${name}" \
+        pg_amcheck -d "${db}" -U "${user}" -p "${port}"; then
+        printf '%s\n' "pg_amcheck failed in the restore container." >&2
+        return 1
+    fi
+    printf '%s\n' ok
+}
+
+docker_n4_logs() {
+    local name="$1"
+    docker_n4_require_test_container "${name}" "${N4_RUN_ID}"
+    docker logs --tail 80 "${name}"
+}
+
+# Prints absent, owned, foreign or unknown. Ownership requires both
+# sjv.n4-restore=1 and sjv.n4-restore.run=<run_id>. It never removes a container.
+docker_n4_ownership() {
+    local name="$1" run_id="$2" err="" rc=0 main="" run=""
+    docker_n4_require_test_container "${name}" "${run_id}"
+    err="$(docker inspect -f "{{index .Config.Labels \"${N4_LABEL_KEY}\"}}|{{index .Config.Labels \"${N4_RUN_LABEL_KEY}\"}}" "${name}" 2>&1)" || rc=$?
+    if [[ "${rc}" -ne 0 ]]; then
+        if grep -qiE 'no such object:|no such container:' <<<"${err}"; then
+            printf '%s\n' absent
+            return 0
+        fi
+        printf '%s\n' unknown
+        return 0
+    fi
+    main="${err%%|*}"
+    run="${err#*|}"
+    if [[ "${err}" != *"|"* || "${main}" == "${err}" ]]; then
+        printf '%s\n' unknown
+        return 0
+    fi
+    if [[ "${main}" == "1" && "${run}" == "${run_id}" ]]; then
+        printf '%s\n' owned
+    else
+        printf '%s\n' foreign
+    fi
+}
+
+# Removes a container only when both N4 labels match this test run.
+docker_n4_remove_owned() {
+    local name="$1" run_id="$2" ownership="" err="" rc=0
+    docker_n4_require_test_container "${name}" "${run_id}"
+    ownership="$(docker_n4_ownership "${name}" "${run_id}")" || ownership="unknown"
+    if [[ "${ownership}" != "owned" ]]; then
+        printf '%s\n' "Refusing to remove ${name}: ownership is ${ownership}." >&2
+        return 1
+    fi
+    docker stop --time 20 "${name}" >/dev/null || true
+    docker rm -f "${name}" >/dev/null || return 1
     err="$(docker inspect -f '{{.Id}}' "${name}" 2>&1)" || rc=$?
     if [[ "${rc}" -eq 0 ]]; then
         printf '%s\n' "Container ${name} is still present after removal." >&2

@@ -618,16 +618,43 @@ static_test_backup_init() {
         bash -c '! printf "%s\n" "$1" | grep -Eq "\\\$[@*]|\\\$\\{?[0-9]"' _ "${body}"
     t_check "compose up remains the only general compose operation" \
         bash -c 'awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "up) ;;" && ! awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "run)"' _ "${docker_sh}"
-    # docker run is allowed only inside docker_mosquitto_passwd_u and the N2 helpers.
+    # docker run is allowed only inside docker_mosquitto_passwd_u, the N2 helpers
+    # and the approved N4 helpers.
     hits="$(awk '
         /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
         /^docker_n2_restore_backup\(\)/ { in_fn=1 }
         /^docker_n2_start_restore\(\)/ { in_fn=1 }
         /^docker_n2_start_dump\(\)/ { in_fn=1 }
+        /^docker_n4_restic\(\)/ { in_fn=1 }
+        /^docker_n4_restore_backup\(\)/ { in_fn=1 }
+        /^docker_n4_start_restore\(\)/ { in_fn=1 }
+        /^docker_n4_start_dump\(\)/ { in_fn=1 }
         in_fn && /^}/ { in_fn=0 }
         /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
     ' "${docker_sh}")"
     t_check "docker.sh does not gain a general docker run" test -z "${hits}"
+    t_check "N4 ownership checks both restore labels before removal" \
+        bash -c 'own="$(awk "/^docker_n4_ownership\\(\\)/,/^}/" "$1")"; rm="$(awk "/^docker_n4_remove_owned\\(\\)/,/^}/" "$1")"; [[ "$own" == *"N4_LABEL_KEY"* && "$own" == *"N4_RUN_LABEL_KEY"* && "$rm" == *"docker_n4_ownership"* ]]' _ "${docker_sh}"
+    t_check "N4 docker run stays inside the approved N4 helpers" \
+        bash -c '
+            approved=" docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump "
+            current=""
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                if [[ "$line" =~ ^docker_n4_[A-Za-z0-9_]+\(\) ]]; then
+                    current="${line%%(*}"
+                elif [[ "$line" == "}" ]]; then
+                    current=""
+                elif [[ "$line" =~ ^[[:space:]]*docker[[:space:]]+run([[:space:]]|$) ]]; then
+                    if [[ -n "$current" && "$approved" != *" $current "* ]]; then
+                        exit 1
+                    fi
+                fi
+            done < "$1"
+            for fn in docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump; do
+                body="$(awk -v fn="$fn" '$0 ~ "^" fn "\\(\\)" { in_fn=1 } in_fn { print } in_fn && /^}/ { exit }' "$1")"
+                [[ "$body" == *"docker run -d"* ]] || exit 1
+            done
+        ' _ "${docker_sh}"
     t_check "mosquitto_passwd helper pins network-none read-only -U" \
         bash -c 'awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q "mosquitto_passwd" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q -- "--network none" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q -- "-H sha512-pbkdf2"' _ "${docker_sh}"
     t_check "mosquitto_passwd helper requires the exact approved digest pin" \
