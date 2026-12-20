@@ -128,13 +128,34 @@ def bootstrap(conn, sql, params=None):
             conn.execute("SET ROLE sjv_collector")
 
 
-def format_b_frame(wmbus_hex):
+DEFAULT_B_PAYLOAD = b"\x10\x20"
+
+
+def format_b_frame(wmbus_hex, payload=DEFAULT_B_PAYLOAD):
+    if not isinstance(payload, (bytes, bytearray)) or len(payload) != 2:
+        fail("format B test payload must stay 2 bytes")
     manufacturer = encode_manufacturer_code(MANUF)
     ident = bytes.fromhex(wmbus_hex)
-    after_l = bytes([0x44]) + manufacturer + ident + bytes([0x01, 0x07, 0x78, 0x11]) + b"\x10\x20"
+    after_l = (
+        bytes([0x44])
+        + manufacturer
+        + ident
+        + bytes([0x01, 0x07, 0x78, 0x11])
+        + bytes(payload)
+    )
     data = bytes([len(after_l) + 2]) + after_l
     crc = crc16_en13757(data[1:])
     return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+
+
+def e3_unique_payload(seq):
+    """Two-byte payload unique to one E3 seq; keeps access_number 17 and frame length."""
+
+    return bytes((0xE3, seq & 0xFF))
+
+
+def e3_allow_frame(seq):
+    return format_b_frame(ALLOW_ID, e3_unique_payload(seq))
 
 
 def header_only_frame(wmbus_hex):
@@ -173,8 +194,9 @@ def valid_body(frame_hex, *, seq=1):
     }
 
 
-def mixed_body(*, allow_seq, unknown_seq):
-    body = valid_body(format_b_frame(ALLOW_ID).hex(), seq=allow_seq)
+def mixed_body(*, allow_seq, unknown_seq, allow_frame=None):
+    frame = format_b_frame(ALLOW_ID) if allow_frame is None else allow_frame
+    body = valid_body(frame.hex(), seq=allow_seq)
     body["items"].append(
         telegram_item(format_b_frame(UNKNOWN_ID).hex(), seq=unknown_seq)
     )
@@ -758,7 +780,7 @@ def test_e3_application_ack_after_tx2(conn):
     listener, received = start_ack_listener()
     before_receipts = receipt_count(conn)
     runtime = start_runtime(client_id=f"e3-ok-{RUN}")
-    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=501)).encode("utf-8")
+    raw = json.dumps(valid_body(e3_allow_frame(501).hex(), seq=501)).encode("utf-8")
     msg_key = f"{INSTANCE}-17-501"
     original_tx2 = runtime_mod.finish_tx2
     tx2_done = threading.Event()
@@ -875,7 +897,7 @@ def test_e3_crc_error_maps_to_invalid(conn):
 def test_e3_redelivery_acks_original_outcome(conn):
     listener, received = start_ack_listener()
     runtime = start_runtime(client_id=f"e3-dup-{RUN}")
-    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=505)).encode("utf-8")
+    raw = json.dumps(valid_body(e3_allow_frame(505).hex(), seq=505)).encode("utf-8")
     msg_key = f"{INSTANCE}-17-505"
     try:
         publish(TOPIC, raw, client_id=f"e3-dup-pub-1-{RUN}")
@@ -901,10 +923,45 @@ def test_e3_redelivery_acks_original_outcome(conn):
     print("PASS E3 repeated delivery ACKed the original keys.outcome")
 
 
+def test_e3_radio_dedup_acks_duplicate(conn):
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"e3-radio-{RUN}")
+    frame = e3_allow_frame(511)
+    first_raw = json.dumps(valid_body(frame.hex(), seq=511)).encode("utf-8")
+    second_raw = json.dumps(valid_body(frame.hex(), seq=512)).encode("utf-8")
+    first_key = f"{INSTANCE}-17-511"
+    second_key = f"{INSTANCE}-17-512"
+    try:
+        publish(TOPIC, first_raw, client_id=f"e3-radio-pub-1-{RUN}")
+        wait_until(lambda: len(received) >= 1, timeout=15, message="E3 radio first ACK")
+        first = decode_ack(received[0])
+        first_status = {row["msg_key"]: row["status"] for row in first["results"]}.get(first_key)
+        if first_status != "accepted" or key_outcome(conn, first_key) != "accepted":
+            fail(f"E3 radio first delivery was not accepted: {first_status}")
+        publish(TOPIC, second_raw, client_id=f"e3-radio-pub-2-{RUN}")
+        wait_until(lambda: len(received) >= 2, timeout=15, message="E3 radio duplicate ACK")
+        second = decode_ack(received[1])
+        second_status = {row["msg_key"]: row["status"] for row in second["results"]}.get(second_key)
+        if second_status != "duplicate":
+            fail(f"E3 radio dedup expected ACK duplicate, got {second_status}")
+        if receipt_status_for_key(conn, second_key) != "duplicate":
+            fail("E3 radio dedup receipt was not duplicate")
+        if key_outcome(conn, second_key) != "duplicate":
+            fail("E3 radio dedup keys.outcome was not duplicate")
+        if first_raw == second_raw:
+            fail("E3 radio dedup must use a new MQTT body/msg_key")
+    finally:
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 radio dedup ACKed duplicate for the same frame and a new msg_key")
+
+
 def test_e3_mixed_batch_includes_unknown_meter(conn):
     listener, received = start_ack_listener()
     runtime = start_runtime(client_id=f"e3-mix-{RUN}")
-    raw = json.dumps(mixed_body(allow_seq=506, unknown_seq=507)).encode("utf-8")
+    raw = json.dumps(
+        mixed_body(allow_seq=506, unknown_seq=507, allow_frame=e3_allow_frame(506))
+    ).encode("utf-8")
     try:
         publish(TOPIC, raw, client_id=f"e3-mix-pub-{RUN}")
         wait_until(lambda: len(received) >= 1, timeout=15, message="E3 mixed ACK")
@@ -969,7 +1026,7 @@ def test_e3_publish_failure_keeps_tx2(conn):
     runtime = start_runtime(client_id=f"e3-pubfail-{RUN}")
     original_publish = runtime_mod.publish_application_ack
     runtime_mod.publish_application_ack = lambda *args, **kwargs: False
-    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=509)).encode("utf-8")
+    raw = json.dumps(valid_body(e3_allow_frame(509).hex(), seq=509)).encode("utf-8")
     msg_key = f"{INSTANCE}-17-509"
     try:
         publish(TOPIC, raw, client_id=f"e3-pubfail-pub-{RUN}")
@@ -993,7 +1050,7 @@ def test_e3_publish_failure_keeps_tx2(conn):
 def test_e3_fail_closed_race_can_publish_ack_after_tx2(conn):
     listener, received = start_ack_listener()
     before = payload_count(conn)
-    raw_b = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=510)).encode("utf-8")
+    raw_b = json.dumps(valid_body(e3_allow_frame(510).hex(), seq=510)).encode("utf-8")
     raw_a = b'{"e3-fail-closed-race":true'
     b_entered = threading.Event()
     allow_b_tx1 = threading.Event()
@@ -1477,6 +1534,7 @@ def main():
         test_e3_tx2_exception_does_not_publish(conn)
         test_e3_crc_error_maps_to_invalid(conn)
         test_e3_redelivery_acks_original_outcome(conn)
+        test_e3_radio_dedup_acks_duplicate(conn)
         test_e3_mixed_batch_includes_unknown_meter(conn)
         test_e3_r7_all_reject_does_not_publish_ack(conn)
         test_e3_pre_tx1_rejection_does_not_publish_ack(conn)
