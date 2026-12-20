@@ -373,6 +373,37 @@ docker_n2_sql() {
         psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc "${sql}"
 }
 
+# Restore-only recovery control. docker_n2_sql can address live, restore and
+# dump, so pause inspection and pg_wal_replay_resume stay in helpers that
+# accept only the N2 restore container and the restore port.
+docker_n2_restore_only() {
+    local name="$1" port="$2"
+    [[ "${name}" == sjv-n2-restore-"${N2_RUN_ID}" ]] \
+        || fail "WAL replay control is allowed only in the restore container."
+    docker_n2_require_test_container "${name}" "${N2_RUN_ID}"
+    [[ "${port}" == "${N2_RESTORE_PORT}" ]] || fail "Refusing restore SQL port."
+}
+
+docker_n2_restore_pause_state() {
+    local name="$1" port="$2" user="" db=""
+    docker_n2_restore_only "${name}" "${port}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc \
+        "SELECT pg_get_wal_replay_pause_state()"
+}
+
+docker_n2_replay_resume() {
+    local name="$1" port="$2" user="" db=""
+    docker_n2_restore_only "${name}" "${port}"
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    docker exec -u postgres -e LC_ALL=C "${name}" \
+        psql -d "${db}" -U "${user}" -p "${port}" -v ON_ERROR_STOP=1 -Atqc \
+        "SELECT pg_wal_replay_resume()"
+}
+
 docker_n2_restore_backup() {
     local name="$1" pgdata="$2" repo="$3"
     docker_n2_require_test_container "${name}" "${N2_RUN_ID}"

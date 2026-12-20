@@ -172,6 +172,107 @@ run_restore_n2_tests() {
     t_check "cleanup removes the work directory only after verified container removal" \
         bash -c 'grep -q "containers_removed" "$1" && grep -q "N2_RESTORE_CREATED" "$1" && grep -q "N2_DUMP_CREATED" "$1" && grep -q "container removal was not verified" "$1"' _ "${script}"
 
+    if ! declare -F docker_n2_replay_resume >/dev/null; then
+        # shellcheck source=scripts/lib/deploy/docker.sh
+        source "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+    fi
+    t_check "resume is allowed only after recovery is in progress and paused" \
+        n2_recovery_resume_gate "t" "paused"
+    local gate=0
+    n2_recovery_resume_gate "t" "not paused" || gate=$?
+    t_check "an unfinished pause request keeps waiting" test "${gate}" -eq 1
+    gate=0
+    n2_recovery_resume_gate "t" "pause requested" || gate=$?
+    t_check "a requested pause that is not yet active keeps waiting" test "${gate}" -eq 1
+    gate=0
+    n2_recovery_resume_gate "f" "paused" || gate=$?
+    t_check "finished recovery before resume is an unexpected state" test "${gate}" -eq 2
+    gate=0
+    n2_recovery_resume_gate "t" "unknown" || gate=$?
+    t_check "an unknown pause state is an unexpected recovery state" test "${gate}" -eq 2
+    gate=0
+    n2_recovery_resume_gate "" "" || gate=$?
+    t_check "an empty recovery state is an unexpected recovery state" test "${gate}" -eq 2
+    t_check "recovery completion requires pg_is_in_recovery() = false" \
+        n2_recovery_finished "f"
+    if n2_recovery_finished "t"; then
+        t_fail "recovery still in progress is not complete"
+    else
+        t_pass "recovery still in progress is not complete"
+    fi
+    t_check "physical restore resumes paused recovery before waiting for completion" \
+        bash -c '
+            body="$(awk "/^n2_run_physical\\(\\)/,/^}/" "$1")"
+            ready="$(printf "%s\n" "$body" | grep -n "n2_wait_ready" | head -n 1 | cut -d: -f1)"
+            resume="$(printf "%s\n" "$body" | grep -n "n2_resume_restore_recovery" | head -n 1 | cut -d: -f1)"
+            done_wait="$(printf "%s\n" "$body" | grep -n "n2_wait_recovery_done" | head -n 1 | cut -d: -f1)"
+            [[ -n "$ready" && -n "$resume" && -n "$done_wait" && "$ready" -lt "$resume" && "$resume" -lt "$done_wait" ]]
+        ' _ "${script}"
+    t_check "resume runs only after the restore cluster is verified paused in recovery" \
+        bash -c '
+            body="$(awk "/^n2_resume_restore_recovery\\(\\)/,/^}/" "$1")"
+            pause="$(printf "%s\n" "$body" | grep -n "n2_wait_recovery_paused" | head -n 1 | cut -d: -f1)"
+            resume="$(printf "%s\n" "$body" | grep -n "docker_n2_replay_resume" | head -n 1 | cut -d: -f1)"
+            [[ -n "$pause" && -n "$resume" && "$pause" -lt "$resume" ]]
+        ' _ "${script}"
+    t_check "the dump restore path does not resume WAL replay" \
+        bash -c '! awk "/^n2_run_dump\\(\\)/,/^}/" "$1" | grep -Eq "n2_resume_restore_recovery|docker_n2_replay_resume|pg_wal_replay_resume|pg_promote"' _ "${script}"
+    t_check "the harness does not call pg_promote" \
+        bash -c '! grep -q "pg_promote" "$1" && ! grep -q "pg_promote" "$2"' _ "${script}" "${docker_sh}"
+    t_check "live SQL stays on read queries and never resumes WAL replay" \
+        bash -c '
+            sql="$(awk "/^docker_n2_sql\\(\\)/,/^}/" "$1")"
+            [[ "$sql" == *"SELECT pg_is_in_recovery()"* ]]
+            [[ "$sql" != *"pg_wal_replay_resume"* && "$sql" != *"pg_promote"* ]]
+            grep -q "docker_n2_sql live" "$2"
+            ! grep -q "docker_n2_replay_resume .*live" "$2"
+            ! grep -q "POSTGRES_CONTAINER" <(awk "/^docker_n2_replay_resume\\(\\)/,/^}/" "$1")
+        ' _ "${docker_sh}" "${script}"
+
+    local resume_log="${T_RUN_DIR}/n2-resume.log"
+    local saved_run_id="${N2_RUN_ID-}"
+    local saved_user="${RUNTIME_ENV[PG_BOOTSTRAP_USER]-}"
+    local saved_db="${RUNTIME_ENV[PG_DB]-}"
+    : > "${resume_log}"
+    # shellcheck disable=SC2317,SC2329 # docker_n2_* helpers invoke this stub by name
+    docker() {
+        printf '%s\n' "$*" >> "${resume_log}"
+    }
+    N2_RUN_ID="20261220T120257Z-42"
+    RUNTIME_ENV[PG_BOOTSTRAP_USER]="sjv_bootstrap"
+    RUNTIME_ENV[PG_DB]="sjv"
+    t_expect_ok "resume runs only in the N2 restore container" \
+        docker_n2_replay_resume "sjv-n2-restore-20261220T120257Z-42" "55432"
+    t_check "resume SQL targets the restore container and pg_wal_replay_resume()" \
+        bash -c 'grep -q "exec -u postgres -e LC_ALL=C sjv-n2-restore-20261220T120257Z-42 psql " "$1" && grep -q "SELECT pg_wal_replay_resume()" "$1" && ! grep -q "sjv-postgresql" "$1" && ! grep -q "sjv-n2-dump-" "$1"' _ "${resume_log}"
+    : > "${resume_log}"
+    t_expect_fail "resume refuses the live PostgreSQL container" "WAL replay control is allowed only in the restore container." \
+        docker_n2_replay_resume "sjv-postgresql" "55432"
+    t_expect_fail "resume refuses the dump container" "WAL replay control is allowed only in the restore container." \
+        docker_n2_replay_resume "sjv-n2-dump-20261220T120257Z-42" "5432"
+    t_expect_fail "resume refuses a restore container on the wrong port" "Refusing restore SQL port." \
+        docker_n2_replay_resume "sjv-n2-restore-20261220T120257Z-42" "5432"
+    t_expect_fail "pause inspection refuses the live PostgreSQL container" "WAL replay control is allowed only in the restore container." \
+        docker_n2_restore_pause_state "sjv-postgresql" "5432"
+    t_check "refused resume and pause checks never invoke docker" \
+        test ! -s "${resume_log}"
+    unset -f docker || true
+    if [[ -n "${saved_run_id}" ]]; then
+        N2_RUN_ID="${saved_run_id}"
+    else
+        N2_RUN_ID=""
+    fi
+    if [[ -n "${saved_user}" ]]; then
+        RUNTIME_ENV[PG_BOOTSTRAP_USER]="${saved_user}"
+    else
+        unset 'RUNTIME_ENV[PG_BOOTSTRAP_USER]'
+    fi
+    if [[ -n "${saved_db}" ]]; then
+        RUNTIME_ENV[PG_DB]="${saved_db}"
+    else
+        unset 'RUNTIME_ENV[PG_DB]'
+    fi
+
     if [[ -d "${TEST_TMP_ROOT}" ]]; then
         mkdir -p "${TEST_TMP_ROOT}/n2mode/base"
         t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${TEST_TMP_ROOT}/n2mode/base" "${script}"

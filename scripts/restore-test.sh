@@ -141,17 +141,69 @@ n2_wait_ready() {
     fail "Temporary cluster ${name} did not become ready."
 }
 
-n2_wait_recovery_done() {
-    local name="$1" port="$2" _attempt value=""
+n2_wait_recovery_paused() {
+    local name="$1" port="$2" _attempt recovery="" pause="" gate=0
+    [[ "${name}" == "${N2_RESTORE_CONTAINER}" && "${port}" == "${N2_RESTORE_PORT}" ]] \
+        || fail "WAL replay pause can be checked only in the restore container."
     for _attempt in $(seq 1 90); do
-        value="$(docker_n2_sql restore "${name}" "${port}" recovery || true)"
-        if [[ "${value}" == "f" ]]; then
+        recovery="$(docker_n2_sql restore "${name}" "${port}" recovery || true)"
+        if [[ "${recovery}" == "f" ]]; then
+            docker_n2_logs "${name}" >&2 || true
+            fail "Restored cluster left recovery before resume (pg_is_in_recovery=f)."
+        fi
+        if [[ -z "${recovery}" ]]; then
+            sleep 1
+            continue
+        fi
+        pause="$(docker_n2_restore_pause_state "${name}" "${port}" || true)"
+        if [[ -z "${pause}" ]]; then
+            sleep 1
+            continue
+        fi
+        gate=0
+        n2_recovery_resume_gate "${recovery}" "${pause}" || gate=$?
+        if [[ "${gate}" -eq 0 ]]; then
             return 0
+        fi
+        if [[ "${gate}" -eq 2 ]]; then
+            docker_n2_logs "${name}" >&2 || true
+            fail "Restored cluster recovery state is unexpected before resume (pg_is_in_recovery=${recovery}, pause=${pause})."
         fi
         sleep 1
     done
     docker_n2_logs "${name}" >&2 || true
-    fail "Restored cluster did not finish recovery."
+    fail "Restored cluster did not pause in recovery (pg_is_in_recovery=${recovery:-empty}, pause=${pause:-empty})."
+}
+
+n2_resume_restore_recovery() {
+    local name="$1" port="$2"
+    [[ "${name}" == "${N2_RESTORE_CONTAINER}" && "${port}" == "${N2_RESTORE_PORT}" ]] \
+        || fail "WAL replay resume is allowed only in the restore container."
+    n2_wait_recovery_paused "${name}" "${port}"
+    docker_n2_replay_resume "${name}" "${port}" \
+        || {
+            docker_n2_logs "${name}" >&2 || true
+            fail "Restored cluster rejected pg_wal_replay_resume()."
+        }
+}
+
+n2_wait_recovery_done() {
+    local name="$1" port="$2" _attempt value=""
+    [[ "${name}" == "${N2_RESTORE_CONTAINER}" && "${port}" == "${N2_RESTORE_PORT}" ]] \
+        || fail "Recovery completion can be checked only in the restore container."
+    for _attempt in $(seq 1 90); do
+        value="$(docker_n2_sql restore "${name}" "${port}" recovery || true)"
+        if n2_recovery_finished "${value}"; then
+            return 0
+        fi
+        if [[ -n "${value}" && "${value}" != "t" ]]; then
+            docker_n2_logs "${name}" >&2 || true
+            fail "Restored cluster recovery state is unexpected after resume (pg_is_in_recovery=${value})."
+        fi
+        sleep 1
+    done
+    docker_n2_logs "${name}" >&2 || true
+    fail "Restored cluster did not finish recovery (pg_is_in_recovery=${value:-empty})."
 }
 
 n2_assert_cluster() {
@@ -368,6 +420,7 @@ n2_run_physical() {
     N2_RESTORE_CREATED=1
     docker_n2_start_restore "${N2_RESTORE_CONTAINER}" "${pgdata}" "${N2_REPO}"
     n2_wait_ready "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
+    n2_resume_restore_recovery "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
     n2_wait_recovery_done "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
     n2_assert_cluster restore "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}"
     amcheck="$(docker_n2_amcheck "${N2_RESTORE_CONTAINER}" "${N2_RESTORE_PORT}")"

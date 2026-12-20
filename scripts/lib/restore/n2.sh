@@ -180,3 +180,27 @@ n2_repo_preexisting_unchanged() {
 n2_table_count_sql() {
     printf '%s\n' "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND c.relkind IN ('r', 'p')"
 }
+
+# pgBackRest --type=immediate sets recovery_target=immediate. PostgreSQL 19
+# then pauses at consistency because recovery_target_action defaults to pause.
+# Resume is safe only while recovery is still in progress and actually paused.
+# Return 0 when resume may run, 1 when the caller should keep waiting, and 2
+# when the observed state is unexpected.
+n2_recovery_resume_gate() {
+    local recovery="$1" pause="$2"
+    if [[ "${recovery}" == "f" ]]; then
+        return 2
+    fi
+    if [[ "${recovery}" != "t" ]]; then
+        return 2
+    fi
+    case "${pause}" in
+        paused) return 0 ;;
+        "not paused"|"pause requested") return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+n2_recovery_finished() {
+    [[ "${1:-}" == "f" ]]
+}
