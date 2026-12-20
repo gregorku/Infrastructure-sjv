@@ -1,6 +1,6 @@
 # Další kroky
 
-Priorita vychází z **aktuálního stavu** (testovací PostgreSQL running a healthy, K1 migrace na `0031_ingest_rejections_mqtt_delivery` dokončená, databáze `sjv` 91 uživatelských tabulek, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná, lokální příprava, full backup a denní snapshot 20. 12. 2026 doložené, kontrola integrity a ověřená obnova nedoložené, N2 OPEN, Mosquitto + veřejný MQTT/TLS healthcheck K4 hotové, izolované schema testy 19. 12. 2026 PASS, E3 Application ACK publish IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026, collector nenasazený a provozně neověřený, ESP/E2E telegramy neověřeny, N1 diagnostika 15. 12. 2026 doložená, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
+Priorita vychází z **aktuálního stavu** (testovací PostgreSQL running a healthy, K1 migrace na `0031_ingest_rejections_mqtt_delivery` dokončená, N2 restore test 20. 12. 2026 HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS, run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`, při tom běhu živý cluster 92 uživatelských tabulek, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná, lokální příprava a full backup 20. 12. 2026 doložené, starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` doložené, `restic check` PASS 1116/1116 a `pgbackrest --stanza=sjv --repo=1 verify` PASS jako PROVOZNĚ OVĚŘENO, obnova celého Restic snapshotu do izolovaného prostředí otevřená, Mosquitto + veřejný MQTT/TLS healthcheck K4 hotové, izolované schema testy 19. 12. 2026 PASS, E3 Application ACK publish IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026, collector nenasazený a provozně neověřený, ESP/E2E telegramy neověřeny, N1 diagnostika 15. 12. 2026 doložená, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
 Aktuální VPS `sjv-monitoring` je **testovací** prostředí ([R42](decisions.md)). Veřejný MQTT hostname `sjv-mqtt.serveftp.org` popisuje aktuální runtime, ne produkční server.
 Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](session-log.md) · datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -8,7 +8,7 @@ Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](ses
 
 **Testovací data (rozhodnutí 20. 12. 2026):** data vzniklá v etapě A jsou výhradně testovací. Testovací databáze se do produkce nepřenáší. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí). Termín R33 1. 1. 2027 se tím nemění; jeho vztah k dokončení etap A a B zůstává otevřený.
 
-**Historické interní etapy z 15. 12. 2026:** A audit (hotovo) → **B** zálohy + R31 DB model (N1 diagnostika hotová 15. 12. 2026; lokální příprava, full backup a denní snapshot doložené 20. 12. 2026; kontrola integrity a obnova otevřené; N2 OPEN) → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2–K4 hotové: interní broker + veřejný TLS/Dynsec healthcheck; ESP/E2E telegramy otevřené) → **F** collector (zdroj IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO; E3 ACK publish IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO) → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API. Tyto názvy **nejsou** dlouhodobé etapy A–D.
+**Historické interní etapy z 15. 12. 2026:** A audit (hotovo) → **B** zálohy + R31 DB model (N1 diagnostika hotová 15. 12. 2026; lokální příprava, full backup a denní snapshoty doložené 20. 12. 2026; N2 restore test HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS 20. 12. 2026; `restic check` a `pgbackrest verify` PROVOZNĚ OVĚŘENO 20. 12. 2026; obnova celého Restic snapshotu otevřená) → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2–K4 hotové: interní broker + veřejný TLS/Dynsec healthcheck; ESP/E2E telegramy otevřené) → **F** collector (zdroj IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO; E3 ACK publish IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO) → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API. Tyto názvy **nejsou** dlouhodobé etapy A–D.
 Bez schválení: produkční migrace, commit/push, import CLI, mazání testovací instalace, produkční nasazení.
 
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
@@ -19,17 +19,17 @@ Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](da
 
 1. **N1** — diagnostika příčiny (chybějící příprava, nečitelné zdroje, práva mountů). **Diagnostika HOTOVO 15. 12. 2026** podle [troubleshooting.md](troubleshooting.md#restic-daily-zero-files).
 2. **Lokální příprava** — `backup.sh run` vytvořil pgBackRest backup, PostgreSQL dump, recovery soubory a marker `preparations/current`. **Doloženo 20. 12. 2026:** příprava `20261220T065832Z-3913888-20855`. Marker sám obnovitelnost nedokazuje.
-3. **Denní Restic** — samostatná odpovědnost `sjv-backup`. **Doloženo 20. 12. 2026:** snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a `last-restorable` se `status: ok`. `backup-last-restic.json` scheduler neaktualizuje. Tehdejší `last-restorable` ověřoval jen cesty přípravy. Zdrojový kód teď kontroluje i pgBackRest label, shodné kopie metadat včetně `archive.info`, archive ID a SHA1 celého WAL rozsahu backupu. To není kontrola integrity celého repozitáře ani obnova.
-4. pgBackRest **full backup**. **Doloženo 20. 12. 2026:** label `20261220-075833F`. Stanza a WAL archivace full backup nenahrazují. Full backup obnovu nenahrazuje.
-5. Kontrola pgBackRest, archive ID a SHA1 celého WAL rozsahu backupu ve snapshotu. **Implementováno ve zdrojovém kódu.** Provozní ověření na testovacím VPS ještě neproběhlo. Kontrola integrity `restic check` a `pgbackrest verify` zůstává **nedoložená**.
-6. Ověření **obnovitelnosti** databáze. **Nedoloženo:** testovací obnova do samostatného PostgreSQL clusteru, obnova logického dumpu, recovery/PITR. Produkční `restore.sh` chybí.
+3. **Denní Restic** — samostatná odpovědnost `sjv-backup`. **Doloženo 20. 12. 2026:** starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` vznikl kvůli oprávněním. Novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` vznikl po opravě přístupu ke skupině GID 999 a obsahuje kompletní složku backupu `20261220-120257F`, `backup.info`, `backup.info.copy`, `backup.history`, dump `sjv-20261220T110304Z.dump` a manifest. `backup-last-restic.json` scheduler neaktualizuje. Přítomnost souborů ve snapshotu není obnova celého Restic snapshotu.
+4. pgBackRest **full backup**. **Doloženo 20. 12. 2026:** label `20261220-075833F`. Stanza a WAL archivace full backup nenahrazují. Full backup obnovu nenahrazuje. N2 obnovil pozdější lokální zálohu `20261220-120257F`.
+5. Kontrola integrity repository. **PROVOZNĚ OVĚŘENO 20. 12. 2026:** `restic check` PASS, 1116/1116 snapshotů, bez chyb; `pgbackrest --stanza=sjv --repo=1 verify` PASS. Kontrola konkrétního WAL rozsahu v Restic snapshotu zůstává samostatná a tyto kontroly repository ji nenahrazují. Kontroly repository nejsou obnova.
+6. Ověření **obnovitelnosti** databáze. **N2 20. 12. 2026:** fyzická obnova zálohy `20261220-120257F`, `pg_amcheck` a logická obnova dumpu jsou **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**, run_id `20261220T132156Z-368518`. N2 neověřuje automaticky obnovu celého Restic snapshotu. Skutečná obnova celého Restic snapshotu do izolovaného prostředí, obnova ze vzdálené Restic kopie na domácím PC, PITR na zvolený čas a produkční `restore.sh` zůstávají otevřené.
 7. Postup obnovy po výpadku, provozní restore runbook a potřebné projektové skripty. **Nedokončeno.**
 
 Zálohování je součást etapy A a musí být dokončené před produkčním přechodem. Samostatně se eviduje: lokální příprava, Restic a skutečný obsah, pgBackRest full backup a archivace WAL, retenční politika, kontrola integrity, ověřená obnova a postup obnovy po výpadku.
 
-**N2 zůstává OPEN.** Lokální příprava, denní snapshot i `last-restorable` dokončení N2 nenahrazují. Skutečná obnova je nutná pro dokončení N2.
+**N2 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS.** Lokální příprava, denní snapshot i `last-restorable` toto ověření samy nenahrazují. N2 není dokončení celé zálohovací strategie a není obnova celého Restic snapshotu.
 
-Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou obnovitelnost.
+Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou obnovitelnost. Skutečná data se ukládají až po ověřené záloze.
 
 ## E2.2.6 — Migrace 0031
 
@@ -63,16 +63,17 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 
 ## Nejbližší úkoly
 
-Pořadí v rámci etapy A po doložení K1 20. 12. 2026. Izolovaný PASS **není** provozní dokončení. Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená.
+Pořadí v rámci etapy A po dokončení N2 20. 12. 2026. Izolovaný PASS **není** provozní dokončení. Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená.
 
-1. **Collector Compose** — zapojit `compose/60-collector.yml` na testovacím VPS; PostgreSQL i broker už běží. `deploy.sh` collector zatím nespouští.
-2. **ESP provisioning** — účty Dynsec `devices.code`; K4 ověřilo jen healthcheck.
-3. **E9 / historická interní etapa G** — provozní E2E T3S3 → MQTT → DB → ACK na testovacím VPS. Izolované testy toto ověření nenahrazují.
-4. **Zálohy etapy A** — N1 diagnostika je hotová 15. 12. 2026. Lokální příprava, full backup a denní snapshot jsou doložené 20. 12. 2026. Kontrola pgBackRest a WAL ve snapshotu je ve zdrojovém kódu a čeká na offline testy a provozní ověření. N2 zůstává OPEN. Další kroky: `restic check`, `pgbackrest verify`, testovací obnova do samostatného clusteru, obnova logického dumpu, recovery/PITR a provozní restore runbook se skripty. `last-restorable` obnovitelnost nepotvrzuje. Záloha a obnova blokují nahrání skutečných dat i produkční přechod.
-5. **Provozní stabilita sběru** a dokumentace provozu a obnovy.
-6. **E4** — decode worker a zápis odečtů; **writer reading→enqueue**; **M4** 36m keeper.
+1. **Obnova celého Restic snapshotu** — skutečná obnova celého Restic snapshotu do izolovaného prostředí. `restic check` a `pgbackrest verify` jsou PROVOZNĚ OVĚŘENO a tuto obnovu nenahrazují. N2 je dokončené a obnovu celého Restic snapshotu automaticky neověřuje. `last-restorable` obnovitelnost snapshotu nenahrazuje. Ověřená záloha zůstává podmínkou před ukládáním skutečných dat i před produkčním přechodem. PITR na zvolený čas, obnova ze vzdálené kopie na domácím PC a produkční restore runbook s `restore.sh` zůstávají oddělené.
+2. **Collector Compose** — zapojit `compose/60-collector.yml` na testovacím VPS; PostgreSQL i broker už běží. `deploy.sh` collector zatím nespouští. Collector zůstává nenasazený, dokud tento krok neproběhne.
+3. **Evidence měřidel** — evidence měřidel podle implementačního plánu, včetně bezpečného importu. Provozní sběr ESP32 tím nasazený není.
+4. **ESP provisioning** — účty Dynsec `devices.code`; K4 ověřilo jen healthcheck.
+5. **E9 / historická interní etapa G** — provozní E2E T3S3 → MQTT → DB → ACK na testovacím VPS. Izolované testy toto ověření nenahrazují.
+6. **Provozní stabilita sběru** a dokumentace provozu a obnovy.
+7. **E4** — decode worker a zápis odečtů; **writer reading→enqueue**; **M4** 36m keeper.
 
-K1 start, migrace testovací PostgreSQL na `0031`, 91 uživatelských tabulek, healthy PostgreSQL, stanza `sjv` a WAL archivace jsou doložené 20. 12. 2026. To **není** dokončení etapy A.
+K1 start, migrace testovací PostgreSQL na `0031`, healthy PostgreSQL, stanza `sjv` a WAL archivace jsou doložené 20. 12. 2026. N2 restore test 20. 12. 2026 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS. To **není** dokončení etapy A.
 
 ### N1 — Diagnostika denní Restic zálohy na VPS
 
@@ -86,12 +87,12 @@ K1 start, migrace testovací PostgreSQL na `0031`, 91 uživatelských tabulek, h
 
 ### N2 — Obnovit / vytvořit lokální přípravu
 
-- **Stav 20. 12. 2026:** lokální příprava **doložená**. `backup.sh run` dokončil pgBackRest full backup, dump a recovery soubory. Příprava `20261220T065832Z-3913888-20855`. To **není** dokončení N2. N2 zůstává OPEN, protože kontrola integrity a skutečná obnova neproběhly. Marker `current` sám o sobě není úspěšná záloha.
-- **Co:** Lokální přípravu vytváří jen `sudo ./scripts/backup.sh run` (dle `--help`: jen `run|status`); denní Restic nespouští.
-- **Proč:** Denní Restic čte `/backup/preparations/<id>` (+ `pgbackrest`), ne kořenové `dumps/`/`files` mount.
+- **Stav 20. 12. 2026:** **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**. Restore test `scripts/restore-test.sh` skončil `PASS`. run_id `20261220T132156Z-368518`. backup_label `20261220-120257F`. WAL `00000001000000000000001A`–`00000001000000000000001B`. `physical_restore: ok`, `dump_restore: ok`, `pg_amcheck: ok`, `cleanup: ok`. Živý Alembic `0031_ingest_rejections_mqtt_delivery`, `live_tables: 92`. Fyzická obnova, kontrola integrity obnoveného clusteru a logická obnova dumpu jsou oddělené doložené části téhož běhu. Lokální příprava `20261220T065832Z-3913888-20855` zůstává dřívějším doložením a sama N2 nedokončila.
+- **Co:** Lokální přípravu vytváří jen `sudo ./scripts/backup.sh run` (dle `--help`: jen `run|status`); denní Restic nespouští. N2 restore test obnovil schválenou zálohu do dočasných clusterů a živý cluster ani repository nezměnil.
+- **Proč:** Denní Restic čte `/backup/preparations/<id>` (+ `pgbackrest`), ne kořenové `dumps/`/`files` mount. N2 ověřuje obnovu z lokálního pgBackRest a logického dumpu.
 - **Předem:** **N1 dokončená** (splněno 15. 12. 2026). Prakticky také běžící PostgreSQL, protože `backup.sh run` provádí pgBackRest a `pg_dump` v kontejneru PostgreSQL. Politika `app-kek`: soubor se kopíruje jen když existuje a má 32 bajtů; pokud chybí a `meters.aes_key_enc` už obsahuje záznam, příprava je neúplná. Výslovné zadání zásahu na VPS.
 - **Hotovo jako lokální příprava:** `preparations/current` → immutable `<id>` s manifestem a očekávanými soubory. Doloženo 20. 12. 2026.
-- **Hotovo jako N2:** až po kontrole integrity a skutečné obnově. Nesnižovat požadavky N2.
+- **Hotovo jako N2:** splněno 20. 12. 2026 na testovacím VPS. N2 neověřuje automaticky obnovu celého Restic snapshotu a není dokončením celé zálohovací strategie.
 - **Ověření přípravy:** `sudo ./scripts/backup.sh status` + `readlink`/`ls` na `preparations/current` a cílový `<id>`.
 - **Poznámka:** Platný marker `current` je vstup pro plánovač, **ne** důkaz úspěšné vzdálené zálohy. `backup-last-restic.json` denní snapshot nepotvrzuje. `sjv-backup-last-restorable.json` potvrzuje kontrolu snapshotu, nikoli obnovitelnost.
 
@@ -107,10 +108,10 @@ K1 start, migrace testovací PostgreSQL na `0031`, 91 uživatelských tabulek, h
 
 ### K1 — Start testovací PostgreSQL
 
-- **Stav 20. 12. 2026:** migrace testovací PostgreSQL na Alembic `0031_ingest_rejections_mqtt_delivery` úspěšně dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Pozdější lokální příprava a full backup jsou doložené. Ověřená obnova doložená není. N2 zůstává OPEN.
+- **Stav 20. 12. 2026:** migrace testovací PostgreSQL na Alembic `0031_ingest_rejections_mqtt_delivery` úspěšně dokončená. V okamžiku K1 měla databáze `sjv` 91 uživatelských tabulek. PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Pozdější lokální příprava a full backup jsou doložené. Pozdější N2 restore test je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS; při tom běhu měl živý cluster 92 uživatelských tabulek.
 - **Co původně:** Explicitní provozní postup startu `sjv-postgresql` (mimo současný `deploy.sh` seznam) + první stanza-create.
 - **Proč:** Bez DB nemá smysl WAL Restic ani pozdější nasazení collectoru.
-- **Neznamená:** dokončenou etapu A, plnou zálohu, N2, nasazený collector ani produkční připravenost.
+- **Neznamená:** dokončenou etapu A, dokončení celé zálohovací strategie, nasazený collector ani produkční připravenost.
 - **Ověření:** doložení 20. 12. 2026 v [project-state.md](project-state.md) a [session-log.md](session-log.md). Tento zápis testy nespouštěl.
 
 ### K2 — Mosquitto Dynsec tooling a příprava po R40 — **HOTOVÉ** (repo)
@@ -140,7 +141,7 @@ K1 start, migrace testovací PostgreSQL na `0031`, 91 uživatelských tabulek, h
 
 **Neověřeno K4 (16. 12. 2026):** ESP32, ESP ACL v provozu, ingest telegramů, provozní collector/ACK, E2E rádio→DB. Izolované collector testy 19. 12. 2026 K4 nenahrazuje.
 
-- **Další:** collector Compose; ESP provisioning; provozní E2E; kontrola integrity a obnova. E3 je izolovaně uzavřené 20. 12. 2026. K1 je doložené 20. 12. 2026. N1 diagnostika 15. 12. 2026 je doložená. Lokální příprava, full backup a denní snapshot jsou doložené 20. 12. 2026. N2 zůstává OPEN.
+- **Další:** obnova celého Restic snapshotu do izolovaného prostředí; potom collector Compose, evidence měřidel a ESP provisioning. E3 je izolovaně uzavřené 20. 12. 2026. K1 je doložené 20. 12. 2026. N1 diagnostika 15. 12. 2026 je doložená. Lokální příprava, full backup, denní snapshoty, N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. N2 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS.
 
 ## Dokončené (dokumentace)
 
@@ -214,9 +215,9 @@ Tento seznam je historický. R31 je commitnutý v `f792256`. Aktuální pořadí
 
 ### S4 — Obnova: `restore.sh` / runbook Restic+pgBackRest
 
-- **Stav 20. 12. 2026:** denní snapshot a `last-restorable` jsou doložené. Skutečná obnova neproběhla. `restore.sh` a provozní restore runbook chybí. N2 zůstává OPEN.
-- **Další krok:** Provozně ověřit rozšířenou kontrolu snapshotu, potom `restic check`, `pgbackrest verify`, obnovu do samostatného clusteru, obnovu logického dumpu, recovery/PITR a provozní restore runbook se skripty. Dynsec/secrets politika zůstává součástí obnovy.
-- **Ověření:** Obnova do izolovaného clusteru z denního snapshotu. `last-restorable` toto ověření nenahrazuje.
+- **Stav 20. 12. 2026:** N2 restore test je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS. run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`. Fyzická obnova, `pg_amcheck` a logická obnova dumpu prošly. Denní snapshoty, `restic check` a `pgbackrest verify` jsou doložené. N2 neověřuje automaticky obnovu celého Restic snapshotu. `restore.sh` a provozní restore runbook chybí.
+- **Další krok:** Skutečná obnova celého Restic snapshotu do izolovaného prostředí. PITR na zvolený čas, obnova ze vzdálené kopie na domácím PC a produkční restore runbook zůstávají oddělené. Dynsec/secrets politika zůstává součástí obnovy.
+- **Ověření:** Obnova do izolovaného clusteru z denního snapshotu. `last-restorable`, N2, `restic check` ani `pgbackrest verify` toto ověření nenahrazují.
 
 ## Dlouhodobé úkoly
 

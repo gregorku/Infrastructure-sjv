@@ -12,9 +12,9 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 - Zálohování je součást etapy A a musí být dokončené před produkčním přechodem. Samostatně se eviduje lokální příprava, Restic a skutečný obsah, pgBackRest full backup a archivace WAL, retenční politika, kontrola integrity, ověřená obnova a postup obnovy po výpadku.
 - Před produkčním přechodem je povinná **konzistentní a ověřitelná** záloha testovací databáze a ověřená obnova na testovacím prostředí. Testovací záloha se do produkce neobnovuje. Produkční databáze vznikne z projektových migrací. Historický požadavek R42 na obnovení testovací databáze v produkci je nahrazený rozhodnutím z 20. 12. 2026 v [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 - Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co plánovaný produkční přechod podle R42 a etap A–D.
-- **Stav 20. 12. 2026:** PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Lokální příprava a denní Restic snapshot jsou provozně doložené; detail je níže. To **není** ověřená obnova. N2 zůstává OPEN, protože kontrola integrity a skutečná obnova ještě neproběhly. Produkční záložní cíl ani postup přechodu **nejsou** hotové.
+- **Stav 20. 12. 2026:** PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Lokální příprava a denní Restic snapshoty jsou provozně doložené. `restic check` a `pgbackrest --stanza=sjv --repo=1 verify` jsou **PROVOZNĚ OVĚŘENO**. N2 restore test je **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**: run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`, fyzická obnova, `pg_amcheck` a logická obnova dumpu. N2 ani kontroly repository neověřují obnovu celého Restic snapshotu. Produkční záložní cíl ani postup přechodu **nejsou** hotové.
 
-**Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Denní snapshot 20. 12. 2026 je doložený; kontrola integrity, obnova a DR test zůstávají k ověření.
+**Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Denní snapshoty, kontroly integrity a N2 restore test 20. 12. 2026 jsou doložené. Obnova celého Restic snapshotu, PITR na zvolený čas a DR test zůstávají k ověření.
 
 ## Dvě záložní umístění
 
@@ -23,15 +23,15 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 - **Cesta:** `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR` v `scripts/config.sh` a `.env.example`).
 - **Účel:** pgBackRest repo, lokální přípravy (`preparations/`), layout pro dumpy a soubory stacku.
 - **Ověřeno v kódu/docs:** cesta, layout, skripty `backup.sh` / `sjv-backup`, Compose mounty.
-- **Provozně doloženo 20. 12. 2026 na testovacím VPS:** lokální příprava, pgBackRest full backup, PostgreSQL dump, denní Restic snapshot a základní kontrola snapshotu.
-- **Neověřeno provozně:** přítomnost konkrétního pgBackRest backupu a WAL ve snapshotu, `restic check`, `pgbackrest verify`, obnova do samostatného clusteru, obnova logického dumpu, PITR a produkční obnova.
+- **Provozně doloženo 20. 12. 2026 na testovacím VPS:** lokální příprava, pgBackRest full backup, PostgreSQL dump, denní Restic snapshoty, N2 restore test zálohy `20261220-120257F` a `pgbackrest --stanza=sjv --repo=1 verify` PASS, **PROVOZNĚ OVĚŘENO**.
+- **Neověřeno provozně:** obnova celého Restic snapshotu, PITR na zvolený čas a produkční obnova.
 
 ### B. Samostatný PC server — vzdálená Restic kopie
 
 - **Účel:** šifrovaná kopie mimo disk VPS (3-2-1 „mimo lokalitu“).
 - **Doložený návrh:** `domaPcServer` + MikroTik DNAT (E5) + `rest-server --append-only` (E6); klient VPS `sjv-backup`.
 - **Příklad URL v dokumentaci** (`rest:https://infrastructure-sjv@10.100.101.12:8000/…`) je **vzor**, ne potvrzená produkční adresa.
-- **Provozně doloženo 20. 12. 2026:** denní Restic snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` z testovací přípravy. To není ověřená obnova ze vzdálené kopie.
+- **Provozně doloženo 20. 12. 2026:** starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` s kompletní složkou backupu `20261220-120257F`. `restic check` PASS, 1116/1116 snapshotů, bez chyb. N2 restore test obnovil lokální pgBackRest zálohu `20261220-120257F`. To není ověřená obnova ze vzdálené Restic kopie ani obnova celého Restic snapshotu.
 - **Neověřeno / k doplnění:** LAN IP PC, porty, že rest-server běží jako dlouhodobě ověřený cíl, ověřená obnova ze vzdálené kopie.
 - **Mimo správu projektu (rozhodnutí 4):** případná další domácí kopie nad rámec rest-server cíle.
 
@@ -80,7 +80,7 @@ Stavy: infrastruktura připravena ≠ záloha nakonfigurována ≠ záloha úsp�
 - **Automatické expire je vypnuté** (`expire-auto = n`). `scripts/backup.sh` `pgbackrest expire` nevolá, takže WAL potřebné k obnově nemaže. Expire až po potvrzeném vzdáleném snapshotu zůstává samostatný krok ([Konzistence](#konzistence-vzdálené-kopie)).
 - Lokální repozitář není šifrovaný pgBackRestem. Leží na stejném disku jako DB a mimo VPS ho šifruje restic. Obnova pak nepotřebuje další heslo.
 - PostgreSQL běží s `--data-checksums` (převzato z reference).
-- Verze je pgBackRest 2.60.1 nad PostgreSQL 19.0 (R33). `PG_CONTROL_VERSION` 1905 a `XLOG_PAGE_MAGIC` 0xD122 se shodují s vydáním 19.0. Poznámky k 2.60.1 jmenují 19rc2. Konstanta katalogu v nástroji je 202605131 a vydání 19.0 má 202610061. Běh čte číslo katalogu z `pg_control`. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu 30,3 MB (1 273 souborů), archivaci WAL a obnovu do samostatného clusteru s `archive_mode=off` a repozitářem jen pro čtení. `scripts/backup.sh` umí stejné kroky spustit v kontejneru a v offline testech je zastupují jen náhradní příkazy. Doložení 20. 12. 2026 na testovacím VPS: stanza `sjv` vytvořená, kontrola úspěšná, WAL archivace úspěšná a pgBackRest full backup `20261220-075833F`. `pgbackrest expire`, PITR na zvolený čas, `restore.sh` a vzdálená obnova ověřené nejsou. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
+- Verze je pgBackRest 2.60.1 nad PostgreSQL 19.0 (R33). `PG_CONTROL_VERSION` 1905 a `XLOG_PAGE_MAGIC` 0xD122 se shodují s vydáním 19.0. Poznámky k 2.60.1 jmenují 19rc2. Konstanta katalogu v nástroji je 202605131 a vydání 19.0 má 202610061. Běh čte číslo katalogu z `pg_control`. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu 30,3 MB (1 273 souborů), archivaci WAL a obnovu do samostatného clusteru s `archive_mode=off` a repozitářem jen pro čtení. `scripts/backup.sh` umí stejné kroky spustit v kontejneru a v offline testech je zastupují jen náhradní příkazy. Doložení 20. 12. 2026 na testovacím VPS: stanza `sjv` vytvořená, kontrola úspěšná, WAL archivace úspěšná, pgBackRest full backup `20261220-075833F` a `pgbackrest --stanza=sjv --repo=1 verify` PASS, **PROVOZNĚ OVĚŘENO**. N2 20. 12. 2026 ověřil testovací obnovu zálohy `20261220-120257F` do samostatného clusteru. `pgbackrest expire`, PITR na zvolený čas, `restore.sh`, obnova celého Restic snapshotu a vzdálená obnova ověřené nejsou. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
 
 ### Denní logický dump
 
@@ -147,7 +147,7 @@ Kopie obsahu `restic-key-password` musí být mimo VPS a mimo zálohu `preparati
 
 ### Co obnova potřebuje
 
-Běžná obnova se současnými přihlašovacími údaji potřebuje adresu s uživatelem `infrastructure-sjv`, `RESTIC_REST_PASSWORD`, certifikát a obsah `restic-key-password`. Dešifrování je heslo z tohoto souboru, protože `restic init` zakládá jeden klíč a `restic key add` v repozitáři není. Skript `restore.sh` ani `restore-test.sh` tuto obnovu neprovádí.
+Běžná obnova se současnými přihlašovacími údaji potřebuje adresu s uživatelem `infrastructure-sjv`, `RESTIC_REST_PASSWORD`, certifikát a obsah `restic-key-password`. Dešifrování je heslo z tohoto souboru, protože `restic init` zakládá jeden klíč a `restic key add` v repozitáři není. Produkční `restore.sh` tuto Restic obnovu neprovádí. One-shot N2 `scripts/restore-test.sh` obnovuje z lokálního pgBackRest repozitáře a logického dumpu, ne z celého Restic snapshotu.
 
 Obnova po kompromitaci heslo účtu `infrastructure-sjv` zneplatní. Náhradní HTTP účet v současné implementaci není. Zbývá návrh přímého čtení úložiště na disku domácího serveru a dešifrování stejným heslem z `restic-key-password`.
 
@@ -156,7 +156,7 @@ NEIMPLEMENTOVANÉ, jen návrh:
 - účet `sjv-recovery` a jeho heslo,
 - druhá instance `rest-server-sjv-recovery`,
 - klíče se jmény `recovery` a `maintenance`,
-- `restic key add`, `restic key remove`, `restore.sh` a `restore-test.sh`.
+- `restic key add`, `restic key remove` a produkční `restore.sh`. Měsíční obnova z Restic snapshotu zůstává návrh. One-shot N2 `scripts/restore-test.sh` je v repozitáři a tuto Restic obnovu nenahrazuje.
 
 Mimo VPS a mimo plánovanou zálohu `preparations/` se uchovává kopie šifrovacího hesla, certifikát REST serveru a postup k domácímu serveru. Heslo `infrastructure-sjv` leží na VPS v runtime `.env`. Po jeho zneplatnění se pro obnovu nepoužije.
 
@@ -205,13 +205,13 @@ Denní běh rozlišuje tři úrovně:
    - `archive/sjv/archive.info` a `archive.info.copy`; obě kopie musí mít stejný obsah a stejné `db-id`, `db-version` a `db-system-id` jako `backup.info`;
    - celý WAL rozsah backupu od `backup-archive-start` do `backup-archive-stop` včetně obou krajních segmentů. Rozsah se sestaví stejně jako `pgLsnRangeToWalSegmentList` v pgBackRest 2.60.1: jedna timeline ze jména WAL, `backup-lsn-start`/`backup-lsn-stop` a velikost segmentu. Manifest velikost segmentu neukládá. Kontrola ji čte z long page headeru dekomprimovaného WAL (`xlp_seg_size`). `pg_control` tutéž hodnotu drží, snapshotová kontrola ho neparsuje. Další segment vzniká stejně jako `walSegmentNext`: číslo segmentu se zvýší a po `0xFFFFFFFF / velikost` přejde na další log. Timeline se v tomto rozsahu nemění. Když start a stop mají různou timeline, LSN chybí, LSN neodpovídá jménům WAL, nebo pořadí není platné, kontrola selže s konkrétním důvodem a nespadne zpět na pouhé dva krajní segmenty.
    U každého segmentu rozsahu kontrola provede:
-     1. **Název WAL souboru.** Cesty čte `jq` z JSON lines výstupu `restic ls --json`. Platný název je `<WAL>-<SHA1 40 hex>` s volitelnou příponou `.gz`, `.lz4`, `.zst`, `.xz` nebo `.bz2` a leží v adresáři z prvních 16 znaků názvu WAL.
-     2. **Archive ID.** Adresář WAL musí být archive ID z `archive.info`, tedy `<db-version>-<db-id>`. Syntakticky platné, ale jiné archive ID kontrolu neprojde.
-     3. **SHA1 obsahu.** Soubor se načte `restic dump`. U `.gz` a `.bz2` se obsah dekomprimuje, protože pgBackRest počítá SHA1 z nekomprimovaného WAL. Výsledek se porovná se suffixem názvu. Pro `.lz4`, `.zst` a `.xz` image nemá dekompresor, SHA1 se proto neověří a kontrola selže. Tato SHA1 není `restic check` ani `pgbackrest verify`.
-     4. Kontrola rozlišuje chybějící segment, nesprávné archive ID, chybný název a neshodu SHA1.
+   - **Název WAL souboru.** Cesty čte `jq` z JSON lines výstupu `restic ls --json`. Platný název je `<WAL>-<SHA1 40 hex>` s volitelnou příponou `.gz`, `.lz4`, `.zst`, `.xz` nebo `.bz2` a leží v adresáři z prvních 16 znaků názvu WAL.
+   - **Archive ID.** Adresář WAL musí být archive ID z `archive.info`, tedy `<db-version>-<db-id>`. Syntakticky platné, ale jiné archive ID kontrolu neprojde.
+   - **SHA1 obsahu.** Soubor se načte `restic dump`. U `.gz` a `.bz2` se obsah dekomprimuje, protože pgBackRest počítá SHA1 z nekomprimovaného WAL. Výsledek se porovná se suffixem názvu. Pro `.lz4`, `.zst` a `.xz` image nemá dekompresor, SHA1 se proto neověří a kontrola selže. Tato SHA1 není `restic check` ani `pgbackrest verify`.
+   - Kontrola rozlišuje chybějící segment, nesprávné archive ID, chybný název a neshodu SHA1.
    Identitu backupu čte `restic dump` z metadat snapshotu a porovná ji s labelem a typem v manifestu přípravy i s lokálními kopiemi metadat. Lokální `archive.info` a `archive.info.copy` musí být shodné ještě před snapshotem. Při neúplném snapshotu nový `last-restorable` nevznikne. Předchozí platný marker se nesmaže ani nepřepíše.
-2. **Kontrola integrity záloh.** `restic check` a `pgbackrest verify` ověřují celý repozitář. Zůstávají samostatné a dosud neprovedené. SHA1 WAL rozsahu backupu tuto kontrolu nenahrazuje a neověřuje WAL mimo tento rozsah.
-3. **Skutečná obnova.** Teprve restore do samostatného clusteru, obnova dumpu a PITR ověří obnovitelnost.
+2. **Kontrola integrity záloh.** `restic check` ověřuje integritu Restic repository. `pgbackrest verify` ověřuje pgBackRest repository. Obě kontroly jsou 20. 12. 2026 **PROVOZNĚ OVĚŘENO**: `restic check` PASS, 1116/1116 snapshotů, bez chyb; `pgbackrest --stanza=sjv --repo=1 verify` PASS. SHA1 WAL rozsahu backupu ve snapshotu je samostatná kontrola obsahu a tyto kontroly repository nenahrazuje. Kontroly repository nejsou skutečnou obnovou celého Restic snapshotu.
+3. **Skutečná obnova.** N2 20. 12. 2026 je **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**: restore do samostatného clusteru, `pg_amcheck` a obnova dumpu z lokálního pgBackRest. Obnova celého Restic snapshotu, PITR na zvolený čas, obnova ze vzdálené kopie a produkční restore runbook s `restore.sh` zůstávají otevřené.
 
 Manifest přípravy už pole `pgbackrest_label` a `pgbackrest_type` obsahuje. Schéma zůstává `1`.
 
@@ -228,7 +228,37 @@ Provozní ověření na testovacím VPS, zapsané podle doložení; tento dokume
 
 Restic kontejner běžel jako UID 0 s `cap_drop: ALL`, takže bez doplňkové skupiny nečetl pgBackRest adresáře skupiny 999. Provozní oprava přidala do `compose/30-backup.yml` `group_add: "999"`. Po nasazení scheduler hlásí denní zálohu `status: ok`. Vlastníci a oprávnění pgBackRest se neměnili.
 
-N2 tím není dokončené. Tehdejší `last-restorable` potvrzoval jen cesty přípravy. Rozšířená kontrola pgBackRest a WAL ve snapshotu je ve zdrojovém kódu; provozní ověření této kontroly tento zápis nedělal. Otevřené zůstává `restic check`, `pgbackrest verify`, testovací obnova do samostatného clusteru, obnova logického dumpu, recovery/PITR a provozní restore runbook se skripty.
+Tento odstavec zůstává evidencí stavu po denním snapshotu, před restore testem. Tehdejší `last-restorable` potvrzoval jen cesty přípravy. Pozdější N2 restore je v evidenci níže. Pozdější kontroly integrity a novější snapshot jsou v evidenci kontrol integrity níže.
+
+### Provozní evidence N2 20. 12. 2026
+
+Provozní ověření na testovacím VPS, zapsané podle doložení; tento dokumentační zápis VPS znovu nekontroloval a restore nespouštěl:
+
+- VPS checkout `080db3b`.
+- `scripts/restore-test.sh` skončil `PASS`.
+- run_id `20261220T132156Z-368518`.
+- backup_label `20261220-120257F`.
+- WAL start `00000001000000000000001A`, WAL stop `00000001000000000000001B`.
+- Fyzická obnova `physical_restore: ok`. PostgreSQL recovery dokončilo obnovu po `pg_wal_replay_resume()`.
+- Kontrola integrity obnoveného clusteru `pg_amcheck: ok`. Rozšíření `amcheck` bylo nainstalováno jen v dočasné obnovené databázi.
+- Logická obnova `dump_restore: ok` do samostatného kontejneru.
+- `cleanup: ok`. Živý PostgreSQL a pgBackRest repository zůstaly nezměněné.
+- `live_alembic: 0031_ingest_rejections_mqtt_delivery`, `live_tables: 92`.
+
+**N2: HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS.** N2 neověřuje automaticky obnovu celého Restic snapshotu. N2 není dokončením celé zálohovací strategie ani etapy A. Kontroly integrity a novější snapshot jsou v evidenci níže.
+
+### Provozní evidence kontrol integrity a Restic snapshotů 20. 12. 2026
+
+Provozní ověření na testovacím VPS, zapsané podle doložení; tento dokumentační zápis VPS znovu nekontroloval a kontroly repository nespouštěl:
+
+- `restic check`: PASS, 1116/1116 snapshotů, bez chyb. Stav: **PROVOZNĚ OVĚŘENO**.
+- `pgbackrest --stanza=sjv --repo=1 verify`: PASS. Stav: **PROVOZNĚ OVĚŘENO**.
+- Starší snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` zůstává evidovaný. Byl částečný kvůli oprávněním.
+- Novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` vznikl po opravě přístupu backup kontejneru ke skupině GID 999.
+- Novější snapshot obsahuje kompletní složku pgBackRest backupu `20261220-120257F`, `backup.info`, `backup.info.copy`, `backup.history`, logický dump `sjv-20261220T110304Z.dump` a manifest.
+- Přítomnost těchto souborů ve snapshotu není ověřená obnova celého Restic snapshotu.
+
+Rozlišení: `restic check` je kontrola integrity Restic repository. `pgbackrest verify` je kontrola pgBackRest repository. Kontrola konkrétního WAL rozsahu v Restic snapshotu je samostatná. N2 je samostatný úspěšný test lokální pgBackRest obnovy a logického dumpu. Skutečná obnova celého Restic snapshotu do izolovaného prostředí zůstává otevřená, stejně jako PITR na zvolený čas, obnova ze vzdálené kopie na domácím PC a produkční restore runbook s `restore.sh`.
 
 ## Konzistence vzdálené kopie
 
@@ -252,14 +282,14 @@ Restic čte soubory postupně. pgBackRest během zálohy zapisuje soubory záloh
 
 ### Ověření
 
-Návrh. `backup-verify.sh` a `restore-test.sh` v repozitáři nejsou. Doložení 20. 12. 2026 pokrývá lokální přípravu, full backup, dump a denní snapshot. Tehdejší kontrola snapshotu ověřovala jen cesty přípravy. Rozšířená kontrola pgBackRest, archive ID a SHA1 celého WAL rozsahu backupu je implementovaná ve zdrojovém kódu a provozně zatím neověřená. Následující kontroly integrity a obnovy zůstávají otevřené.
+Návrh níže popisuje týdenní `backup-verify.sh` a měsíční obnovu z Resticu. One-shot N2 `scripts/restore-test.sh` je v repozitáři a 20. 12. 2026 na testovacím VPS ověřil fyzickou obnovu, `pg_amcheck` a logickou obnovu dumpu. To není měsíční obnova celého Restic snapshotu. Doložení 20. 12. 2026 pokrývá lokální přípravu, full backup, dump, denní snapshoty, N2, `restic check` a `pgbackrest verify`. Obnova ze vzdálené kopie a obnova celého Restic snapshotu zůstávají otevřené. Týdenní skript `backup-verify.sh` zůstává NEIMPLEMENTOVANÝ; provozní PASS kontrol 20. 12. 2026 tento skript nenahrazuje.
 
 - `backup-verify.sh` (týdně), NEIMPLEMENTOVANÉ:
   - `restic check --read-data-subset=5%`,
   - porovná nejnovější segment WAL v lokálním `archive/` s nejnovějším v posledním snapshotu `wal`,
   - `pgbackrest verify` a `pgbackrest info` nad lokálním repo1.
-- `restore-test.sh` (měsíčně), NEIMPLEMENTOVANÉ, má ověřit celý postup obnovy z resticu včetně `pgbackrest verify` nad obnoveným repozitářem a PITR. `pgbackrest verify` hlásí chybějící rozsahy WAL. Přesný formát výstupu pro automatickou kontrolu se ověří ve fázi 3.
-- Otevřené: provozní ověření rozšířené kontroly snapshotu, `restic check`, `pgbackrest verify`, testovací obnova do samostatného PostgreSQL clusteru, obnova logického dumpu, recovery/PITR a provozní restore runbook se skripty.
+- měsíční obnova z Resticu, NEIMPLEMENTOVANÁ, má ověřit celý postup obnovy z resticu včetně `pgbackrest verify` nad obnoveným repozitářem a PITR. One-shot N2 `scripts/restore-test.sh` tuto měsíční obnovu nenahrazuje. `pgbackrest verify` hlásí chybějící rozsahy WAL. Přesný formát výstupu pro automatickou kontrolu se ověří ve fázi 3.
+- Otevřené: obnova celého Restic snapshotu do izolovaného prostředí, PITR na zvolený čas, obnova ze vzdálené kopie na domácím PC a produkční restore runbook s `restore.sh`. N2 testovací obnova do samostatného clusteru, obnova logického dumpu, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026.
 
 ## Append-only a oddělení oprávnění
 
@@ -348,7 +378,7 @@ Až budou založené, a dnes jsou NEIMPLEMENTOVANÉ: heslo klíče `recovery`, h
 
 ## Skripty
 
-V repozitáři je `backup/sjv-backup.sh`, `scripts/init-backup.sh` a `scripts/backup.sh`. `backup-verify.sh`, `backup-status.sh`, `restore.sh` a `restore-test.sh` jsou NEIMPLEMENTOVANÉ. `backup.sh` má `set -Eeuo pipefail`, vlastní `flock` a stav v `state/backup.json`.
+V repozitáři je `backup/sjv-backup.sh`, `scripts/init-backup.sh`, `scripts/backup.sh` a one-shot N2 `scripts/restore-test.sh`. `backup-verify.sh`, `backup-status.sh` a produkční `restore.sh` jsou NEIMPLEMENTOVANÉ. Měsíční obnova z Restic snapshotu podle návrhu níže zůstává NEIMPLEMENTOVANÁ. `backup.sh` má `set -Eeuo pipefail`, vlastní `flock` a stav v `state/backup.json`.
 
 | Skript | Zámky | Účel |
 | --- | --- | --- |
@@ -357,7 +387,7 @@ V repozitáři je `backup/sjv-backup.sh`, `scripts/init-backup.sh` a `scripts/ba
 | `backup-verify.sh` | `verify.lock` | viz [Ověření](#ověření), plus `sha256` dumpů a hash řetězec auditu v živé DB |
 | `backup-status.sh` | žádný | stáří posledního WAL v repo1, posledního full a diff, posledních snapshotů `daily` a `wal`, posledního testu obnovy, platnost certifikátu MQTT. `--alert` vrací nenulový kód a vloží notifikaci |
 | `restore.sh` | `backup.lock`, `repo.lock` exkluzivně | obnova produkce. Dvoufázová: bez `--replace-data` jen ověří. S `--confirm infrastructure-sjv` obnoví do nového datového adresáře a teprve po kontrole přepne |
-| `restore-test.sh` | `restore-test.lock` | izolovaná testovací obnova, nikdy nesahá na produkční DB |
+| `scripts/restore-test.sh` | `restore-test.lock` | one-shot N2 test: obnova schválené zálohy a dumpu do dočasných clusterů, bez zásahu do živé DB a repository. Měsíční obnova z Resticu podle návrhu níže tím nahrazená není |
 
 ### `restore.sh` (produkce)
 
@@ -376,7 +406,7 @@ NEIMPLEMENTOVANÉ. Návrh:
 
 ### `restore-test.sh` (izolovaný test)
 
-NEIMPLEMENTOVANÉ. Návrh:
+One-shot N2 `scripts/restore-test.sh` je implementovaný a 20. 12. 2026 na testovacím VPS skončil `PASS`. Návrh níže popisuje měsíční obnovu z Restic snapshotu. Ta zůstává NEIMPLEMENTOVANÁ. N2 tuto měsíční obnovu ani obnovu celého Restic snapshotu nenahrazuje. Návrh:
 
 1. Vytvoří dočasný kontejner `sjv-restore-test-<stamp>` se sítí `none` a vlastním dočasným adresářem. S produkčními sítěmi ani daty nic nesdílí. Restic běží v samostatném kroku na `sjv-egress` a zapisuje jen do dočasného adresáře.
 2. Vzdálený zdroj (výchozí, měsíčně):
@@ -447,7 +477,7 @@ Odhady časů jsou předběžné. Ilustrační výpočet přenosu, ne údaj o sk
 - poprvé před ostrým provozem, potom dvakrát ročně,
 - výsledek se zapíše do `docs/operations.md` s naměřenými časy.
 
-Návrh měsíčního `restore-test.sh` má ověřovat obnovitelnost dat a měřit dobu obnovy DB. Skript je NEIMPLEMENTOVANÝ a celé RTO neověřuje.
+Návrh měsíčního `restore-test.sh` má ověřovat obnovitelnost dat z Resticu a měřit dobu obnovy DB. Tato měsíční obnova zůstává NEIMPLEMENTOVANÁ a celé RTO neověřuje. One-shot N2 test 20. 12. 2026 ověřil lokální obnovu na testovacím VPS a RTO celé obnovy na novém VPS neměřil.
 
 ## Pravidelné úlohy a kontroly
 
@@ -457,6 +487,6 @@ Návrh měsíčního `restore-test.sh` má ověřovat obnovitelnost dat a měři
 | `sjv-backup` tag `wal` | běžně 300 s; po obsazeném zámku 60 s | poslední snapshot `wal` starší než 15 min. Dlouhá denní úloha práh může překročit, souběžný Restic se nespouští |
 | `backup.sh`, NEIMPLEMENTOVANÉ | denně | poslední full starší než 8 dní, diff starší než 26 h, nebo snapshot `daily` starší než 26 h |
 | `backup-verify.sh`, NEIMPLEMENTOVANÉ | týdně | jakákoli chyba |
-| `restore-test.sh`, NEIMPLEMENTOVANÉ | měsíčně | neúspěch, nebo poslední úspěch starší než 31 dní |
+| měsíční obnova z Resticu, NEIMPLEMENTOVANÁ | měsíčně | neúspěch, nebo poslední úspěch starší než 31 dní. One-shot N2 20. 12. 2026 tuto měsíční úlohu nenahrazuje |
 | DR test | 2× ročně | naměřené RTO nad 4 h |
 | Kontrola na domácím serveru | 15 min | nejnovější snapshot `wal` starší než 20 min, `daily` starší než 26 h, neobvyklý nárůst |
