@@ -5,7 +5,10 @@
 # It joins only sjv-egress and publishes no port.
 # The process stays root because the backup trees are mode 700 and the
 # repository key file is mode 600, both owned by the host root. Capabilities
-# are dropped. Sources and the TLS certificate are read-only.
+# are dropped, so root cannot bypass file modes. Supplementary GID 999 is the
+# postgres group of the pinned PostgreSQL image and lets this container read
+# the group-readable pgBackRest repository. Sources and the TLS certificate
+# are read-only.
 #
 ###############################################################################
 
@@ -23,6 +26,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    group_add:
+      - "999"
     read_only: true
     tmpfs:
       - /tmp
