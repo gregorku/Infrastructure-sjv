@@ -21,9 +21,16 @@ from sjv_collector.db import (
     connection_unusable,
     reconnect_collector,
 )
-from sjv_collector.delivery import DeliveryJob, DeliveryOutcome, finish_tx2, process_delivery
+from sjv_collector.delivery import (
+    DeliveryJob,
+    DeliveryOutcome,
+    device_code_from_topic,
+    finish_tx2,
+    process_delivery,
+)
 from sjv_collector.mqtt_client import (
     build_client,
+    publish_application_ack,
     send_puback,
     suback_grants_qos1,
     subscribe_telegrams,
@@ -325,17 +332,67 @@ class CollectorRuntime:
             )
 
         if result.outcome.value == "tx1_committed":
+            evaluated = None
             try:
-                finish_tx2(conn, result)
+                evaluated = finish_tx2(conn, result)
             except Exception:
                 logger.exception(
                     "event=tx2_failed payload_id=%s mid=%s",
                     None if result.accepted is None else result.accepted.payload_id,
                     job.mid,
                 )
+            else:
+                if evaluated is not None and result.accepted is not None:
+                    self.events.append(("tx2_finished", result.accepted.payload_id))
+                # FAIL_CLOSED may withhold Hop B PUBACK; Application ACK still
+                # follows a successful TX2 when MQTT can publish.
+                self._publish_delivery_application_ack(job, result, evaluated)
         if connection_unusable(conn) and not self._stop.is_set():
             return self._reconnect_db(conn)
         return conn
+
+    def _publish_delivery_application_ack(self, job: DeliveryJob, result, evaluated) -> None:
+        """Publish the library-built ACK after TX2. Never rebuilds ACK statuses."""
+
+        if evaluated is None:
+            return
+        application_ack = evaluated.application_ack
+        if application_ack is None:
+            logger.info(
+                "event=application_ack_skipped mid=%s reason=ack_none",
+                job.mid,
+            )
+            return
+        accepted = result.accepted
+        if accepted is not None and accepted.tx1_committed:
+            if len(evaluated.evaluations) != len(accepted.item_indexes):
+                logger.error(
+                    "event=application_ack_skipped mid=%s reason=tx2_incomplete",
+                    job.mid,
+                )
+                return
+        device_code = device_code_from_topic(job.topic)
+        if not device_code:
+            logger.error(
+                "event=application_ack_skipped mid=%s reason=invalid_topic",
+                job.mid,
+            )
+            return
+        client = self._client
+        if client is None or not client.is_connected():
+            logger.error(
+                "event=application_ack_publish_failed mid=%s reason=mqtt_unavailable",
+                job.mid,
+            )
+            return
+        if publish_application_ack(client, device_code, application_ack):
+            self.events.append(("application_ack", job.mid))
+            return
+        logger.error(
+            "event=application_ack_publish_failed mid=%s topic_device=%s",
+            job.mid,
+            device_code,
+        )
 
     def _reconnect_db(self, conn):
         delay = 1.0

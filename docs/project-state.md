@@ -1,6 +1,6 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-19. Aktuální HEAD pracovního stromu: `227ebc2` (`opravy`). Tento dokumentační zápis testy nespouštěl; výsledky přebírá doložené běhy na VPS z 19. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-19. Aktuální HEAD pracovního stromu: `67ef974` (`cursor`). Tento dokumentační zápis testy nespouštěl; výsledky přebírá doložené běhy na VPS z 19. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **IZOLOVANĚ OTESTOVÁNO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO**. Izolovaný PASS není provozní ověření ani nasazení.
 

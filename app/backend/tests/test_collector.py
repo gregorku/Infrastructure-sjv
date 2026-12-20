@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import ast
+import json
 import threading
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+from paho.mqtt.client import MQTT_ERR_SUCCESS
 from sjv_collector.config import SUBSCRIBE_QOS, SUBSCRIBE_TOPIC, CollectorConfig
 from sjv_collector.delivery import (
     DeliveryJob,
@@ -18,7 +20,14 @@ from sjv_collector.delivery import (
     process_delivery,
     rejection_is_durable,
 )
-from sjv_collector.mqtt_client import build_client, suback_grants_qos1
+from sjv_collector.mqtt_client import (
+    ACK_PUBLISH_QOS,
+    ACK_PUBLISH_TIMEOUT_S,
+    application_ack_topic,
+    build_client,
+    publish_application_ack,
+    suback_grants_qos1,
+)
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
 from sjv_ingest.auth_resolve import AuthResolveError
 from sjv_ingest.meter_ingress_filter import IngressFailClosedError
@@ -427,6 +436,234 @@ class CallbackAndClientTests(unittest.TestCase):
         self.assertFalse(suback_grants_qos1([SimpleNamespace(value=0, is_failure=False)]))
         self.assertFalse(suback_grants_qos1([SimpleNamespace(value=0x80, is_failure=True)]))
         self.assertFalse(suback_grants_qos1([]))
+
+
+class FakePublishInfo:
+    def __init__(self, rc=MQTT_ERR_SUCCESS, published=True):
+        self.rc = rc
+        self.published = published
+        self.wait_timeout = None
+
+    def wait_for_publish(self, timeout=None):
+        self.wait_timeout = timeout
+
+    def is_published(self):
+        return self.published
+
+
+class FakeAckClient:
+    def __init__(self, *, connected=True, rc=MQTT_ERR_SUCCESS, published=True):
+        self.connected = connected
+        self.rc = rc
+        self.published = published
+        self.calls = []
+        self.acks = []
+        self.last_info = None
+
+    def is_connected(self):
+        return self.connected
+
+    def ack(self, mid, qos):
+        self.acks.append((mid, qos))
+        return MQTT_ERR_SUCCESS
+
+    def publish(self, topic, payload, qos=0, retain=False):
+        self.calls.append(
+            {"topic": topic, "payload": payload, "qos": qos, "retain": retain}
+        )
+        self.last_info = FakePublishInfo(rc=self.rc, published=self.published)
+        return self.last_info
+
+
+def _ack(status="accepted", msg_key="9f3c51a07be2d410-17-1"):
+    wire = {"v": 1, "results": [{"msg_key": msg_key, "status": status}]}
+    return SimpleNamespace(to_wire=lambda: wire, wire=wire)
+
+
+def _evaluated(*, ack, item_count=1):
+    return SimpleNamespace(
+        application_ack=ack,
+        evaluations=tuple(object() for _ in range(item_count)),
+        accepted=_accepted(payload_id=11),
+    )
+
+
+class ApplicationAckPublishAdapterTests(unittest.TestCase):
+    def test_publishes_wire_payload_qos1_retain_false(self):
+        client = FakeAckClient()
+        ack = _ack("invalid")
+        self.assertTrue(publish_application_ack(client, "ESP-SJV-001", ack))
+        self.assertEqual(len(client.calls), 1)
+        call = client.calls[0]
+        self.assertEqual(call["topic"], "sjv/v1/dev/ESP-SJV-001/ack")
+        self.assertEqual(call["qos"], ACK_PUBLISH_QOS)
+        self.assertEqual(call["qos"], 1)
+        self.assertFalse(call["retain"])
+        self.assertEqual(json.loads(call["payload"]), ack.to_wire())
+        self.assertEqual(client.last_info.wait_timeout, ACK_PUBLISH_TIMEOUT_S)
+
+    def test_none_ack_is_not_published(self):
+        client = FakeAckClient()
+        self.assertFalse(publish_application_ack(client, "ESP-SJV-001", None))
+        self.assertEqual(client.calls, [])
+
+    def test_publish_rc_failure_is_not_success(self):
+        client = FakeAckClient(rc=4)
+        self.assertFalse(publish_application_ack(client, "ESP-SJV-001", _ack()))
+        self.assertEqual(len(client.calls), 1)
+
+    def test_broker_confirm_timeout_is_not_success(self):
+        client = FakeAckClient(published=False)
+        self.assertFalse(publish_application_ack(client, "ESP-SJV-001", _ack(), timeout=0.1))
+        self.assertEqual(client.last_info.wait_timeout, 0.1)
+
+    def test_ack_topic_uses_device_code(self):
+        self.assertEqual(
+            application_ack_topic("ESP-SJV-001"),
+            "sjv/v1/dev/ESP-SJV-001/ack",
+        )
+
+
+class RuntimeApplicationAckTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime = _runtime()
+        self.runtime._accepting.set()
+        self.client = FakeAckClient()
+        self.runtime._client = self.client
+        self._original_process = runtime_mod.process_delivery
+        self._original_tx2 = runtime_mod.finish_tx2
+
+    def tearDown(self):
+        runtime_mod.process_delivery = self._original_process
+        runtime_mod.finish_tx2 = self._original_tx2
+
+    def _tx1_result(self, *, payload_id=11):
+        return DeliveryResult(
+            outcome=DeliveryOutcome.TX1_COMMITTED,
+            puback_allowed=True,
+            accepted=_accepted(payload_id=payload_id),
+        )
+
+    def test_publish_happens_after_tx2_with_topic_and_wire_payload(self):
+        order = []
+        ack = _ack("accepted")
+
+        def process(conn, job):
+            order.append("tx1")
+            return self._tx1_result()
+
+        def finish(conn, result):
+            order.append("tx2")
+            return _evaluated(ack=ack)
+
+        runtime_mod.process_delivery = process
+        runtime_mod.finish_tx2 = finish
+        original_publish = self.client.publish
+
+        def publish(topic, payload, qos=0, retain=False):
+            order.append("ack")
+            return original_publish(topic, payload, qos=qos, retain=retain)
+
+        self.client.publish = publish
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(order, ["tx1", "tx2", "ack"])
+        self.assertEqual(self.client.acks, [(7, 1)])
+        self.assertEqual(len(self.client.calls), 1)
+        call = self.client.calls[0]
+        self.assertEqual(call["topic"], application_ack_topic("ESP-SJV-001"))
+        self.assertEqual(call["qos"], 1)
+        self.assertFalse(call["retain"])
+        self.assertEqual(json.loads(call["payload"]), ack.to_wire())
+        names = [event[0] for event in self.runtime.events]
+        self.assertLess(names.index("tx2_finished"), names.index("application_ack"))
+
+    def test_none_ack_does_not_publish(self):
+        runtime_mod.process_delivery = lambda conn, job: self._tx1_result()
+        runtime_mod.finish_tx2 = lambda conn, result: _evaluated(ack=None)
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.calls, [])
+        self.assertFalse(any(event[0] == "application_ack" for event in self.runtime.events))
+
+    def test_tx2_exception_does_not_publish(self):
+        runtime_mod.process_delivery = lambda conn, job: self._tx1_result()
+
+        def boom(conn, result):
+            raise RuntimeError("tx2 failed")
+
+        runtime_mod.finish_tx2 = boom
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.calls, [])
+        self.assertEqual(self.client.acks, [(7, 1)])
+
+    def test_incomplete_tx2_does_not_publish(self):
+        runtime_mod.process_delivery = lambda conn, job: self._tx1_result()
+        runtime_mod.finish_tx2 = lambda conn, result: _evaluated(ack=_ack(), item_count=0)
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.calls, [])
+
+    def test_crc_error_wire_status_is_published_unchanged(self):
+        ack = _ack("invalid")
+        runtime_mod.process_delivery = lambda conn, job: self._tx1_result()
+        runtime_mod.finish_tx2 = lambda conn, result: _evaluated(ack=ack)
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(json.loads(self.client.calls[0]["payload"])["results"][0]["status"], "invalid")
+
+    def test_r7_all_reject_does_not_publish_application_ack(self):
+        def process(conn, job):
+            return process_delivery(
+                conn,
+                job,
+                accept=lambda *args, **kwargs: _accepted(payload_id=None),
+                evaluate=lambda conn, accepted: SimpleNamespace(application_ack=_ack("unknown_meter")),
+            )
+
+        runtime_mod.process_delivery = process
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.acks, [])
+        self.assertEqual(self.client.calls, [])
+        self.assertFalse(self.runtime.ingress_blocked)
+
+    def test_pre_tx1_rejection_does_not_publish_application_ack(self):
+        def boom(*args, **kwargs):
+            raise WireParseError("bad json")
+
+        runtime_mod.process_delivery = lambda conn, job: process_delivery(
+            conn, job, accept=boom
+        )
+        self.runtime._handle_job(FakeConn(durable=True), _job())
+        self.assertEqual(self.client.acks, [(7, 1)])
+        self.assertEqual(self.client.calls, [])
+
+    def test_publish_failure_does_not_repeat_or_undo_tx2(self):
+        finished = {"count": 0}
+        self.client.published = False
+        runtime_mod.process_delivery = lambda conn, job: self._tx1_result()
+
+        def finish(conn, result):
+            finished["count"] += 1
+            return _evaluated(ack=_ack())
+
+        runtime_mod.finish_tx2 = finish
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(finished["count"], 1)
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertFalse(any(event[0] == "application_ack" for event in self.runtime.events))
+        self.assertFalse(self.runtime.ingress_blocked)
+
+    def test_fail_closed_still_publishes_ack_when_mqtt_connected(self):
+        runtime_mod.finish_tx2 = lambda conn, result: _evaluated(ack=_ack())
+
+        def process(conn, job):
+            # TX1 already committed; FAIL_CLOSED then withholds Hop B PUBACK.
+            self.runtime.ingress_blocked = True
+            return self._tx1_result()
+
+        runtime_mod.process_delivery = process
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.acks, [])
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertEqual(self.client.calls[0]["topic"], "sjv/v1/dev/ESP-SJV-001/ack")
+        self.assertEqual(self.client.calls[0]["qos"], 1)
 
 
 if __name__ == "__main__":

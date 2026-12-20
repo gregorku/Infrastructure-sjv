@@ -1,4 +1,4 @@
-"""Isolated MQTT collector checks P1–P10 and E2.4.2-C.
+"""Isolated MQTT collector checks P1–P10, E2.4.2-C and E3 Application ACK.
 
 Uses only the disposable Mosquitto and PostgreSQL started by
 ``isolated-mqtt-collector-test.sh``. Refuses production hosts, databases and
@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from urllib.parse import unquote, urlparse
 
 import psycopg
@@ -45,6 +46,7 @@ FORBIDDEN_HOSTS = frozenset(
 RUN = uuid.uuid4().hex[:10]
 DEVICE = f"ESP-COL-{RUN}"
 TOPIC = f"sjv/v1/dev/{DEVICE}/telegrams"
+ACK_TOPIC = f"sjv/v1/dev/{DEVICE}/ack"
 INSTANCE = "9f3c51a07be2d410"
 MANUF = "TST"
 ALLOW_ID = f"{int(RUN[:6], 16) % 0xFFFFFF:06x}a1"[:8]
@@ -141,6 +143,23 @@ def header_only_frame(wmbus_hex):
     return bytes([0x2E, 0x44]) + manufacturer + ident
 
 
+def bad_crc_frame(wmbus_hex):
+    frame = bytearray(format_b_frame(wmbus_hex))
+    frame[-1] ^= 0xFF
+    return bytes(frame)
+
+
+def telegram_item(frame_hex, *, seq):
+    return {
+        "rx": {"instance": INSTANCE, "boot": 17, "uptime_ms": 1000},
+        "fmt": "B",
+        "crc": True,
+        "frame": frame_hex,
+        "rssi": -70,
+        "msg_key": f"{INSTANCE}-17-{seq}",
+    }
+
+
 def valid_body(frame_hex, *, seq=1):
     return {
         "v": 1,
@@ -150,17 +169,16 @@ def valid_body(frame_hex, *, seq=1):
             "uptime_ms": 2000,
             "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
         },
-        "items": [
-            {
-                "rx": {"instance": INSTANCE, "boot": 17, "uptime_ms": 1000},
-                "fmt": "B",
-                "crc": True,
-                "frame": frame_hex,
-                "rssi": -70,
-                "msg_key": f"{INSTANCE}-17-{seq}",
-            }
-        ],
+        "items": [telegram_item(frame_hex, seq=seq)],
     }
+
+
+def mixed_body(*, allow_seq, unknown_seq):
+    body = valid_body(format_b_frame(ALLOW_ID).hex(), seq=allow_seq)
+    body["items"].append(
+        telegram_item(format_b_frame(UNKNOWN_ID).hex(), seq=unknown_seq)
+    )
+    return body
 
 
 def seed(conn):
@@ -271,6 +289,95 @@ def rejection_count(conn, digest=None):
         "SELECT count(*) FROM ingest_rejections WHERE detail->>'delivery_sha256' = %s",
         (digest,),
     ).fetchone()[0]
+
+
+def _ensure_collector_role(conn):
+    if conn.execute("SELECT current_user").fetchone()[0] != "sjv_collector":
+        conn.execute("SET ROLE sjv_collector")
+
+
+def receipt_count(conn):
+    _ensure_collector_role(conn)
+    return conn.execute("SELECT count(*) FROM ingest_receipts").fetchone()[0]
+
+
+def receipt_status_for_key(conn, msg_key):
+    _ensure_collector_role(conn)
+    row = conn.execute(
+        """
+        SELECT r.status
+        FROM ingest_receipts AS r
+        INNER JOIN ingest_payload_items AS i
+          ON i.payload_id = r.payload_id
+         AND i.payload_partition_month = r.payload_partition_month
+         AND i.item_index = r.item_index
+        WHERE i.msg_key = %s
+        ORDER BY r.id DESC
+        LIMIT 1
+        """,
+        (msg_key,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def key_outcome(conn, msg_key):
+    _ensure_collector_role(conn)
+    row = conn.execute(
+        "SELECT outcome FROM ingest_message_keys WHERE msg_key = %s",
+        (msg_key,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def start_ack_listener():
+    received = []
+    subscribed = threading.Event()
+    client = Client(
+        CallbackAPIVersion.VERSION2,
+        client_id=f"ack-listen-{RUN}-{uuid.uuid4().hex[:6]}",
+        clean_session=True,
+        protocol=MQTTProtocolVersion.MQTTv311,
+    )
+    client.username_pw_set(MQTT_USER, MQTT_PASSWORD)
+
+    def on_connect(cli, userdata, flags, reason_code, properties):
+        cli.subscribe(ACK_TOPIC, qos=1)
+
+    def on_subscribe(cli, userdata, mid, reason_code_list, properties):
+        subscribed.set()
+
+    def on_message(cli, userdata, message):
+        received.append(message)
+
+    client.on_connect = on_connect
+    client.on_subscribe = on_subscribe
+    client.on_message = on_message
+    client.connect(MQTT_HOST, MQTT_PORT, 30)
+    client.loop_start()
+    wait_until(lambda: client.is_connected(), message="ACK listener connect")
+    wait_until(subscribed.is_set, message="ACK listener subscribe")
+    return client, received
+
+
+def stop_ack_listener(client):
+    client.disconnect()
+    client.loop_stop()
+
+
+def decode_ack(message):
+    if message.topic != ACK_TOPIC:
+        fail(f"Application ACK topic mismatch: {message.topic}")
+    if int(message.qos) != 1:
+        fail(f"Application ACK QoS mismatch: {message.qos}")
+    if bool(message.retain):
+        fail("Application ACK must not be retained")
+    try:
+        body = json.loads(bytes(message.payload).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        fail(f"Application ACK is not JSON: {exc}")
+    if body.get("v") != 1 or not isinstance(body.get("results"), list):
+        fail(f"Application ACK wire shape mismatch: {body}")
+    return body
 
 
 def publish(topic, raw, *, client_id):
@@ -645,6 +752,312 @@ def test_r7_all_reject_no_puback_no_rows(conn):
     finally:
         stop_runtime(runtime)
     print("PASS R7 all-reject wrote neither TX1 nor ingest_rejections")
+
+
+def test_e3_application_ack_after_tx2(conn):
+    listener, received = start_ack_listener()
+    before_receipts = receipt_count(conn)
+    runtime = start_runtime(client_id=f"e3-ok-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=501)).encode("utf-8")
+    msg_key = f"{INSTANCE}-17-501"
+    original_tx2 = runtime_mod.finish_tx2
+    tx2_done = threading.Event()
+
+    def finish(conn_worker, result):
+        evaluated = original_tx2(conn_worker, result)
+        tx2_done.set()
+        return evaluated
+
+    runtime_mod.finish_tx2 = finish
+    try:
+        publish(TOPIC, raw, client_id=f"e3-ok-pub-{RUN}")
+        wait_until(tx2_done.is_set, timeout=15, message="E3 TX2 finished")
+        wait_until(lambda: receipt_count(conn) >= before_receipts + 1, message="E3 TX2 receipt")
+        wait_until(lambda: len(received) >= 1, timeout=15, message="E3 Application ACK")
+        if not tx2_done.is_set():
+            fail("E3 published Application ACK before TX2 finished")
+        body = decode_ack(received[0])
+        results = {row["msg_key"]: row["status"] for row in body["results"]}
+        if results.get(msg_key) != "accepted":
+            fail(f"E3 expected accepted ACK, got {results}")
+        names = [event[0] for event in runtime.events]
+        if "tx2_finished" not in names or "application_ack" not in names:
+            fail(f"E3 missing runtime events: {names}")
+        if names.index("tx2_finished") > names.index("application_ack"):
+            fail("E3 published Application ACK before TX2 finished")
+    finally:
+        runtime_mod.finish_tx2 = original_tx2
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 Application ACK published after TX2 on the approved topic")
+
+
+def test_e3_none_ack_does_not_publish(conn):
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"e3-none-{RUN}")
+    original_tx2 = runtime_mod.finish_tx2
+
+    def finish_none(conn_worker, result):
+        evaluated = original_tx2(conn_worker, result)
+        return SimpleNamespace(
+            application_ack=None,
+            evaluations=evaluated.evaluations,
+            accepted=evaluated.accepted,
+        )
+
+    runtime_mod.finish_tx2 = finish_none
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=502)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"e3-none-pub-{RUN}")
+        wait_until(
+            lambda: receipt_status_for_key(conn, f"{INSTANCE}-17-502") is not None,
+            timeout=15,
+            message="E3 None TX2 receipt",
+        )
+        time.sleep(1.5)
+        if received:
+            fail("E3 published Application ACK when builder result was None")
+    finally:
+        runtime_mod.finish_tx2 = original_tx2
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 None Application ACK was not published")
+
+
+def test_e3_tx2_exception_does_not_publish(conn):
+    listener, received = start_ack_listener()
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"e3-tx2fail-{RUN}")
+    original_tx2 = runtime_mod.finish_tx2
+
+    def boom(conn_worker, result):
+        raise RuntimeError("forced TX2 failure")
+
+    runtime_mod.finish_tx2 = boom
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=503)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"e3-tx2fail-pub-{RUN}")
+        wait_until(lambda: payload_count(conn) >= before + 1, timeout=15, message="E3 TX2 fail TX1")
+        time.sleep(1.5)
+        if received:
+            fail("E3 published Application ACK after TX2 exception")
+        if receipt_status_for_key(conn, f"{INSTANCE}-17-503") is not None:
+            fail("E3 TX2 exception still wrote a receipt")
+    finally:
+        runtime_mod.finish_tx2 = original_tx2
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 TX2 exception withheld Application ACK")
+
+
+def test_e3_crc_error_maps_to_invalid(conn):
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"e3-crc-{RUN}")
+    raw = json.dumps(valid_body(bad_crc_frame(ALLOW_ID).hex(), seq=504)).encode("utf-8")
+    msg_key = f"{INSTANCE}-17-504"
+    try:
+        publish(TOPIC, raw, client_id=f"e3-crc-pub-{RUN}")
+        wait_until(lambda: len(received) >= 1, timeout=15, message="E3 CRC ACK")
+        body = decode_ack(received[0])
+        results = {row["msg_key"]: row["status"] for row in body["results"]}
+        if results.get(msg_key) != "invalid":
+            fail(f"E3 crc_error must ACK invalid, got {results}")
+        if receipt_status_for_key(conn, msg_key) != "crc_error":
+            fail("E3 crc_error receipt was not stored as crc_error")
+        if key_outcome(conn, msg_key) != "crc_error":
+            fail("E3 crc_error R20 outcome was not stored as crc_error")
+    finally:
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 crc_error stayed internal and Application ACK used invalid")
+
+
+def test_e3_redelivery_acks_original_outcome(conn):
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"e3-dup-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=505)).encode("utf-8")
+    msg_key = f"{INSTANCE}-17-505"
+    try:
+        publish(TOPIC, raw, client_id=f"e3-dup-pub-1-{RUN}")
+        wait_until(lambda: len(received) >= 1, timeout=15, message="E3 first ACK")
+        first = decode_ack(received[0])
+        first_status = {row["msg_key"]: row["status"] for row in first["results"]}.get(msg_key)
+        outcome = key_outcome(conn, msg_key)
+        if first_status != "accepted" or outcome != "accepted":
+            fail(f"E3 first delivery ACK/outcome mismatch ack={first_status} outcome={outcome}")
+        publish(TOPIC, raw, client_id=f"e3-dup-pub-2-{RUN}")
+        wait_until(lambda: len(received) >= 2, timeout=15, message="E3 redelivery ACK")
+        second = decode_ack(received[1])
+        second_status = {row["msg_key"]: row["status"] for row in second["results"]}.get(msg_key)
+        if second_status != outcome:
+            fail(f"E3 redelivery ACK {second_status} != original keys.outcome {outcome}")
+        if second_status == "duplicate_delivery":
+            fail("E3 redelivery used receipt-only duplicate_delivery as ACK status")
+        if receipt_status_for_key(conn, msg_key) != "duplicate_delivery":
+            fail("E3 redelivery receipt was not duplicate_delivery")
+    finally:
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 repeated delivery ACKed the original keys.outcome")
+
+
+def test_e3_mixed_batch_includes_unknown_meter(conn):
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"e3-mix-{RUN}")
+    raw = json.dumps(mixed_body(allow_seq=506, unknown_seq=507)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"e3-mix-pub-{RUN}")
+        wait_until(lambda: len(received) >= 1, timeout=15, message="E3 mixed ACK")
+        body = decode_ack(received[0])
+        results = {row["msg_key"]: row["status"] for row in body["results"]}
+        if results.get(f"{INSTANCE}-17-506") != "accepted":
+            fail(f"E3 mixed ALLOW ACK mismatch: {results}")
+        if results.get(f"{INSTANCE}-17-507") != "unknown_meter":
+            fail(f"E3 mixed reject ACK mismatch: {results}")
+    finally:
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 mixed batch included unknown_meter")
+
+
+def test_e3_r7_all_reject_does_not_publish_ack(conn):
+    listener, received = start_ack_listener()
+    payloads = payload_count(conn)
+    runtime = start_runtime(client_id=f"e3-r7-{RUN}")
+    raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=508)).encode("utf-8")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw, client_id=f"e3-r7-pub-{RUN}")
+        time.sleep(2)
+        if payload_count(conn) != payloads:
+            fail("E3 R7 all-reject created TX1")
+        if acks:
+            fail("E3 R7 all-reject produced a PUBACK")
+        if received:
+            fail("E3 R7 all-reject published Application ACK")
+        if runtime.ingress_blocked:
+            fail("E3 R7 all-reject stopped ingress")
+    finally:
+        runtime._client.ack = original_ack
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 R7 all-reject kept withheld PUBACK and published no Application ACK")
+
+
+def test_e3_pre_tx1_rejection_does_not_publish_ack(conn):
+    listener, received = start_ack_listener()
+    raw = b'{"e3-reject":true'
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before = rejection_count(conn, digest)
+    runtime = start_runtime(client_id=f"e3-rej-{RUN}")
+    try:
+        publish(TOPIC, raw, client_id=f"e3-rej-pub-{RUN}")
+        wait_until(lambda: rejection_count(conn, digest) == before + 1, message="E3 rejection row")
+        time.sleep(1.5)
+        if received:
+            fail("E3 pre-TX1 rejection published Application ACK")
+    finally:
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 pre-TX1 rejection published no Application ACK")
+
+
+def test_e3_publish_failure_keeps_tx2(conn):
+    before_receipts = receipt_count(conn)
+    runtime = start_runtime(client_id=f"e3-pubfail-{RUN}")
+    original_publish = runtime_mod.publish_application_ack
+    runtime_mod.publish_application_ack = lambda *args, **kwargs: False
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=509)).encode("utf-8")
+    msg_key = f"{INSTANCE}-17-509"
+    try:
+        publish(TOPIC, raw, client_id=f"e3-pubfail-pub-{RUN}")
+        wait_until(
+            lambda: receipt_status_for_key(conn, msg_key) is not None,
+            timeout=15,
+            message="E3 publish-failure TX2 receipt",
+        )
+        if receipt_count(conn) < before_receipts + 1:
+            fail("E3 publish failure rolled back TX2")
+        if receipt_status_for_key(conn, msg_key) != "accepted":
+            fail("E3 publish failure changed the committed TX2 receipt")
+        if any(event[0] == "application_ack" for event in runtime.events):
+            fail("E3 recorded a successful Application ACK after publish failure")
+    finally:
+        runtime_mod.publish_application_ack = original_publish
+        stop_runtime(runtime)
+    print("PASS E3 publish failure left TX2 committed")
+
+
+def test_e3_fail_closed_race_can_publish_ack_after_tx2(conn):
+    listener, received = start_ack_listener()
+    before = payload_count(conn)
+    raw_b = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=510)).encode("utf-8")
+    raw_a = b'{"e3-fail-closed-race":true'
+    b_entered = threading.Event()
+    allow_b_tx1 = threading.Event()
+    tx2_attempted = threading.Event()
+    original_process = runtime_mod.process_delivery
+    original_tx2 = runtime_mod.finish_tx2
+
+    def process(conn_worker, job):
+        if job.raw == raw_b:
+            b_entered.set()
+            if not allow_b_tx1.wait(15):
+                fail("E3 worker B TX1 was not released")
+            return original_process(conn_worker, job)
+        if job.raw == raw_a:
+            if not b_entered.wait(15):
+                fail("E3 worker B did not enter process_delivery")
+
+            def boom(*args, **kwargs):
+                raise IngressFailClosedError("allowlist")
+
+            return original_process(conn_worker, job, accept=boom)
+        return original_process(conn_worker, job)
+
+    def finish(conn_worker, result):
+        tx2_attempted.set()
+        return original_tx2(conn_worker, result)
+
+    runtime_mod.process_delivery = process
+    runtime_mod.finish_tx2 = finish
+    runtime = start_runtime(client_id=f"e3-fcrace-{RUN}", worker_count=2, queue_size=4)
+    hop_b = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: hop_b.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw_b, client_id=f"e3-fcrace-pub-b-{RUN}")
+        wait_until(b_entered.is_set, timeout=10, message="E3 worker B in process_delivery")
+        publish(TOPIC, raw_a, client_id=f"e3-fcrace-pub-a-{RUN}")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="E3 FAIL_CLOSED")
+        allow_b_tx1.set()
+        wait_until(lambda: payload_count(conn) == before + 1, timeout=15, message="E3 worker B TX1")
+        wait_until(tx2_attempted.is_set, timeout=10, message="E3 worker B TX2")
+        wait_until(
+            lambda: receipt_status_for_key(conn, f"{INSTANCE}-17-510") is not None,
+            timeout=15,
+            message="E3 FAIL_CLOSED TX2 receipt",
+        )
+        if hop_b:
+            fail("E3 FAIL_CLOSED race sent Hop B PUBACK")
+        # MQTT may already be disconnected by FAIL_CLOSED; publish is best-effort.
+        time.sleep(1.0)
+        if received:
+            body = decode_ack(received[0])
+            results = {row["msg_key"]: row["status"] for row in body["results"]}
+            if results.get(f"{INSTANCE}-17-510") != "accepted":
+                fail(f"E3 FAIL_CLOSED Application ACK mismatch: {results}")
+        if not runtime.ingress_blocked:
+            fail("E3 FAIL_CLOSED ingress stop was not preserved")
+    finally:
+        allow_b_tx1.set()
+        runtime_mod.process_delivery = original_process
+        runtime_mod.finish_tx2 = original_tx2
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS E3 FAIL_CLOSED race kept TX2 and attempted Application ACK only if MQTT allowed")
 
 
 def _older_month(received):
@@ -1059,6 +1472,16 @@ def main():
         test_sigterm_inflight_job_redelivers(conn)
         test_fail_closed_stops_ingress_and_skips_next_message(conn)
         test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn)
+        test_e3_application_ack_after_tx2(conn)
+        test_e3_none_ack_does_not_publish(conn)
+        test_e3_tx2_exception_does_not_publish(conn)
+        test_e3_crc_error_maps_to_invalid(conn)
+        test_e3_redelivery_acks_original_outcome(conn)
+        test_e3_mixed_batch_includes_unknown_meter(conn)
+        test_e3_r7_all_reject_does_not_publish_ack(conn)
+        test_e3_pre_tx1_rejection_does_not_publish_ack(conn)
+        test_e3_publish_failure_keeps_tx2(conn)
+        test_e3_fail_closed_race_can_publish_ack_after_tx2(conn)
     print("PASS mqtt_collector_tests")
 
 
