@@ -605,12 +605,48 @@ static_test_tool_packages() {
         bash -c '! grep -Eq "python3|shellcheck" "$1"' _ "${common_sh}"
 }
 
+# docker run in docker.sh may appear only inside the mosquitto helper, the N2
+# helpers and the four approved N4 helpers. Each approved N4 helper must start
+# the container with docker run -d. Function names are taken from the
+# definition line, so a rename or a move into another function cannot hide an
+# extra docker run.
+static_n4_docker_run_scope_ok() {
+    local file="$1"
+    local approved=" docker_mosquitto_passwd_u docker_n2_restore_backup docker_n2_start_restore docker_n2_start_dump docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump "
+    local fn_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)\(\)'
+    local end_re='^}[[:space:]]*$'
+    local run_re='^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)'
+    local run_d_re='^[[:space:]]*docker[[:space:]]+run[[:space:]]+-d([[:space:]]|$)'
+    local current="" line="" fn=""
+    local -A has_run_d=()
+
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ${fn_re} ]]; then
+            current="${BASH_REMATCH[1]}"
+        elif [[ "${line}" =~ ${end_re} ]]; then
+            current=""
+        elif [[ "${line}" =~ ${run_re} ]]; then
+            if [[ -z "${current}" || "${approved}" != *" ${current} "* ]]; then
+                return 1
+            fi
+            if [[ "${line}" =~ ${run_d_re} ]]; then
+                has_run_d["${current}"]=1
+            fi
+        fi
+    done < "${file}"
+    for fn in docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump; do
+        [[ -n "${has_run_d[${fn}]+set}" ]] || return 1
+    done
+    return 0
+}
+
 static_test_backup_init() {
     print_section "Backup repository initialization"
     local docker_sh="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
     local init_sh="${REPO_ROOT}/scripts/init-backup.sh"
     local deploy_sh="${REPO_ROOT}/scripts/deploy.sh"
-    local body hits
+    local body hits n4_scope_dir
     body="$(awk '/^docker_compose_init_backup\(\)/,/^}/' "${docker_sh}")"
     t_check "repository initialization is one fixed compose run" \
         bash -c '[[ "$1" == *"run --build --rm --no-deps sjv-backup init-repository"* ]] && [[ "$(printf "%s\n" "$1" | grep -c "sjv-backup init-repository")" -eq 1 ]]' _ "${body}"
@@ -636,25 +672,111 @@ static_test_backup_init() {
     t_check "N4 ownership checks both restore labels before removal" \
         bash -c 'own="$(awk "/^docker_n4_ownership\\(\\)/,/^}/" "$1")"; rm="$(awk "/^docker_n4_remove_owned\\(\\)/,/^}/" "$1")"; [[ "$own" == *"N4_LABEL_KEY"* && "$own" == *"N4_RUN_LABEL_KEY"* && "$rm" == *"docker_n4_ownership"* ]]' _ "${docker_sh}"
     t_check "N4 docker run stays inside the approved N4 helpers" \
-        bash -c '
-            approved=" docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump "
-            current=""
-            while IFS= read -r line || [[ -n "$line" ]]; do
-                if [[ "$line" =~ ^docker_n4_[A-Za-z0-9_]+\(\) ]]; then
-                    current="${line%%(*}"
-                elif [[ "$line" == "}" ]]; then
-                    current=""
-                elif [[ "$line" =~ ^[[:space:]]*docker[[:space:]]+run([[:space:]]|$) ]]; then
-                    if [[ -n "$current" && "$approved" != *" $current "* ]]; then
-                        exit 1
-                    fi
-                fi
-            done < "$1"
-            for fn in docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump; do
-                body="$(awk -v fn="$fn" '$0 ~ "^" fn "\\(\\)" { in_fn=1 } in_fn { print } in_fn && /^}/ { exit }' "$1")"
-                [[ "$body" == *"docker run -d"* ]] || exit 1
-            done
-        ' _ "${docker_sh}"
+        static_n4_docker_run_scope_ok "${docker_sh}"
+    n4_scope_dir="${T_RUN_DIR}/n4-docker-scope"
+    mkdir -p "${n4_scope_dir}"
+    cat > "${n4_scope_dir}/other-n4.sh" <<'EOF'
+docker_n4_restic() {
+    docker run -d --name restic
+}
+docker_n4_restore_backup() {
+    docker run -d --name restore
+}
+docker_n4_start_restore() {
+    docker run -d --name start-restore
+}
+docker_n4_start_dump() {
+    docker run -d --name start-dump
+}
+docker_n4_ownership() {
+    docker run -d --name ownership
+}
+EOF
+    if static_n4_docker_run_scope_ok "${n4_scope_dir}/other-n4.sh"; then
+        t_fail "docker run in another N4 function is refused"
+    else
+        t_pass "docker run in another N4 function is refused"
+    fi
+    cat > "${n4_scope_dir}/outside.sh" <<'EOF'
+docker_n4_restic() {
+    docker run -d --name restic
+}
+docker_n4_restore_backup() {
+    docker run -d --name restore
+}
+docker_n4_start_restore() {
+    docker run -d --name start-restore
+}
+docker_n4_start_dump() {
+    docker run -d --name start-dump
+}
+docker run -d --name outside
+EOF
+    if static_n4_docker_run_scope_ok "${n4_scope_dir}/outside.sh"; then
+        t_fail "docker run outside the approved N4 helpers is refused"
+    else
+        t_pass "docker run outside the approved N4 helpers is refused"
+    fi
+    cat > "${n4_scope_dir}/missing-run.sh" <<'EOF'
+docker_n4_restic() {
+    docker run -d --name restic
+}
+docker_n4_restore_backup() {
+    docker run -d --name restore
+}
+docker_n4_start_restore() {
+    docker inspect sjv-n4-restore
+}
+docker_n4_start_dump() {
+    docker run -d --name start-dump
+}
+EOF
+    if static_n4_docker_run_scope_ok "${n4_scope_dir}/missing-run.sh"; then
+        t_fail "an approved N4 helper without docker run -d is refused"
+    else
+        t_pass "an approved N4 helper without docker run -d is refused"
+    fi
+    cat > "${n4_scope_dir}/renamed.sh" <<'EOF'
+docker_n4_restic_helper() {
+    docker run -d --name restic
+}
+docker_n4_restore_backup() {
+    docker run -d --name restore
+}
+docker_n4_start_restore() {
+    docker run -d --name start-restore
+}
+docker_n4_start_dump() {
+    docker run -d --name start-dump
+}
+EOF
+    if static_n4_docker_run_scope_ok "${n4_scope_dir}/renamed.sh"; then
+        t_fail "renaming an approved N4 helper does not bypass the docker run check"
+    else
+        t_pass "renaming an approved N4 helper does not bypass the docker run check"
+    fi
+    cat > "${n4_scope_dir}/relocated.sh" <<'EOF'
+docker_n4_restic() {
+    docker inspect sjv-n4-restic
+}
+docker_n4_restore_backup() {
+    docker run -d --name restore
+}
+docker_n4_start_restore() {
+    docker run -d --name start-restore
+}
+docker_n4_start_dump() {
+    docker run -d --name start-dump
+}
+  docker_n4_relocated() {
+    docker run -d --name relocated
+  }
+EOF
+    if static_n4_docker_run_scope_ok "${n4_scope_dir}/relocated.sh"; then
+        t_fail "relocating docker run into another function is refused"
+    else
+        t_pass "relocating docker run into another function is refused"
+    fi
     t_check "mosquitto_passwd helper pins network-none read-only -U" \
         bash -c 'awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q "mosquitto_passwd" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q -- "--network none" && awk "/^docker_mosquitto_passwd_u\\(\\)/,/^}/" "$1" | grep -q -- "-H sha512-pbkdf2"' _ "${docker_sh}"
     t_check "mosquitto_passwd helper requires the exact approved digest pin" \

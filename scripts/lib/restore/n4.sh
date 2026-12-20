@@ -698,7 +698,7 @@ n4_find_preparation_dump() {
 # Directory mtime and size change when live WAL archiving adds files.
 # Directories are recorded by path and type only. Regular files keep type,
 # size and SHA-256 so a content change cannot hide behind an unchanged size.
-n4_repo_listing() {
+n4_repo_listing_read() {
     local repo="$1" path="" rel="" size="" hash=""
     [[ -d "${repo}" && ! -L "${repo}" ]] || return 1
     while IFS= read -r -d '' path; do
@@ -720,6 +720,12 @@ n4_repo_listing() {
             return 1
         fi
     done < <(find "${repo}" -print0 | sort -z)
+}
+
+# Production listing stays behind this wrapper so tests can observe the live
+# repository check without replacing the listing implementation.
+n4_repo_listing() {
+    n4_repo_listing_read "$@"
 }
 
 # Live WAL archiving may add new archive files during the test. Every path

@@ -632,14 +632,13 @@ EOF
         else
             printf "%s\n" "repo-held-after-restic-phase" >> "${log}"
         fi
-        eval "$(declare -f n4_repo_listing | sed "1s/n4_repo_listing/n4_repo_listing_orig/")"
         n4_repo_listing() {
             if flock -n -x "${repo_lock}" true; then
                 printf "%s\n" "repo-free-during-live-repo-check" >> "${log}"
             else
                 printf "%s\n" "repo-held-during-live-repo-check" >> "${log}"
             fi
-            n4_repo_listing_orig "$@"
+            n4_repo_listing_read "$@"
         }
         docker_n4_live_inspect() {
             printf "%s running healthy image\n" "${N4_LIVE_ID}"
@@ -675,7 +674,7 @@ EOF
         N4_LIVE_STATUS="running"
         N4_LIVE_ALEMBIC="${N4_ALEMBIC_HEAD}"
         N4_LIVE_TABLES="3"
-        N4_REPO_BEFORE="$(n4_repo_listing_orig "${live_repo}")"
+        N4_REPO_BEFORE="$(n4_repo_listing_read "${live_repo}")"
         N4_LIVE_BASELINE=1
         N4_LIVE_CHECK="not_run"
         N4_CREATED_WORK=0
@@ -715,14 +714,13 @@ EOF
         acquire_lock "${restore_lock}" 1
         n4_acquire_lock_fd "${job_lock}" exclusive N4_JOB_LOCK_FD 1
         n4_acquire_lock_fd "${repo_lock}" shared N4_REPO_LOCK_FD 1
-        eval "$(declare -f n4_repo_listing | sed "1s/n4_repo_listing/n4_repo_listing_orig/")"
         n4_repo_listing() {
             if flock -n -x "${repo_lock}" true; then
                 printf "%s\n" "repo-free-during-live-repo-check" >> "${log}"
             else
                 printf "%s\n" "repo-held-during-live-repo-check" >> "${log}"
             fi
-            n4_repo_listing_orig "$@"
+            n4_repo_listing_read "$@"
         }
         docker_n4_live_inspect() {
             printf "%s\n" "changed-id running healthy image"
@@ -765,7 +763,7 @@ EOF
         N4_LIVE_STATUS="running"
         N4_LIVE_ALEMBIC="${N4_ALEMBIC_HEAD}"
         N4_LIVE_TABLES="3"
-        N4_REPO_BEFORE="$(n4_repo_listing_orig "${live_repo}")"
+        N4_REPO_BEFORE="$(n4_repo_listing_read "${live_repo}")"
         N4_LIVE_BASELINE=1
         N4_LIVE_CHECK="not_run"
         N4_CREATED_WORK=0
