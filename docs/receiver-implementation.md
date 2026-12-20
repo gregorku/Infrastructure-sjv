@@ -4,7 +4,7 @@ Tento dokument je praktický implementační plán přijímače na známém cíl
 hardware. Nenahrazuje [firmware-design.md](firmware-design.md), který zůstává
 hlavní technickou specifikací chování a architektury firmware. Firmware a HTTPS API v tomto repozitáři nejsou. MQTT collector je ve
 zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026
-prošly a v provozu nenasazený zůstává. Application ACK publish chybí.
+a E3 Application ACK publish 20. 12. 2026 prošly a v provozu nenasazený zůstává.
 
 Závazné hodnoty protokolu jsou v
 [data-ingestion.md](data-ingestion.md). **Datový kontrakt a požadavky na HW/firmware:**

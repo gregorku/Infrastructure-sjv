@@ -211,7 +211,7 @@ Ethernet/LTE MUST NOT měnit `msg_key_namespace` (`mqtt`) ani pořadí/retry kon
 | `…/ack` | server→device | QoS 1 (po COMMIT) |
 | `…/config` | server→device | retained |
 
-Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu. Collector je ve zdrojovém kódu a izolované MQTT testy 19. 12. 2026 prošly; produkční collector/publish **nejsou** v provozu. **R41 tento katalog nemění** (žádný nový topic, žádná změna envelope).
+Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu. Collector je ve zdrojovém kódu; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; produkční collector **není** v provozu. **R41 tento katalog nemění** (žádný nový topic, žádná změna envelope).
 
 ### 5.2 PUBACK vs aplikační ACK
 
@@ -296,11 +296,11 @@ Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.m
 | Interní `contract.py` typy | HOTOVO (knihovna) |
 | ESP wire parser `wire_esp.py` | HOTOVO (knihovna) |
 | Trusted accept / R37 báze | HOTOVO (knihovna + SQL O4-B); collector runtime ve zdrojovém kódu, izolované MQTT testy 19. 12. 2026 PASS, nenasazeno |
-| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish ne |
+| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish E3 IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO |
 | Firmware v repo / produkční fronta | PLÁNOVÁNO (docs); T3S3 CRC publish mimo repo (report) |
 | Denní historie R39 schema M1–M3 | HOTOVO v kódu (`0011`, `d6b219b`); izolované PG IT 19. 12. 2026 PASS; writer enqueue ne |
 | Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ (schváleno 36m; M2 keeper; 36m procedura = M4; SQL unikáty stále 24m) |
 | Zápis `raw_telegrams` z evaluatoru | TX2 zapisuje `raw_telegrams` / `decode_queue` / keeper; izolované schema testy 19. 12. 2026 PASS |
-| MQTT collector runtime | IMPLEMENTOVÁNO v `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 PASS; Compose/`deploy.sh` nespouštějí |
+| MQTT collector runtime | IMPLEMENTOVÁNO v `app/backend/sjv_collector`; izolované MQTT testy včetně E3 PASS 19.–20. 12. 2026; Compose/`deploy.sh` nespouštějí |
 
 Aktuální provozní stav projektu: [project-state.md](project-state.md).

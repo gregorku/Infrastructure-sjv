@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola 2026-12-19 po VPS testech. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl.
+Kontrola 2026-12-20 po E3 izolovaném PASS. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl.
 Historická kontrola níže: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · tehdejší Git HEAD `5866387`. Historický checkout E1: `4142a85` (`corsor E1`).
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / IZOLOVANĚ OTESTOVÁNO / PROVOZNĚ OVĚŘENO / NASAZENO / HOTOVO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
@@ -19,12 +19,12 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | | |
 | --- | --- |
 | Stav | **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 19. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Implementační etapa E2.4.2-B sama testy nespouštěla |
-| Implementováno | `paho-mqtt==2.2.0`; `sjv_collector` s `CallbackAPIVersion.VERSION2`, `manual_ack=True`, QoS 1, persistent session, pevným `client_id`, subscribe jen `sjv/v1/dev/+/telegrams`; omezená fronta; jedno DB spojení na workera; TX1/rejection COMMIT před `client.ack(mid, 1)`; TX2 přes existující orchestrátor; Application ACK se jen sestaví; R7 all-reject bez PUBACK; recovery před MQTT |
+| Implementováno | `paho-mqtt==2.2.0`; `sjv_collector` s `CallbackAPIVersion.VERSION2`, `manual_ack=True`, QoS 1, persistent session, pevným `client_id`, subscribe jen `sjv/v1/dev/+/telegrams`; omezená fronta; jedno DB spojení na workera; TX1/rejection COMMIT před `client.ack(mid, 1)`; TX2 přes existující orchestrátor; R7 all-reject bez PUBACK; recovery před MQTT. Application ACK publish je etapa E3 |
 | Testy připravené | Unit `tests/test_collector.py`; izolované P1–P10 `tests/mqtt_collector_tests.py` + `tests/isolated-mqtt-collector-test.sh` proti disposable Mosquitto a PostgreSQL |
 | Spuštění harnessu | První běh na VPS skončil během Alembic 0007. Opakovaný běh 19. 12. 2026 `isolated-mqtt-collector-test.sh` úspěšně dokončil |
 | Úspěšný průchod migrací | v opakovaném běhu ano, head `0031_ingest_rejections_mqtt_delivery` |
 | Testy úspěšně ověřené | P1–P10 PASS, R7 PASS, P10 souběh PASS; výpadek DB, restart brokeru a opakované doručení ověřené izolovaným harnessem |
-| Chybí | Application ACK publish (E3); Compose collector není v `compose.yml` ani v `deploy.sh`; provozní E2E s ESP |
+| Chybí | Compose collector není v `compose.yml` ani v `deploy.sh`; provozní E2E s ESP. E3 je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 |
 | Nemění se | MQTT envelope, topics, Dynsec ACL, Mosquitto conf, TX1/TX2, R7, R39, R42, schéma DB |
 
 ## E2.4.2-C — Oprava MQTT collector
@@ -38,8 +38,20 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Úspěšný průchod migrací | v opakovaném běhu ano |
 | MQTT testy collectoru | v opakovaném běhu doběhly; P1–P10 a R7 PASS |
 | Testy úspěšně ověřené | izolované MQTT testy collectoru včetně oprav E2.4.2-C. Oprava `CREATE OR REPLACE FUNCTION` v `0007_post.sql` je tímto během ověřená |
-| Chybí | Application ACK publish (E3); provozní nasazení; E2E s ESP |
+| Chybí | provozní nasazení; E2E s ESP. E3 je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 |
 | Nemění se | MQTT envelope, topics, TX1/TX2, rejection writer, R7, R39, R41, R42, schéma DB |
+
+## E3 — Application ACK publish
+
+| | |
+| --- | --- |
+| Stav | **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Ověření na VPS v izolovaném harnessu. Není provozně ověřené na skutečných zařízeních ani produkčně nasazené |
+| Implementováno | Po úspěšné TX2 collector publikuje existující ACK na `sjv/v1/dev/{device}/ack`, QoS 1, retain false. None ACK, výjimka TX2, neúplná TX2, pre-TX1 rejection a R7 all-reject ACK nepublikují. `crc_error` zůstává interní; ACK používá `invalid`. Recovery ACK není součástí E3 |
+| Testy připravené | Unit `tests/test_collector.py`; izolované E3 scénáře v `tests/mqtt_collector_tests.py` |
+| Testy úspěšně ověřené | VPS 20. 12. 2026: E3 PASS včetně repeated delivery, radio dedup, mixed `unknown_meter`, R7 all-reject, pre-TX1, publish failure a FAIL_CLOSED; PASS `mqtt_collector_tests`; PASS `isolated-mqtt-collector-test` |
+| Oprava fixture | pouze `mqtt_collector_tests.py`; kolize `frame_hash` mezi scénáři; produkční deduplikace se neměnila |
+| Chybí | nasazení collectoru; provozní E2E; recovery ACK |
+| Nemění se | MQTT envelope, topics, TX1/TX2, R7, R39, R42, schéma DB |
 
 ## E2.3 — MQTT rejection writer
 
@@ -61,8 +73,8 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Implementováno | `sjv_ingest.ack` mapuje interní `crc_error` (receipt i R20 `keys.outcome`) na wire `invalid` před `_require_ack_status`. Interní stavy zůstávají `crc_error` |
 | Ověřeno 19. 12. 2026 | CRC chyba interně zůstává `crc_error`. Application ACK vrací `invalid`. Opakované doručení je otestováno. Izolovaný test prošel na `sjv` i `sjv_repeat` |
 | Statický audit 19. 12. 2026 | Historický audit po migraci 0030. Tehdy dohledatelné schéma 0001–0030 a TX1/TX2 knihovna. Sběrný řetězec jako celek **není** funkční. Tehdy chyběl collector ve zdrojovém kódu; ACK publish, worker, ověřená obnova a migrační obal zůstávají otevřené. K2 (`crc_error` shodí ACK dávky) je E1 uzavřené v kódu i izolovaném testu |
-| Chybí | Nasazený MQTT collector; ACK publish; provozní E2E. Collector je ve zdrojovém kódu E2.4.2-B/C a izolované MQTT testy 19. 12. 2026 prošly |
-| Navazující | E2.4.2-B/C collector IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO · E3 ACK publish **nezačaté** · E4 decode/odečty · E5 obnova · E6 PG/migrace · E7 maintenance · E8 epocha/recovery/close · E9 E2E |
+| Chybí | Nasazený MQTT collector; provozní E2E. Collector je ve zdrojovém kódu E2.4.2-B/C; E3 je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 |
+| Navazující | E2.4.2-B/C collector IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO · E3 ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO** · E4 decode/odečty · E5 obnova · E6 PG/migrace · E7 maintenance · E8 epocha/recovery/close · E9 E2E |
 | Nemění se | MQTT envelope, topic, `v`, ACK literály, SQL, migrace, firmware |
 
 ## 0. Domény a ochrana runtime konfigurace (R40 dodatek)
@@ -78,7 +90,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Git | `b55db97` dokumentace hostname; `5866387` odstranění `--exclude='test-static.sh'` — test nesmí mít slepé místo; veřejný hostname musí zůstat parametrizovaný |
 | Statická pojistka | veřejná zóna zakázána v config/code; výjimka docs/INSTALLATION/README; vlastní `test-static.sh` se **také** prohledává |
 | Chybí | — (pro hostname/DNS/render) |
-| Další krok | E3 ACK publish; ESP provisioning; E2E telegramy. K4 healthcheck collector E2E neověřil |
+| Další krok | E6/K1 testovací PostgreSQL až po schválení; ESP provisioning; E2E telegramy. K4 healthcheck collector E2E neověřil |
 
 ## 1. Základní infrastruktura
 
@@ -111,7 +123,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Implementováno | `compose/10-traefik.yml` (vč. host `8883`), `20-crowdsec.yml`, render v `lib/deploy/render.sh` (HTTP app + TCP MQTT), `post-deploy.sh`, rotace `rotate-traefik-logs.sh` |
 | Ověřeno K4.4 | mount runtime `dynamic`; restart `sjv-traefik` → healthy; Mosquitto **nerestartováno**, zůstalo healthy; OpenSSL `sjv-mqtt.serveftp.org:8883` → TLS 1.3, CN `sjv-mqtt.serveftp.org`, Verification OK |
 | Chybí | Nasazený systemd timer rotace logů (návrh v `ops/systemd/`) |
-| Další krok | E3 ACK publish; ESP provisioning; provozní `cscli metrics` dle potřeby |
+| Další krok | E6/K1 testovací PostgreSQL až po schválení; ESP provisioning; provozní `cscli metrics` dle potřeby |
 | Závislosti | DNS/HAProxy (E2–E3); DNAT 8883 na Traefik (E4 mimo repo) |
 
 ## 4. PostgreSQL
@@ -129,27 +141,27 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | | |
 | --- | --- |
-| Stav | R40 HOTOVO · K3 interní runtime HOTOVO · **K4.1–K4.5 veřejný MQTT/TLS + Dynsec (healthcheck) OTESTOVÁNO** · izolované MQTT testy collectoru **OTESTOVÁNO 19. 12. 2026** · ESP / provozní collector / E2E telegramy **NEOVĚŘENO** |
+| Stav | R40 HOTOVO · K3 interní runtime HOTOVO · **K4.1–K4.5 veřejný MQTT/TLS + Dynsec (healthcheck) OTESTOVÁNO** · izolované MQTT testy collectoru včetně E3 **OTESTOVÁNO 19.–20. 12. 2026** · ESP / provozní collector / E2E telegramy **NEOVĚŘENO** |
 | Implementováno | **R40:** Traefik `:8883` TCP → `sjv-mosquitto:1883`; Mosquitto jen plain 1883 / `sjv-internal`. **Dynsec:** init/check tooling; runtime JSON z K3 |
 | Bootstrap klienti | admin / collector / healthcheck; role `esp-device` bez ESP klientů |
 | ESP účty | Model: 1 účet = `devices.code`; **tooling chybí**; K4 je **neověřilo** |
 | Ověřeno K3 (VPS) | Dynsec JSON 640; Mosquitto 2.1.2 healthy; interní `1883`; pluginy OK |
 | Ověřeno K4.5 (`testovaci` → veřejný endpoint) | Účet `sjv-healthcheck`: CONNECT accepted; SUBSCRIBE `$SYS/broker/version` accepted; zpráva `mosquitto version 2.1.2`; PASS. Negativní MQTT 5: SUBSCRIBE `sjv/v1/dev/+/telegrams` → SUBACK `0x87`; PUBLISH `sjv/security-test/healthcheck-deny-probe` → PUBACK `0x87`; obojí Not authorized / PASS |
-| Neověřeno | ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; nasazený collector + ACK publish; E2E rádio → DB. Izolované MQTT testy collectoru 19. 12. 2026 prošly |
+| Neověřeno | ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; nasazený collector; E2E rádio → DB. E3 ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 |
 | Instalace | Holý compose start Mosquitta vyžaduje export `TRAEFIK_PROXY_ADDRESS` (viz operations) |
 | Chybí | ESP provisioning; collector Compose; E2E |
 | Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM, HTTP `mqtt-cert.yml` |
-| Další krok | E3 ACK publish; potom provozní collector / ESP provisioning / E2E |
+| Další krok | E6/K1 testovací PostgreSQL až po schválení; potom collector Compose / ESP provisioning / E2E |
 | Závislosti | Traefik LE; `MQTT_HOSTNAME`; Dynsec runtime; DNAT `:8883` |
 
 ## 6. MQTT collector
 
 | | |
 | --- | --- |
-| Stav | Viz tabulky E2.4.2-B a E2.4.2-C výše: **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO**. E3 ACK publish **nezačaté** |
+| Stav | Viz tabulky E2.4.2-B, E2.4.2-C a E3 výše: collector i ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | Implementováno | `app/backend/sjv_collector`. Image `app/collector/Dockerfile` a `compose/60-collector.yml` jsou připravené. `compose.yml` collector neincluduje a `deploy.sh` ho nespouští |
-| Chybí | publish Application ACK; provozní E2E; epoch wait; ostatní uplink topics |
-| Další krok | E3 Application ACK publish. Collector nenasazovat do produkčního startu, dokud není ACK publish a provozní PostgreSQL |
+| Chybí | provozní E2E; epoch wait; ostatní uplink topics; recovery ACK |
+| Další krok | E6/K1 testovací PostgreSQL až po schválení. Collector nenasazovat, dokud neběží provozní PostgreSQL a broker |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · IZOLOVANĚ OTESTOVÁNO |
 
 ## 7. Ingest knihovna a datový kontrakt
@@ -159,8 +171,8 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Stav | IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO (knihovna TX1/TX2 + E1 ACK mapování; izolovaný schema test 19. 12. 2026) · head kódu `0031_ingest_rejections_mqtt_delivery` · E2.3 writer IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 19. 12. 2026 |
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, mqtt_rejection, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid`. MQTT pre-TX1 rejection writer je v knihovně |
 | Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
-| Chybí | Nasazený collector a API; ACK publish; decode worker. Collector je ve zdrojovém kódu a izolované MQTT testy prošly. Celý sběrný řetězec není funkční |
-| Další krok | E3 Application ACK publish. Neměnit envelope/topic bez [decisions.md](decisions.md) |
+| Chybí | Nasazený collector a API; decode worker. Collector je ve zdrojovém kódu a izolované MQTT testy včetně E3 prošly. Celý sběrný řetězec není funkční |
+| Další krok | E6/K1 testovací PostgreSQL až po schválení. Neměnit envelope/topic bez [decisions.md](decisions.md) |
 | Závislosti | PostgreSQL schema 0001–0031 (0031 HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY) |
 
 ## 8. Normalizace a ukládání odečtů
@@ -257,7 +269,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | WAL Restic | `/backup/pgbackrest/archive`; skip při prázdném archivu |
 | Obnova | Izolovaný pgBackRest postup v operations; produkční `restore.sh` chybí |
 | Chybí | Úspěšná provozní denní záloha; restorable na VPS; dynsec v preparations; doložené PC IP/porty |
-| Další krok | [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) — nejdřív příprava/`current` a čitelnost |
+| Další krok | N1 diagnostika je hotová 15. 12. 2026. Dále N2 (`backup.sh run`) až po běžícím PostgreSQL; potom Restic **>0** a obnova. [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) |
 | Závislosti | rest-server, secrets, běžící plánovač; PG pro smysluplný WAL |
 
 **Pravidlo:** vznik Restic snapshotu ≠ úspěšná záloha (musí být zpracované zdroje + restorable evidence). Rozlišovat připraveno / nakonfigurováno / provedeno / obnoveno (R39).
@@ -280,7 +292,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Implementováno | `scripts/test.sh`, `shellcheck.sh`, `isolated-backend-unit-test.sh`, `isolated-schema-test.sh`, `isolated-mqtt-collector-test.sh`, dynsec/backup fixtures |
 | Spuštění | Integrační ověření běží na VPS. Cursor testy nespouští. Technicky: `./scripts/test.sh` nebo `--static`; IT: `./app/backend/tests/isolated-schema-test.sh`; MQTT: `./app/backend/tests/isolated-mqtt-collector-test.sh` |
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit v dočasném image, izolované schema IT, izolované MQTT collector testy |
-| Nepokryto | Live Traefik ACME, provozní Mosquitto E2E, ESP HW, rest-server E2E, CI, ACK publish, nasazený collector |
-| Poslední výsledek | 2026-12-19 VPS: viz [project-state.md](project-state.md). Izolovaný PASS není provozní ověření |
-| Další krok | E3 ACK publish; provozní PG a migrace až po schválení a zálohách |
+| Nepokryto | Live Traefik ACME, provozní Mosquitto E2E, ESP HW, rest-server E2E, CI, nasazený collector |
+| Poslední výsledek | 2026-12-20 VPS: E3 izolovaný MQTT harness PASS. 2026-12-19: `test.sh`, schema IT. Viz [project-state.md](project-state.md). Izolovaný PASS není provozní ověření |
+| Další krok | provozní PG a migrace až po schválení; zálohy N2 → Restic → obnova zůstávají otevřené |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |

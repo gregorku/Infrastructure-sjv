@@ -22,7 +22,7 @@ Schválené architektonické rozhodnutí: [R42](decisions.md). R7, R31, R39, R41
 
 | Prostředí | Účel | Stav 19. 12. 2026 |
 | --- | --- | --- |
-| Testovací VPS `sjv-monitoring` | Implementace a ověření sběrné infrastruktury: MQTT příjem, autentizace přijímačů, filtry, CRC, deduplikace, dekódování, ukládání odečtů, původní telegramy, denní historie, retence, obnova, záloha a obnova | **aktuální** prostředí; izolované schema a MQTT collector testy 19. 12. 2026 prošly; sběrný řetězec **není** ověřený jako celek |
+| Testovací VPS `sjv-monitoring` | Implementace a ověření sběrné infrastruktury: MQTT příjem, autentizace přijímačů, filtry, CRC, deduplikace, dekódování, ukládání odečtů, původní telegramy, denní historie, retence, obnova, záloha a obnova | **aktuální** prostředí; izolované schema a MQTT collector testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; sběrný řetězec **není** ověřený jako celek |
 | Produkční VPS | Jediné aktivní produkční sběrné prostředí po ověření; vlastní secrets, účty, zálohy a monitoring; DB nezávislá na testovacím VPS | **neexistuje / neidentifikované**; R42 ho nepojmenovává |
 
 Po budoucím přechodu testovací VPS slouží k dalšímu vývoji webu a dalších funkcí a nesmí neřízeně pokračovat v produkčním sběru. Řízený přenos dat, zastavení testovacího collectoru a ošetření MQTT fronty / TX1/TX2 **nejsou** implementované.
@@ -94,7 +94,7 @@ Zásady:
 - Změna seznamu měřidel SJV nevyžaduje firmware, pokud přijímač výrobce už propouští.
 - Detail: [firmware-design.md](firmware-design.md), [data-ingestion.md](data-ingestion.md). Denní historie a raw 36 měsíců: [decisions.md](decisions.md) R39.
 
-**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker a AES v této etapě nejsou. MQTT collector je ve zdrojovém kódu E2.4.2-B/C. Izolované MQTT testy 19. 12. 2026 prošly; v provozu nenasazený. CRC neplatný telegram zůstane `crc_error` bez raw řádku.
+**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker a AES v této etapě nejsou. MQTT collector je ve zdrojovém kódu E2.4.2-B/C. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; v provozu nenasazený. CRC neplatný telegram zůstane `crc_error` bez raw řádku.
 
 ## Služby
 
@@ -105,7 +105,7 @@ Zásady:
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
 | `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal` | žádný (jen plain `1883` uvnitř Docker sítě) | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
 | `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
-| `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B a E2.4.2-C **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 19. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
+| `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B, E2.4.2-C a E3 **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
 | `sjv-web` | lokální build `app/frontend` na `nginx-unprivileged` | `sjv-proxy` | žádný | HTTP na interní port |
 | `sjv-backup` | lokální build, Restic `0.19.1` | `sjv-egress` | žádný | soubor heartbeat plánovače |
@@ -168,7 +168,7 @@ Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/2
 
 Obě proměnné jsou uživatelské. Šablona v Gitu má `example.com` a `mqtt.example.com`. `check-env.sh` tato dokumentační jména odmítne. `update-env.sh` existující hodnotu v runtime `.env` ponechá a ze šablony ji nepřepíše. Jediný konfigurační zdroj veřejného MQTT hostname je `MQTT_HOSTNAME` (žádná paralelní proměnná).
 
-**Změna 16. 12. 2026 (K4):** historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Jméno `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123` platí pro **aktuální testovací VPS** (R42). R40 beze změny: TLS na Traefiku `:8883` → plain MQTT `sjv-mosquitto:1883` na `sjv-internal`. Veřejný TLS + Dynsec ověřeny účtem healthcheck z externího stroje `testovaci` (K4.4–K4.5). Izolované MQTT testy collectoru 19. 12. 2026 prošly. ESP / provozní collector / E2E telegramy **neověřeny**. Produkční DNS a IP po R42 zůstávají otevřené.
+**Změna 16. 12. 2026 (K4):** historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Jméno `sjv-mqtt.serveftp.org` → veřejná IP `45.83.105.123` platí pro **aktuální testovací VPS** (R42). R40 beze změny: TLS na Traefiku `:8883` → plain MQTT `sjv-mosquitto:1883` na `sjv-internal`. Veřejný TLS + Dynsec ověřeny účtem healthcheck z externího stroje `testovaci` (K4.4–K4.5). Izolované MQTT testy collectoru 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. ESP / provozní collector / E2E telegramy **neověřeny**. Produkční DNS a IP po R42 zůstávají otevřené.
 
 ### Obnova certifikátů
 

@@ -1,10 +1,37 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-19. Aktuální HEAD pracovního stromu: `67ef974` (`cursor`). Tento dokumentační zápis testy nespouštěl; výsledky přebírá doložené běhy na VPS z 19. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-20. Aktuální HEAD pracovního stromu: `97838fd` (`oprava`). Tento dokumentační zápis testy nespouštěl; výsledky přebírá doložené běhy na VPS z 19. 12. 2026 a E3 izolovaný harness z 20. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **IZOLOVANĚ OTESTOVÁNO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO**. Izolovaný PASS není provozní ověření ani nasazení.
 
-Starší záznam kontroly 2026-12-16 níže zůstává historický. Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
+Starší záznam kontroly 2026-12-16 níže zůstává historický. Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Historický checkout před E3: `67ef974` (`cursor`). Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
+
+## Evidence 2026-12-20 — E3 Application ACK publish
+
+Tento zápis je aktuální evidence po E3. Tento dokumentační audit testy nespouštěl. Výsledky přebírá doložený izolovaný VPS harness z 20. 12. 2026. Izolovaný PASS není provozní ověření ani nasazení.
+
+| Položka | Stav 20. 12. 2026 |
+| --- | --- |
+| **E3** Application ACK publish | **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
+| Topic / QoS / retain | `sjv/v1/dev/{device}/ack`, QoS 1, retain false |
+| Okamžik publish | až po úspěšné TX2 všech položek doručení; payload z existujícího `ApplicationAck.to_wire()` |
+| None ACK / výjimka TX2 / neúplná TX2 | Application ACK se nepublikuje |
+| R7 all-reject | PUBACK zůstává zadržený; Application ACK se nepublikuje |
+| Pre-TX1 rejection | Application ACK se nepublikuje |
+| `crc_error` | interně zůstává `crc_error`; Application ACK používá `invalid` |
+| Opakované doručení | ACK používá původní `keys.outcome` |
+| Radio dedup | stejný rámec a nový `msg_key` → ACK `duplicate` |
+| Mixed batch | ACK obsahuje `unknown_meter` |
+| Selhání publish | TX2 zůstává committed |
+| FAIL_CLOSED | TX2 zůstává; Application ACK se pokusí publikovat jen pokud MQTT umožňuje |
+| Recovery ACK | není součástí E3 |
+| Oprava fixture | pouze `app/backend/tests/mqtt_collector_tests.py`; MQTT `msg_key` se lišil, rádiový `frame_hash` byl stejný; produkční deduplikace se neměnila |
+| VPS harness 20. 12. 2026 | PASS E3 scénáře v seznamu session-log; PASS `mqtt_collector_tests`; PASS `isolated-mqtt-collector-test` |
+| Collector v Compose / `deploy.sh` | **NENASAZENO** |
+| Provozní E2E na skutečných zařízeních | **PROVOZNĚ NEOVĚŘENO** |
+| Produkční nasazení | **NE** |
+
+Kód E3: `9844441` (`colector`). Oprava fixture: `97838fd` (`oprava`). Collector zůstává mimo `compose.yml` a `deploy.sh`. Další otevřený krok: E6/K1 řízený start testovacího PostgreSQL až po výslovném schválení. N1 diagnostika je doložená 15. 12. 2026. N2 není provedené.
 
 ## Evidence 2026-12-19 — R42 testovací VPS a produkční přenos
 
@@ -13,7 +40,7 @@ Schválené architektonické rozhodnutí [R42](decisions.md): aktuální VPS `sj
 | Položka | Stav |
 | --- | --- |
 | **R42** zápis rozhodnutí | **HOTOVO v dokumentaci** |
-| Sběrná část ověřená na testovacím VPS | **ČÁSTEČNĚ / nekompletní**. Izolované testy schématu a MQTT collectoru 19. 12. 2026 prošly. Nasazený collector, ACK publish, worker, E2E a záloha/obnova zůstávají otevřené |
+| Sběrná část ověřená na testovacím VPS | **ČÁSTEČNĚ / nekompletní**. Izolované testy schématu a MQTT collectoru 19. 12. 2026 prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026. Nasazený collector, worker, E2E a záloha/obnova zůstávají otevřené. Aktuální E3 stav je v evidenci 20. 12. 2026 výše |
 | Produkční VPS identifikované a založené | **NE** |
 | Řízený přenos dat test → produkce | **NEPROVEDENO** |
 | Produkční secrets / účty / zálohy / monitoring | **NEZALOŽENO** |
@@ -38,17 +65,17 @@ Statický předprodukční audit po migraci 0030 (19. 12. 2026) označil mapová
 | Raw telegram / decode queue / keeper při vadném CRC | nevznikají |
 | MQTT envelope, topic, `v`, firmware, SQL, migrace | beze změny |
 | MQTT collector | historický stav po E1: **není hotový**. Aktuální stav je v evidenci VPS testů níže |
-| Application ACK publish | **není hotový** |
+| Application ACK publish | historický stav po E1: **není hotový**. Aktuální stav je v evidenci 20. 12. 2026 výše |
 | Provozní E2E ESP → MQTT → TX1/TX2 → ACK | **není hotové / NEOVĚŘENO** |
 
-Izolovaný test E1 ověřil jen mapování ACK u `crc_error`. Celý sběrný řetězec **není** funkční. Projekt **není** připravený na ostrý sběr. ACK publish, ověřená obnova a řízený migrační postup zůstávají otevřené. Historický text E1 o chybějícím collectoru popisuje stav po E1.
+Izolovaný test E1 ověřil jen mapování ACK u `crc_error`. Celý sběrný řetězec **není** funkční. Projekt **není** připravený na ostrý sběr. Ověřená obnova a řízený migrační postup zůstávají otevřené. Historický text E1 o chybějícím collectoru a ACK publish popisuje stav po E1. Aktuální E3 stav je v evidenci 20. 12. 2026 výše.
 
 Navazující etapy po E1 — historický záznam stavu bezprostředně po E1:
 
 | Etapa | Obsah | Stav |
 | --- | --- | --- |
 | **E2** | MQTT collector runtime + Hop B `manual_ack` po TX1 | historicky nezačato po E1; aktuální stav je v evidenci VPS testů níže |
-| **E3** | Application ACK publish po TX2 | nezačato |
+| **E3** | Application ACK publish po TX2 | historicky nezačato po E1; aktuální stav je v evidenci 20. 12. 2026 výše |
 | **E4** | Decode worker, zápis odečtů, enqueue denní close | nezačato |
 | **E5** | Ověřená záloha a obnova před produkční migrací | nezačato |
 | **E6** | Řízený start PostgreSQL a produkční migrační obal (historický head 0030 v tomto záznamu po E1) | nezačato |
@@ -56,16 +83,16 @@ Navazující etapy po E1 — historický záznam stavu bezprostředně po E1:
 | **E8** | Heartbeat epocha `device_boots`, recovery worker, close scheduler | nezačato |
 | **E9** | Provozní E2E T3S3 → MQTT → DB → ACK | nezačato |
 
-Historický text po E1: MQTT collector, ACK publish a provozní E2E tehdy dál chyběly. E1 samo collector nespouští. Aktuální stav collectoru je v evidenci VPS testů níže. E3 zůstává nezačaté.
+Historický text po E1: MQTT collector, ACK publish a provozní E2E tehdy dál chyběly. E1 samo collector nespouští. Aktuální stav collectoru je v evidenci VPS testů níže. Aktuální stav E3 je v evidenci 20. 12. 2026 výše.
 
 ## Evidence 2026-12-19 — VPS testy: `test.sh`, izolované schéma a MQTT collector
 
-Tento zápis je aktuální evidence po doložených bězích na VPS. Tento dokumentační audit testy nespouštěl. Unit, izolovaný integrační test a provozní ověření se zde rozlišují.
+Tento zápis je evidence doložených běhů na VPS 19. 12. 2026. Tento dokumentační audit testy nespouštěl. Unit, izolovaný integrační test a provozní ověření se zde rozlišují. Aktuální stav E3 je v evidenci 20. 12. 2026 výše.
 
 | Běh | Příkaz / rozsah | Výsledek 19. 12. 2026 | Co tím **není** ověřeno |
 | --- | --- | --- | --- |
 | Kompletní `./scripts/test.sh` | unit a statické testy; recovery, ACK sweep a meter-key v dočasném `Dockerfile.test` image; ingest kontrakt hostitelským `python3` | **1017 passed, 0 failed, 1 skipped**. ShellCheck: 49 souborů, bez nálezů. Produkční kontejnery, databáze a `/docker-data` nebyly dotčeny | provozní nasazení, E2E, záloha |
-| `isolated-mqtt-collector-test.sh` | disposable PostgreSQL + Mosquitto, `alembic upgrade head`, `mqtt_collector_tests.py` včetně P6 restartu brokeru | harness úspěšně dokončen. **P1–P10 PASS. R7 PASS. P10** souběžné zpracování obou doručení PASS. Ověřeno chování při výpadku DB, restartu brokeru a opakovaném doručení | nasazení collectoru, živý broker `sjv-mosquitto`, ESP, ACK publish |
+| `isolated-mqtt-collector-test.sh` | disposable PostgreSQL + Mosquitto, `alembic upgrade head`, `mqtt_collector_tests.py` včetně P6 restartu brokeru | harness úspěšně dokončen. **P1–P10 PASS. R7 PASS. P10** souběžné zpracování obou doručení PASS. Ověřeno chování při výpadku DB, restartu brokeru a opakovaném doručení | nasazení collectoru, živý broker `sjv-mosquitto`, ESP. ACK publish tehdy ještě nebyl součástí tohoto běhu; E3 je v evidenci 20. 12. 2026 |
 | `isolated-schema-test.sh` | dvě prázdné databáze `sjv` a `sjv_repeat`; migrace a integrace | úspěšně dokončen. Head `0031_ingest_rejections_mqtt_delivery`. Prošly databázové testy, oprávnění, partitioning, integrita, retence a souběžné scénáře. Harness spouští i `mqtt_rejection_tests.py` | provozní PostgreSQL, produkční migrace, `maintenance.sh` |
 
 Historická tabulka E2–E9 výše zůstává záznamem po E1. První MQTT běh skončil při migraci 0007; to zůstává historií. Oprava `CREATE OR REPLACE FUNCTION` v `0007_post.sql` je po opakovaném úspěšném MQTT harnessu ověřená izolovaným testem.
@@ -77,7 +104,7 @@ Historická tabulka E2–E9 výše zůstává záznamem po E1. První MQTT běh 
 | **E2.4.2-C** oprava MQTT collector | **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | Migrace 0031 | **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO**; aktuální Alembic head. Provozní PostgreSQL nenasazené |
 | MQTT collector | zdroj `app/backend/sjv_collector`; `compose/60-collector.yml` připravený; `compose.yml` ho neincluduje a `deploy.sh` ho nespouští |
-| Application ACK / **E3** | collector ACK **sestaví** a **nepublikuje**. E3 nezačato |
+| Application ACK / **E3** | stav 19. 12. 2026: collector ACK **sestaví** a **nepublikuje**. Aktuální stav E3 je v evidenci 20. 12. 2026 výše |
 | Provozní E2E ESP → MQTT → TX1/TX2 → ACK | **PROVOZNĚ NEOVĚŘENO** |
 
 ## Evidence 2026-12-19 — E2.3, E2.4.2-B / E2.4.2-C a první izolovaný MQTT běh (historie)
@@ -104,7 +131,7 @@ Tento zápis je historický stav před opakovanými VPS běhy. E2.3, E2.4.2-B a 
 
 ---
 
-Datum historické kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii). Tehdejší head, tabulka komponent, otevřené problémy a nejbližší úkoly níže zůstávají historickým záznamem této kontroly. Aktuální souhrn collectoru a Alembic headu je v evidencích 19. 12. 2026 výše.
+Datum historické kontroly: 2026-12-16 (K2 Dynsec po R40; R31 v historii). Tehdejší head, tabulka komponent, otevřené problémy a nejbližší úkoly níže zůstávají historickým záznamem této kontroly. Aktuální souhrn collectoru a Alembic headu je v evidencích 19.–20. 12. 2026 výše.
 Git `main` tehdy: `2cb40a2` (R40). R31 migrace `0012`–`0018` jsou v commit `f792256` (předek R40).
 VPS provoz k 16. 12. 2026: produkční PG/migrace **neběží**; izolované IT jen v disposable cestě.
 
@@ -295,7 +322,7 @@ Pořadí schválené zadáním 15. 12. 2026 (Etapy B→I); detaily: [next-steps.
 
 ## Jak zahájit nový chat
 
-1. Přečíst **tento soubor**. Aktuální souhrn stavu je v evidenci VPS testů k 19. 12. 2026 na začátku dokumentu. Historické tabulky stavů a otevřené problémy níže zůstávají historií. Dále: fáze B2 včetně limitu „implementace ≠ provozní ověření“ a hardware 15. 12.
+1. Přečíst **tento soubor**. Aktuální souhrn stavu je v evidenci E3 k 20. 12. 2026 na začátku dokumentu. Evidence 19. 12. 2026 a historické tabulky stavů a otevřené problémy níže zůstávají historií. Dále: fáze B2 včetně limitu „implementace ≠ provozní ověření“ a hardware 15. 12.
 2. Pro práci na datech / HW / firmware / transportu / backendu / DB / UI: načíst [data-contract.md](data-contract.md).
 3. Otevřít [next-steps.md](next-steps.md) (pořadí N1… / Etapy B–I).
 4. Při rozpracovaném úkolu: související řádek v [session-log.md](session-log.md) + aktuální zdrojové soubory.

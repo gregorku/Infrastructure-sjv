@@ -267,7 +267,7 @@ docker compose up -d sjv-mosquitto
 
 Testovací skripty byly jen v `/tmp` na `testovaci` (ne v Gitu). Hesla do dokumentace nepatří.
 
-**Neověřeno:** připojení ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; nasazený collector + ACK publish; E2E rádio → DB. Izolované MQTT testy collectoru 19. 12. 2026 prošly.
+**Neověřeno:** připojení ESP32 přes veřejnou doménu; autentizace jednotlivých ESP; provozní ESP Dynsec ACL; ingest skutečných telegramů; nasazený collector; E2E rádio → DB. Izolované MQTT testy collectoru 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly.
 
 ### `reload.sh`
 

@@ -1,6 +1,6 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` collector nespouští. Izolované MQTT testy 19. 12. 2026 prošly. Produkční aplikační služby v provozním startu a `restore.sh` zatím nejsou.
+Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` collector nespouští. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Produkční aplikační služby v provozním startu a `restore.sh` zatím nejsou.
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -249,7 +249,7 @@ Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-en
 
 ## Mimo aktuální provozní rozsah (B2)
 
-- Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 prošly a v provozu není nasazený. Application ACK publish chybí.
+- Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly a v provozu není nasazený.
 - Mosquitto a PostgreSQL jsou připravené v Compose, ale nejsou součástí `deploy.sh` start seznamu.
 - Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
 - Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).
