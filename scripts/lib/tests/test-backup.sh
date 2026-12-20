@@ -720,7 +720,8 @@ test_backup_run() {
     t_check "a regular WAL file in a nested directory is backed up" \
         bash -c '(( $1 == 0 )) && grep -q "\"status\":\"ok\"" "$2" && grep -q "/pgbackrest/archive" "$3" && grep -q -- "--tag wal" "$3"' \
         _ "${T_RC}" "${root}/state/sjv-backup-wal.json" "${root}/stub.log"
-    find "${root}/backup/pgbackrest/archive" -mindepth 1 -delete
+    find "${root}/backup/pgbackrest/archive" -mindepth 1 \( -type f -o -type l \) \
+        ! -name archive.info ! -name archive.info.copy -delete
     rm -f "${root}/stub.log" "${root}/state/sjv-backup-wal.json"
 
     printf '%s\n' "$(date +%F)" > "${root}/state/sjv-backup-daily.date"
@@ -1786,7 +1787,8 @@ test_backup_wal_schedule() {
     t_check "the scheduler heartbeat group stops with the scheduler" \
         backup_pids_dead "${leader}" "${sleep_pid}"
 
-    find "${root}/backup/pgbackrest/archive" -mindepth 1 -delete
+    find "${root}/backup/pgbackrest/archive" -mindepth 1 \( -type f -o -type l \) \
+        ! -name archive.info ! -name archive.info.copy -delete
     rm -f "${root}/stub.log" "${root}/state/sjv-backup-wal.json" \
         "${root}/state/sjv-backup-wal.epoch" "${root}/state/sjv-backup-wal.next"
     backup_env "${root}" 0 0

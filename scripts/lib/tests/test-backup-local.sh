@@ -582,7 +582,7 @@ test_postgres_exec_auth() {
     local saved_password="${RUNTIME_ENV[PG_BOOTSTRAP_PASSWORD]-}"
 
     : > "${log}"
-    # shellcheck disable=SC2329 # docker_postgres_exec invokes this stub by name
+    # shellcheck disable=SC2317,SC2329 # docker_postgres_exec invokes this stub by name
     docker() {
         printf '%s\n' "$*" >> "${log}"
     }
