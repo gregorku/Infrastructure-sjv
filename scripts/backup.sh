@@ -9,6 +9,8 @@ source "${SCRIPT_DIR}/config.sh"
 source "${SCRIPT_DIR}/lib/logging.sh"
 # shellcheck source=scripts/lib/common.sh
 source "${SCRIPT_DIR}/lib/common.sh"
+# shellcheck source=scripts/lib/env/env.sh
+source "${SCRIPT_DIR}/lib/env/env.sh"
 # shellcheck source=scripts/lib/deploy/docker.sh
 source "${SCRIPT_DIR}/lib/deploy/docker.sh"
 # shellcheck source=scripts/lib/backup/local.sh
@@ -43,6 +45,7 @@ case "${action}" in
     run)
         if [[ "${SJV_TEST_MODE}" -eq 0 ]]; then
             require_command docker
+            env_load_runtime
         fi
         backup_run_main
         ;;

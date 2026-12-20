@@ -1,10 +1,18 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-20. Aktuální HEAD pracovního stromu před tímto dokumentačním zápisem: `b759200` (`docs`). Tento dokumentační zápis testy nespouštěl, Docker nespouštěl a na VPS nic neměnil. Výsledky přebírá doložené běhy a uživatelské doložení k 20. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-20. Aktuální HEAD pracovního stromu před tímto dokumentačním zápisem: `1070a88` (`docs`). Tento dokumentační zápis testy nespouštěl, Docker nespouštěl a na VPS nic neměnil. Výsledky přebírá doložené běhy a uživatelské doložení k 20. 12. 2026. Aktuální Alembic head podle `app/backend/alembic/versions/` je `0031_ingest_rejections_mqtt_delivery`.
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **IZOLOVANĚ OTESTOVÁNO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO**. Izolovaný PASS není provozní ověření ani nasazení.
 
-Starší záznam kontroly 2026-12-16 níže zůstává historický. Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Historický checkout před E3: `67ef974` (`cursor`). Historický checkout po E3: `97838fd` (`oprava`). Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
+Starší záznam kontroly 2026-12-16 níže zůstává historický. Historický checkout dokumentace E1: `4142a85` (`corsor E1`). Historický checkout před E3: `67ef974` (`cursor`). Historický checkout po E3: `97838fd` (`oprava`). Historický checkout po zápisu etap A–D: `1070a88` (`docs`). Historický text o headu `0018` nebo `0030` popisuje starší kontrolu, ne aktuální checkout.
+
+## Evidence 2026-12-20 — testovací data se do produkce nepřenášejí
+
+Výslovné rozhodnutí 20. 12. 2026: data vzniklá v etapě A na testovacím VPS jsou výhradně testovací data. Testovací databáze a její obsah se do produkce nepřenášejí. Testovací telegramy, odečty, historie, identifikátory a záznamy se nestávají produkční historií. Produkční VPS dostane vlastní novou instalaci a prázdnou produkční databázi inicializovanou projektovými migracemi. Produkční sběr začne až po samostatném schválení etapy C.
+
+Historické znění R42 z 19. 12. 2026 zůstává dohledatelné. Požadavek přenosu testovací databázové historie je nahrazený. R39, PostgreSQL jako zdroj pravdy, ochrana produkční historie, migrace, zálohy produkční databáze, samostatné produkční secrets a zákaz souběžného produkčního sběru zůstávají. R33 a termín 1. 1. 2027 se tímto rozhodnutím nemění. Vztah termínu R33 k dokončení etap A a B zůstává otevřený.
+
+Etapy A–D tím nejsou dokončené. Čistá produkční instalace nezačala. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 
 ## Evidence 2026-12-20 — K1, zálohy a dlouhodobé etapy A–D
 
@@ -73,14 +81,14 @@ Schválené architektonické rozhodnutí [R42](decisions.md): aktuální VPS `sj
 | **R42** zápis rozhodnutí | **HOTOVO v dokumentaci** |
 | Sběrná část ověřená na testovacím VPS | **ČÁSTEČNĚ / nekompletní**. Izolované testy schématu a MQTT collectoru 19. 12. 2026 prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026. K1 testovací PostgreSQL, migrace `0031`, 91 uživatelských tabulek, healthy PostgreSQL, stanza `sjv` a WAL archivace jsou doložené 20. 12. 2026. Nasazený collector, worker, E2E, plná záloha a ověřená obnova zůstávají otevřené. N2 je OPEN. Aktuální stav je v evidenci K1 výše |
 | Produkční VPS identifikované a založené | **NE** |
-| Řízený přenos dat test → produkce | **NEPROVEDENO** |
+| Řízený přenos dat test → produkce | historický požadavek R42 z 19. 12. 2026; **nahrazený** 20. 12. 2026. Testovací data se do produkce nepřenášejí |
 | Produkční secrets / účty / zálohy / monitoring | **NEZALOŽENO** |
 | Souběžný produkční sběr na testu po přechodu | zakázán R42; přechod ještě nenastal |
 | R7, R31, R39, R41, MQTT kontrakt, PostgreSQL zdroj pravdy | beze změny |
 
 R42 samo o sobě neznamená produkční připravenost. Tabulka E2–E9 níže je historický záznam po E1. Aktuální stav E2.3, E2.4.2-B a E2.4.2-C je v evidenci níže.
 
-Termín ostrého sběru **1. 1. 2027** z R33 a [implementation-plan.md](implementation-plan.md) se tímto zápisem **nemění**. Jeho vztah k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+Termín ostrého sběru **1. 1. 2027** z R33 a [implementation-plan.md](implementation-plan.md) se tímto zápisem **nemění**. Jeho vztah k dokončení etap A a B vyžaduje **samostatné rozhodnutí**.
 
 ## Evidence 2026-12-19 — E1 Application ACK `crc_error`
 
@@ -353,7 +361,7 @@ Pořadí schválené zadáním 15. 12. 2026 (Etapy B→I); detaily: [next-steps.
 
 ## Jak zahájit nový chat
 
-1. Přečíst **tento soubor**. Aktuální souhrn stavu je v evidenci K1 a etap A–D k 20. 12. 2026 na začátku dokumentu. Evidence E3, 19. 12. 2026 a historické tabulky stavů a otevřené problémy níže zůstávají historií. Dále: fáze B2 včetně limitu „implementace ≠ provozní ověření“ a hardware 15. 12.
+1. Přečíst **tento soubor**. Aktuální souhrn stavu je v evidenci rozhodnutí o testovacích datech, K1 a etap A–D k 20. 12. 2026 na začátku dokumentu. Evidence E3, 19. 12. 2026 a historické tabulky stavů a otevřené problémy níže zůstávají historií. Dále: fáze B2 včetně limitu „implementace ≠ provozní ověření“ a hardware 15. 12.
 2. Pro práci na datech / HW / firmware / transportu / backendu / DB / UI: načíst [data-contract.md](data-contract.md).
 3. Otevřít [next-steps.md](next-steps.md) (dlouhodobé etapy A–D; historické interní etapy B–I; pořadí N1…).
 4. Při rozpracovaném úkolu: související řádek v [session-log.md](session-log.md) + aktuální zdrojové soubory.

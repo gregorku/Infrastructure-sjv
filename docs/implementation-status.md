@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola 2026-12-20 po doložení K1 a po potvrzení etap A–D. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl. E3 zůstává IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO.
+Kontrola 2026-12-20 po doložení K1, po potvrzení etap A–D a po rozhodnutí, že testovací data se do produkce nepřenášejí. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl. E3 zůstává IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO.
 Historická kontrola níže: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · tehdejší Git HEAD `5866387`. Historický checkout E1: `4142a85` (`corsor E1`).
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / IZOLOVANĚ OTESTOVÁNO / PROVOZNĚ OVĚŘENO / NASAZENO / HOTOVO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.

@@ -6,6 +6,8 @@ Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](ses
 
 **Dlouhodobé etapy (potvrzeno 20. 12. 2026):** **A** dokončení datové části na testovacím VPS (probíhá, není dokončená) → **B** čistá instalace a závěrečné ověření (neprovedeno) → **C** produkční nasazení se samostatným schválením (neprovedeno) → **D** další vývoj na testovacím VPS, především webová nadstavba (nezačalo). Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad). Izolované testy se nezaměňují za provozní ověření celého sběrového řetězce. Úspěšný test na VPS není povolením produkčního spuštění.
 
+**Testovací data (rozhodnutí 20. 12. 2026):** data vzniklá v etapě A jsou výhradně testovací. Testovací databáze se do produkce nepřenáší. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí). Termín R33 1. 1. 2027 se tím nemění; jeho vztah k dokončení etap A a B zůstává otevřený.
+
 **Historické interní etapy z 15. 12. 2026:** A audit (hotovo) → **B** zálohy + R31 DB model (N1 diagnostika hotová 15. 12. 2026; N2, Restic >0 a obnova otevřené) → **C** PG start runbook → **D** import výrobních čísel/AES → **E** Mosquitto (K2–K4 hotové: interní broker + veřejný TLS/Dynsec healthcheck; ESP/E2E telegramy otevřené) → **F** collector (zdroj IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO; E3 ACK publish IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO · PROVOZNĚ NEOVĚŘENO) → **G** E2E T3S3 → **H** dekód vodoměrů → **I** writer/M4/API. Tyto názvy **nejsou** dlouhodobé etapy A–D.
 Bez schválení: produkční migrace, commit/push, import CLI, mazání testovací instalace, produkční nasazení.
 

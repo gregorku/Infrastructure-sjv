@@ -537,6 +537,10 @@ test_backup_local_guards() {
     body="$(awk '/^docker_postgres_exec\(\)/,/^}/' "${REPO_ROOT}/scripts/lib/deploy/docker.sh")"
     t_check "postgres exec accepts only the fixed backup commands" \
         bash -c 'printf "%s\n" "$1" | grep -q "pg_isready" && printf "%s\n" "$1" | grep -q -- "--no-password" && ! printf "%s\n" "$1" | grep -q "PGPASSWORD"' _ "${body}"
+    t_check "postgres exec uses the project bootstrap role and database" \
+        bash -c 'printf "%s\n" "$1" | grep -q "docker_postgres_client_user" && printf "%s\n" "$1" | grep -q "docker_postgres_client_db" && printf "%s\n" "$1" | grep -q -- "-U \"\${user}\"" && printf "%s\n" "$1" | grep -q -- "--dbname=\"\${db}\"" && ! printf "%s\n" "$1" | grep -q -- "-U postgres"' _ "${body}"
+    t_check "pgBackRest exec keeps the OS user postgres and no database password" \
+        bash -c 'printf "%s\n" "$1" | grep -q "pgbackrest --stanza=sjv" && printf "%s\n" "$1" | grep -q "docker exec -u postgres -e LC_ALL=C" && ! printf "%s\n" "$1" | grep -q "pgbackrest.*-U"' _ "${body}"
     t_check "postgresql stays off the general container allow-list" \
         bash -c 'awk "/^docker_require_service\\(\\)/,/^}/" "$1" | grep -q "sjv-traefik|sjv-crowdsec|sjv-backup" && ! awk "/^docker_require_service\\(\\)/,/^}/" "$1" | grep -q "sjv-postgresql"' _ \
             "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
@@ -544,6 +548,103 @@ test_backup_local_guards() {
         bash -c '! grep -q "app-kek" "$1"' _ "${REPO_ROOT}/compose/30-backup.yml"
     t_check "compose does not give PostgreSQL a new dumps or files mount" \
         bash -c '! grep -Eq "/dumps|/files|app-kek" "$1"' _ "${REPO_ROOT}/compose/40-postgresql.yml"
+    t_check "backup.sh loads runtime names through the project parser" \
+        bash -c 'grep -q "lib/env/env.sh" "$1" && grep -q "^            env_load_runtime$" "$1" && ! grep -Eq "(^|[[:space:]])(source|\\.)[[:space:]].*\\.env([[:space:]]|$)" "$1"' _ \
+            "${REPO_ROOT}/scripts/backup.sh"
+}
+
+postgres_exec_restore_identity() {
+    local saved_user="$1" saved_db="$2" saved_password="$3"
+    if [[ -n "${saved_user}" ]]; then
+        RUNTIME_ENV[PG_BOOTSTRAP_USER]="${saved_user}"
+    else
+        unset 'RUNTIME_ENV[PG_BOOTSTRAP_USER]'
+    fi
+    if [[ -n "${saved_db}" ]]; then
+        RUNTIME_ENV[PG_DB]="${saved_db}"
+    else
+        unset 'RUNTIME_ENV[PG_DB]'
+    fi
+    if [[ -n "${saved_password}" ]]; then
+        RUNTIME_ENV[PG_BOOTSTRAP_PASSWORD]="${saved_password}"
+    else
+        unset 'RUNTIME_ENV[PG_BOOTSTRAP_PASSWORD]'
+    fi
+    unset -f docker || true
+}
+
+test_postgres_exec_auth() {
+    print_section "PostgreSQL backup authentication"
+    local log="${T_RUN_DIR}/postgres-exec.log"
+    local secret="fixture-bootstrap-password-not-logged"
+    local saved_user="${RUNTIME_ENV[PG_BOOTSTRAP_USER]-}"
+    local saved_db="${RUNTIME_ENV[PG_DB]-}"
+    local saved_password="${RUNTIME_ENV[PG_BOOTSTRAP_PASSWORD]-}"
+
+    : > "${log}"
+    # shellcheck disable=SC2329 # docker_postgres_exec invokes this stub by name
+    docker() {
+        printf '%s\n' "$*" >> "${log}"
+    }
+
+    RUNTIME_ENV[PG_BOOTSTRAP_USER]="sjv_bootstrap"
+    RUNTIME_ENV[PG_DB]="sjv"
+    RUNTIME_ENV[PG_BOOTSTRAP_PASSWORD]="${secret}"
+
+    t_expect_ok "pg_isready uses the project database and bootstrap role" \
+        docker_postgres_exec pg_isready
+    t_check "pg_isready argv names PG_DB and PG_BOOTSTRAP_USER" \
+        grep -qx 'exec -u postgres -e LC_ALL=C sjv-postgresql pg_isready -d sjv -U sjv_bootstrap -q' "${log}"
+    t_check "pg_isready argv contains no password" \
+        bash -c '! grep -Fq "$2" "$1" && ! grep -q "PGPASSWORD" "$1"' _ "${log}" "${secret}"
+
+    : > "${log}"
+    t_expect_ok "pg_dump uses the project database and bootstrap role" \
+        docker_postgres_exec pg_dump -Fc --no-password --dbname=sjv
+    t_check "pg_dump argv names PG_DB and PG_BOOTSTRAP_USER" \
+        grep -qx 'exec -u postgres -e LC_ALL=C sjv-postgresql pg_dump -Fc --no-password -U sjv_bootstrap --dbname=sjv' "${log}"
+    t_check "pg_dump argv contains no password" \
+        bash -c '! grep -Fq "$2" "$1" && ! grep -q "PGPASSWORD" "$1"' _ "${log}" "${secret}"
+
+    : > "${log}"
+    t_expect_ok "psql key check uses the project database and bootstrap role" \
+        docker_postgres_exec psql
+    t_check "psql argv names PG_DB and PG_BOOTSTRAP_USER" \
+        bash -c 'grep -q "exec -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -U sjv_bootstrap -v ON_ERROR_STOP=1 -Atqc " "$1"' _ "${log}"
+    t_check "psql argv contains no password" \
+        bash -c '! grep -Fq "$2" "$1" && ! grep -q "PGPASSWORD" "$1"' _ "${log}" "${secret}"
+
+    : > "${log}"
+    t_expect_ok "pgBackRest check keeps the current container command" \
+        docker_postgres_exec pgbackrest check
+    t_check "pgBackRest still runs as OS user postgres without a database role switch" \
+        grep -qx 'exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv check' "${log}"
+    t_check "pgBackRest argv contains no password" \
+        bash -c '! grep -Fq "$2" "$1" && ! grep -q "PGPASSWORD" "$1" && ! grep -q -- "-U " "$1"' _ "${log}" "${secret}"
+
+    t_expect_fail "pg_isready rejects extra arguments" "Refusing pg_isready arguments." \
+        docker_postgres_exec pg_isready -d other
+    t_expect_fail "pg_dump rejects a database name other than PG_DB" "Refusing pg_dump arguments." \
+        docker_postgres_exec pg_dump -Fc --no-password --dbname=other
+    t_expect_fail "psql rejects extra arguments" "Refusing psql arguments." \
+        docker_postgres_exec psql -c 'SELECT 1'
+    t_expect_fail "an unlisted postgres command is refused" "Refusing postgres command." \
+        docker_postgres_exec dropdb sjv
+    t_expect_fail "pgBackRest rejects an unlisted subcommand" "Refusing pgbackrest command." \
+        docker_postgres_exec pgbackrest expire
+
+    unset 'RUNTIME_ENV[PG_BOOTSTRAP_USER]'
+    t_expect_fail "a missing bootstrap user is refused" "PostgreSQL bootstrap user is missing or invalid." \
+        docker_postgres_exec pg_isready
+    RUNTIME_ENV[PG_BOOTSTRAP_USER]="postgres"
+    t_expect_fail "the reserved role postgres is refused" "PostgreSQL bootstrap user is not a project role." \
+        docker_postgres_exec pg_dump -Fc --no-password --dbname=sjv
+    RUNTIME_ENV[PG_BOOTSTRAP_USER]="sjv_bootstrap"
+    unset 'RUNTIME_ENV[PG_DB]'
+    t_expect_fail "a missing database name is refused" "PostgreSQL database name is missing or invalid." \
+        docker_postgres_exec psql
+
+    postgres_exec_restore_identity "${saved_user}" "${saved_db}" "${saved_password}"
 }
 
 run_backup_local_tests() {
@@ -552,4 +653,5 @@ run_backup_local_tests() {
     test_backup_local_failures
     test_backup_preparations
     test_backup_local_guards
+    test_postgres_exec_auth
 }

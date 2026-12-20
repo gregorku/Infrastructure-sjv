@@ -4,9 +4,11 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 
 **Pracovní postup:** ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
-**R42 (19. 12. 2026):** aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí. Sběrná část se nejdřív kompletně implementuje a ověří zde. Produkční VPS se aktivuje až po tomto ověření. R42 nemění R7, R31, R39, R41, MQTT kontrakt ani PostgreSQL jako zdroj pravdy. Přenos do produkce, produkční připravenost ani splnění termínu 1. 1. 2027 tento zápis **neoznačuje** za hotové. Termín 1. 1. 2027 a znění R33 se nemění. Vztah tohoto termínu k postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+**R42 (19. 12. 2026):** aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí. Sběrná část se nejdřív kompletně implementuje a ověří zde. Produkční VPS se aktivuje až po tomto ověření. R42 nemění R7, R31, R39, R41, MQTT kontrakt ani PostgreSQL jako zdroj pravdy. Produkční připravenost ani splnění termínu 1. 1. 2027 tento zápis **neoznačuje** za hotové. Termín 1. 1. 2027 a znění R33 se nemění. Vztah tohoto termínu k dokončení etap A a B vyžaduje **samostatné rozhodnutí**.
 
 **Dlouhodobé etapy A–D (20. 12. 2026):** etapa A dokončí datovou část na testovacím VPS včetně záloh a ověřené obnovy. Etapa B provede čistou instalaci a závěrečné ověření. Etapa C je produkční nasazení se samostatným schválením. Etapa D vrátí testovací VPS k dalšímu vývoji, především webu. Úspěšný test na VPS není povolením produkčního spuštění. Žádná z těchto etap není tímto zápisem dokončená. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad).
+
+**Testovací data (20. 12. 2026):** data etapy A jsou výhradně testovací a do produkce se nepřenášejí. Produkční databáze vznikne novou instalací a projektovými migracemi. Historický požadavek R42 na přenos testovací databázové historie je nahrazený. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 
 ## Vstupy, které blokují konkrétní fáze
 
@@ -225,7 +227,7 @@ Hotovo, když vzorky z PoC projdou pěti případy deduplikace, neúplná zpráv
 - Obnovovací sada uložená podle [backup-strategy.md](backup-strategy.md).
 - **Měřený DR test podle runbooku úplné obnovy na novém VPS, bez přístupu k původnímu VPS, s výsledkem RTO ≤ 4 h.**
 - Teprve potom schválené změny E2 až E4 a přepnutí na `TRAEFIK_TLS_MODE=letsencrypt` a `PROXY_PROTOCOL_MODE=haproxy`.
-- **R42 a etapy A–D (budoucí požadovaný stav, neprovedeno):** ostrý produkční sběr patří na produkční VPS až po dokončení etapy A, čisté instalaci etapy B a samostatném schválení etapy C. Produkční sběr se zahájí až po potvrzení připravenosti. Historický zápis R42 §3 popisuje řízený přenos dat; jeho vztah k etapám B a C není uzavřený. DR obnova na novém VPS tento přechod nenahrazuje.
+- **R42 a etapy A–D (budoucí požadovaný stav, neprovedeno):** ostrý produkční sběr patří na produkční VPS až po dokončení etapy A, čisté instalaci etapy B a samostatném schválení etapy C. Testovací data zůstanou na testovacím prostředí. Produkční databáze vznikne z projektových migrací, bez obnovy testovací databáze. Produkční sběr se zahájí až po potvrzení připravenosti. Historický zápis R42 §3 o přenosu testovací databázové historie je nahrazený. DR obnova na novém VPS tento přechod nenahrazuje.
 
 ## Firmware
 
@@ -233,7 +235,7 @@ Jen návrh v [firmware-design.md](firmware-design.md). Implementace vyžaduje sa
 
 ## Zahájení ostrého sběru 1. 1. 2027
 
-Cíl k 1. 1. 2027 je zahájení ostrého příjmu a uchovávání skutečných dat z měřidel. Dokončení informačního systému a veřejného portálu má vlastní definici níže. Žádný řádek harmonogramu není splněný tím, že je zapsaný. R42 a etapy A–D vyžadují ověření sběrné části na testovacím VPS, čistou instalaci a samostatné produkční schválení před ostrým sběrem; **není** tímto zápisem splněné. Termín 1. 1. 2027 a znění R33 zůstávají beze změny. Vztah tohoto termínu k postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+Cíl k 1. 1. 2027 je zahájení ostrého příjmu a uchovávání skutečných dat z měřidel. Dokončení informačního systému a veřejného portálu má vlastní definici níže. Žádný řádek harmonogramu není splněný tím, že je zapsaný. R42 a etapy A–D vyžadují ověření sběrné části na testovacím VPS, čistou instalaci a samostatné produkční schválení před ostrým sběrem; **není** tímto zápisem splněné. Termín 1. 1. 2027 a znění R33 zůstávají beze změny. Vztah tohoto termínu k dokončení etap A a B vyžaduje **samostatné rozhodnutí**.
 
 Před zahájením sběru musí být funkční PostgreSQL 19, collector a příjem dat, trvalé uložení původních payloadů, evidence každého příjmu a chyb, zachování nerozpoznaných a nerozluštitelných telegramů, lokální a vzdálené zálohování, ověřená obnova a monitoring příjmu a záloh.
 

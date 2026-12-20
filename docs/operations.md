@@ -9,10 +9,12 @@ Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt:
 Schválené rozhodnutí: [R42](decisions.md). Tento provozní dokument popisuje **aktuální testovací** stack na `sjv-monitoring`.
 
 - Testovací prostředí slouží k implementaci a ověření sběru, záloh a obnovy. Testovací data a konfigurace musí zůstat oddělené od produkčních.
+- Data vzniklá v etapě A jsou výhradně testovací. Testovací databáze a její obsah se do produkce nepřenášejí. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 - Dlouhodobý postup je etapa A na testovacím VPS, etapa B čistá instalace, etapa C produkční nasazení se samostatným schválením a etapa D další vývoj na testu. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad).
 - Produkční prostředí se aktivuje až po ověření sběrné části, po čisté instalaci a po samostatném schválení. Úspěšný test na VPS produkční spuštění nepovoluje. Produkce bude mít vlastní secrets, účty, zálohy a monitoring. Testovací hesla se do produkce nepřenášejí.
-- Historický zápis R42 §3 o řízeném přenosu dat zůstává v decisions.md. Vztah tohoto přenosu k čisté instalaci a k nasazení ověřené verze **není** uzavřený. Žádný z těchto kroků **není** implementovaný ani ověřený.
-- Mazání testovací instalace etapy B se provede až po dokončení a schválení předchozích kroků. Důkazy testů zůstanou zachované.
+- Platný postup přechodu: testovací sběr se dokončí a zastaví; testovací data zůstanou na testu; provede se čistá produkční instalace; produkční databáze vznikne z projektových migrací bez obnovy testovací databáze; vytvoří se samostatné produkční secrets a účty; ověří se produkční databáze, zálohování a služby; sběr se spustí až po schválení.
+- Historický zápis R42 §3 o řízeném přenosu dat zůstává v decisions.md dohledatelný. Požadavek přenosu testovací databázové historie je **nahrazený**. Žádný z kroků produkčního přechodu **není** implementovaný ani ověřený.
+- Mazání testovací instalace etapy B se provede až po dokončení a schválení předchozích kroků. Důkazy testů zůstanou zachované. Tento zápis testovací databázi nemaže.
 - Po přechodu testovací VPS slouží k dalšímu vývoji a nesmí neřízeně pokračovat v produkčním sběru. Postup vypnutí a vyčištění produkčních secrets na testu **není** sepsaný.
 - Tento zápis nemění Compose, `.env`, skripty ani běžící služby.
 

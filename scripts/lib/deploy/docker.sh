@@ -162,16 +162,41 @@ docker_compose_init_backup() {
         run --build --rm --no-deps sjv-backup init-repository
 }
 
+# Project client identity for local socket commands inside sjv-postgresql.
+# Names come from the already parsed runtime environment. Passwords are not
+# read here: docker exec uses the container unix socket, and that socket is
+# trust for project roles. The OS account postgres is not a database role.
+docker_postgres_client_user() {
+    local user="${RUNTIME_ENV[PG_BOOTSTRAP_USER]:-}"
+    [[ "${user}" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] \
+        || fail "PostgreSQL bootstrap user is missing or invalid."
+    [[ "${user}" != postgres && "${user}" != pg_* ]] \
+        || fail "PostgreSQL bootstrap user is not a project role."
+    printf '%s\n' "${user}"
+}
+
+docker_postgres_client_db() {
+    local db="${RUNTIME_ENV[PG_DB]:-}"
+    [[ "${db}" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] \
+        || fail "PostgreSQL database name is missing or invalid."
+    printf '%s\n' "${db}"
+}
+
 # Fixed commands in the already running PostgreSQL container. Passwords are
-# not accepted as arguments. pg_dump uses the local postgres user and peer
-# authentication. The general allow-list still refuses restart and arbitrary
-# exec against this container.
+# not accepted as arguments. pg_dump, pg_isready and psql run as the OS user
+# postgres and connect as PG_BOOTSTRAP_USER to PG_DB. pgBackRest keeps the OS
+# user postgres and its current peer authentication. The general allow-list
+# still refuses restart and arbitrary exec against this container.
 docker_postgres_exec() {
+    local user="" db=""
     [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Test mode cannot run docker."
     case "$1" in
         pg_isready)
             [[ $# -eq 1 ]] || fail "Refusing pg_isready arguments."
-            docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" pg_isready -d sjv -q
+            user="$(docker_postgres_client_user)"
+            db="$(docker_postgres_client_db)"
+            docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" \
+                pg_isready -d "${db}" -U "${user}" -q
             ;;
         pgbackrest)
             case "${2:-}" in
@@ -191,15 +216,19 @@ docker_postgres_exec() {
             docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" pgbackrest --stanza=sjv "$@"
             ;;
         pg_dump)
-            [[ $# -eq 4 && "${2:-}" == "-Fc" && "${3:-}" == "--no-password" && "${4:-}" == "--dbname=sjv" ]] \
+            db="$(docker_postgres_client_db)"
+            [[ $# -eq 4 && "${2:-}" == "-Fc" && "${3:-}" == "--no-password" && "${4:-}" == "--dbname=${db}" ]] \
                 || fail "Refusing pg_dump arguments."
+            user="$(docker_postgres_client_user)"
             docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" \
-                pg_dump -Fc --no-password --dbname=sjv
+                pg_dump -Fc --no-password -U "${user}" --dbname="${db}"
             ;;
         psql)
             [[ $# -eq 1 ]] || fail "Refusing psql arguments."
+            user="$(docker_postgres_client_user)"
+            db="$(docker_postgres_client_db)"
             docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" \
-                psql -d sjv -v ON_ERROR_STOP=1 -Atqc \
+                psql -d "${db}" -U "${user}" -v ON_ERROR_STOP=1 -Atqc \
                 "SELECT CASE WHEN to_regclass('public.meters') IS NULL THEN 'absent' WHEN EXISTS (SELECT 1 FROM meters WHERE aes_key_enc IS NOT NULL) THEN 'present' ELSE 'none' END"
             ;;
         *)

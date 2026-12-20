@@ -4,7 +4,7 @@ Příručka říká, co se dnes na VPS skutečně spouští, v jakém pořadí a
 
 Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datový kontrakt (R39): [docs/data-contract.md](docs/data-contract.md).
 
-Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Dlouhodobý postup je etapa A na tomto VPS, etapa B čistá instalace, etapa C produkční nasazení se samostatným schválením a etapa D další vývoj na testu. Úspěšný test na VPS není povolením produkčního spuštění. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
+Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Dlouhodobý postup je etapa A na tomto VPS, etapa B čistá instalace, etapa C produkční nasazení se samostatným schválením a etapa D další vývoj na testu. Testovací data se do produkce nepřenášejí. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Úspěšný test na VPS není povolením produkčního spuštění. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
 
 Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je. `compose/60-collector.yml` existuje, ale není v `compose.yml` a `deploy.sh` collector nespouští. Backend a web v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
 

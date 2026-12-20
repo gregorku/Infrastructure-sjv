@@ -476,10 +476,14 @@ run_pgbackrest() {
 }
 
 run_logical_dump() {
-    local header="" size=0 stamp="" name="" n=0
+    local header="" size=0 stamp="" name="" n=0 dump_db="sjv"
     DUMP_TMP="$(mktemp "${DUMPS_DIR}/.sjv.XXXXXX")"
     chmod 600 "${DUMP_TMP}"
-    if ! invoke_database pg_dump -Fc --no-password --dbname=sjv >"${DUMP_TMP}"; then
+    # Offline backup tests stub pg_dump and do not load the runtime parser.
+    if [[ "${SJV_TEST_MODE}" -eq 0 ]]; then
+        dump_db="$(docker_postgres_client_db)"
+    fi
+    if ! invoke_database pg_dump -Fc --no-password --dbname="${dump_db}" >"${DUMP_TMP}"; then
         rm -f -- "${DUMP_TMP}"
         DUMP_TMP=""
         BACKUP_DUMP="failed"
