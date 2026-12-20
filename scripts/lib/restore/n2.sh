@@ -96,20 +96,29 @@ n2_archive_id() {
     printf '%s-%s\n' "${db_version}" "${db_id}"
 }
 
-# Exactly one archived object for the WAL name, under the expected archive id.
+# Exactly one archived WAL object for the WAL name, under the expected archive id.
+# The object name must be WAL-<40 lowercase hex SHA1>.gz. PostgreSQL backup
+# history files named WAL.<offset>.backup are not WAL objects.
+# This function checks the object name and file type. It does not decompress
+# the segment or verify that the SHA1 suffix matches the file content.
 n2_wal_object() {
     local repo="$1" archive_id="$2" wal="$3"
-    local dir="" name="" found="" count=0
+    local dir="" path="" name="" found="" count=0
+    local wal_name_re=""
     [[ "${archive_id}" =~ ${N2_ARCHIVE_ID_RE} ]] || return 1
     [[ "${wal}" =~ ${N2_WAL_RE} ]] || return 1
     dir="${repo}/archive/sjv/${archive_id}/${wal:0:16}"
     [[ -d "${dir}" && ! -L "${dir}" ]] || return 1
-    while IFS= read -r name; do
-        [[ -n "${name}" ]] || continue
-        found="${name}"
+    wal_name_re="^${wal}-[0-9a-f]{40}\\.gz$"
+    while IFS= read -r -d '' path; do
+        name="${path##*/}"
+        [[ "${name}" =~ ${wal_name_re} ]] || continue
+        [[ -f "${path}" && ! -L "${path}" ]] || continue
+        found="${path}"
         count=$((count + 1))
-    done < <(find "${dir}" -maxdepth 1 -type f ! -type l \( -name "${wal}" -o -name "${wal}-*" -o -name "${wal}.*" \) -print | sort)
+    done < <(find "${dir}" -maxdepth 1 -type f ! -type l -print0 | sort -z)
     [[ "${count}" -eq 1 ]] || return 1
+    [[ -f "${found}" && ! -L "${found}" ]] || return 1
     printf '%s\n' "${found}"
 }
 

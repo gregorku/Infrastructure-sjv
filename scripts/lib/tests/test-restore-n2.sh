@@ -95,6 +95,10 @@ run_restore_n2_tests() {
     t_check "the start WAL segment is found once" test -f "${wal_path}"
     t_check "the stop WAL segment is found once" \
         n2_wal_object "${repo}" "19-1" "00000001000000000000001B"
+    printf 'history\n' > "${repo}/archive/sjv/19-1/0000000100000000/00000001000000000000001A.00000028.backup"
+    wal_path="$(n2_wal_object "${repo}" "19-1" "00000001000000000000001A")"
+    t_check "a backup history file is not counted as the WAL object" \
+        test "${wal_path}" = "${repo}/archive/sjv/19-1/0000000100000000/00000001000000000000001A-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gz"
     if n2_wal_object "${repo}" "19-1" "00000001000000000000001C" >/dev/null; then
         t_fail "a missing WAL segment is refused"
     else
@@ -105,6 +109,43 @@ run_restore_n2_tests() {
         t_fail "an ambiguous WAL segment is refused"
     else
         t_pass "an ambiguous WAL segment is refused"
+    fi
+
+    local wal_cases="${fixture}/wal-cases"
+    mkdir -p "${wal_cases}/archive/sjv/19-1/0000000100000000" \
+        "${wal_cases}/archive/sjv/19-2/0000000100000000"
+    printf 'wal\n' > "${wal_cases}/archive/sjv/19-2/0000000100000000/00000001000000000000001A-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gz"
+    if n2_wal_object "${wal_cases}" "19-1" "00000001000000000000001A" >/dev/null; then
+        t_fail "a WAL object under another archive id is refused"
+    else
+        t_pass "a WAL object under another archive id is refused"
+    fi
+    printf 'wal\n' > "${wal_cases}/archive/sjv/19-1/0000000100000000/00000001000000000000001A-short.gz"
+    if n2_wal_object "${wal_cases}" "19-1" "00000001000000000000001A" >/dev/null; then
+        t_fail "a WAL name with an invalid SHA1 suffix is refused"
+    else
+        t_pass "a WAL name with an invalid SHA1 suffix is refused"
+    fi
+    rm -f -- "${wal_cases}/archive/sjv/19-1/0000000100000000/00000001000000000000001A-short.gz"
+    printf 'wal\n' > "${wal_cases}/archive/sjv/19-1/0000000100000000/00000001000000000000001A-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.gz"
+    if n2_wal_object "${wal_cases}" "19-1" "00000001000000000000001A" >/dev/null; then
+        t_fail "a WAL name with a non-lowercase SHA1 suffix is refused"
+    else
+        t_pass "a WAL name with a non-lowercase SHA1 suffix is refused"
+    fi
+    rm -f -- "${wal_cases}/archive/sjv/19-1/0000000100000000/00000001000000000000001A-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.gz"
+    local wal_target="${wal_cases}/archive/sjv/19-2/0000000100000000/00000001000000000000001A-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gz"
+    local wal_link="${wal_cases}/archive/sjv/19-1/0000000100000000/00000001000000000000001A-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.gz"
+    printf 'wal\n' > "${wal_target}"
+    t_check "the symlink target is a regular WAL file" \
+        bash -c '[[ -f "$1" && ! -L "$1" ]]' _ "${wal_target}"
+    ln -s "${wal_target}" "${wal_link}"
+    t_check "the archive 19-1 WAL symlink points at the 19-2 target" \
+        bash -c '[[ -L "$1" && "$(readlink -- "$1")" == "$2" ]]' _ "${wal_link}" "${wal_target}"
+    if n2_wal_object "${wal_cases}" "19-1" "00000001000000000000001A" >/dev/null; then
+        t_fail "a WAL symlink is refused"
+    else
+        t_pass "a WAL symlink is refused"
     fi
     t_check "the current preparation status is readable" \
         test "$(n2_json_string_field "${fixture}/preparations/manifest.json" status)" = "ready"
