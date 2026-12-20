@@ -24,7 +24,7 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 | Denní historie (R39) | `meter_daily_values` + `raw_telegram_daily` + close (`0008`–`0011`) | dešifrované trvale + carry-forward; raw poslední/den 36m; unknown radio **ne** |
 | Audit | `audit_logs`, opravy | kdo změnil projekci |
 
-**Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011`; izolované PG IT včetně M3 **prošly 19. 12. 2026** na `sjv` a `sjv_repeat`; writer reading→enqueue chybí; provozní PostgreSQL nenasazené; `raw_telegrams` v SQL dál drží unikáty 24 měsíců (provozní vrstva pro dekódování), denní keeper `raw_telegram_daily` drží poslední platný telegram dne a retenci 36 měsíců (`sjv_retain_raw_telegram_daily`). TX2 `evaluate_item` zapisuje `raw_telegrams`, `telegram_dedup_keys`, `raw_telegram_daily` a `decode_queue`. Dekódovací worker není. Detaily toku: [data-ingestion.md](data-ingestion.md#tok-ingest--raw--decode_queue-implementovaný-stav).
+**Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011`; izolované PG IT včetně M3 **prošly 19. 12. 2026** na `sjv` a `sjv_repeat`; writer reading→enqueue chybí; testovací PostgreSQL je podle doložení 20. 12. 2026 running a migrovaná na `0031`, collector ale nenasazený; `raw_telegrams` v SQL dál drží unikáty 24 měsíců (provozní vrstva pro dekódování), denní keeper `raw_telegram_daily` drží poslední platný telegram dne a retenci 36 měsíců (`sjv_retain_raw_telegram_daily`). TX2 `evaluate_item` zapisuje `raw_telegrams`, `telegram_dedup_keys`, `raw_telegram_daily` a `decode_queue`. Dekódovací worker není. Detaily toku: [data-ingestion.md](data-ingestion.md#tok-ingest--raw--decode_queue-implementovaný-stav).
 
 ## Partitioning a globální unikátnost
 
@@ -729,7 +729,7 @@ Postup v jedné transakci:
 7. **Spotřeba** = rozdíl stavů na hranicích období, **ne** součet denních stavů. Statistiky ze souvislé denní řady (včetně převzatých dnů).
 8. Web zobrazí poslední známou hodnotu i při nekomunikaci měřidla v daný den.
 
-Detail: [decisions.md](decisions.md) R39. Stav implementace 19. 12. 2026: schema M1–M3 IMPLEMENTOVÁNO; izolované PG IT M3 IZOLOVANĚ OTESTOVÁNO na `sjv` a `sjv_repeat`. Writer reading→enqueue chybí. Provozní close scheduler a provozní PostgreSQL NASAZENÉ nejsou.
+Detail: [decisions.md](decisions.md) R39. Stav implementace 19. 12. 2026: schema M1–M3 IMPLEMENTOVÁNO; izolované PG IT M3 IZOLOVANĚ OTESTOVÁNO na `sjv` a `sjv_repeat`. Writer reading→enqueue chybí. Provozní close scheduler NASAZENÝ není. Testovací PostgreSQL je podle doložení 20. 12. 2026 running.
 
 ### `raw_telegram_daily` (bez partitioningu; retence cílově 36 měsíců — R39 M4)
 

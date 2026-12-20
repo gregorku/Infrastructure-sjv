@@ -9,9 +9,11 @@ Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt:
 Schválené rozhodnutí: [R42](decisions.md). Tento provozní dokument popisuje **aktuální testovací** stack na `sjv-monitoring`.
 
 - Testovací prostředí slouží k implementaci a ověření sběru, záloh a obnovy. Testovací data a konfigurace musí zůstat oddělené od produkčních.
-- Produkční prostředí se aktivuje až po ověření sběrné části. Bude mít vlastní secrets, účty, zálohy a monitoring. Testovací hesla se do produkce nepřenášejí.
-- Řízený přenos (zastavení testovacího sběru, ověřitelná záloha, obnova, kontrola integrity, start jediného produkčního collectoru, ošetření MQTT fronty a TX1/TX2) **není** implementovaný ani ověřený.
-- Po přechodu testovací VPS nesmí neřízeně pokračovat v produkčním sběru. Postup vypnutí a vyčištění produkčních secrets na testu **není** sepsaný.
+- Dlouhodobý postup je etapa A na testovacím VPS, etapa B čistá instalace, etapa C produkční nasazení se samostatným schválením a etapa D další vývoj na testu. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad).
+- Produkční prostředí se aktivuje až po ověření sběrné části, po čisté instalaci a po samostatném schválení. Úspěšný test na VPS produkční spuštění nepovoluje. Produkce bude mít vlastní secrets, účty, zálohy a monitoring. Testovací hesla se do produkce nepřenášejí.
+- Historický zápis R42 §3 o řízeném přenosu dat zůstává v decisions.md. Vztah tohoto přenosu k čisté instalaci a k nasazení ověřené verze **není** uzavřený. Žádný z těchto kroků **není** implementovaný ani ověřený.
+- Mazání testovací instalace etapy B se provede až po dokončení a schválení předchozích kroků. Důkazy testů zůstanou zachované.
+- Po přechodu testovací VPS slouží k dalšímu vývoji a nesmí neřízeně pokračovat v produkčním sběru. Postup vypnutí a vyčištění produkčních secrets na testu **není** sepsaný.
 - Tento zápis nemění Compose, `.env`, skripty ani běžící služby.
 
 ## Git checkout vs runtime
@@ -235,7 +237,7 @@ PITR na zvolený čas, `pgbackrest verify`, obnova ze vzdáleného Restic snapsh
 
 ## Řízený start testovacího PostgreSQL (K1)
 
-Tento oddíl je připravený postup. Audit 20. 12. 2026 PostgreSQL nespouštěl, migrace nespouštěl a na VPS nic neměnil. Provedení čeká na kontrolu a další výslovné schválení.
+Tento oddíl je připravený postup. Audit 20. 12. 2026 PostgreSQL nespouštěl, migrace nespouštěl a na VPS nic neměnil. Pozdější doložení téhož dne je v oddílu výsledku níže. Tento dokumentační zápis na VPS nic nespouštěl.
 
 Uživatel 20. 12. 2026 schválil pokračování K1 na **testovacím** VPS i při nedokončeném N2. Schválení platí jen pro testovací PostgreSQL a tento řízený postup. Neopravňuje k práci s produkčními daty, k nasazení collectoru, k `backup.sh run` (N2) ani k Alembic migraci.
 
@@ -339,15 +341,29 @@ docker logs --tail 80 sjv-postgresql
 
 Hotovo pro tuto etapu startu: kontejner healthy, role ověřené, stanza `sjv` existuje, `check` prošel. To **není** plná záloha, **není** N2, **není** Restic s >0 soubory a **není** ověřená obnova. Po archivaci WAL může `sjv-backup` spustit úlohu `wal`; denní Restic dál přeskočí bez platné přípravy. WAL snapshot sám o sobě není úspěšná denní záloha.
 
-### Migrace Alembic na head `0031` (samostatně, zatím neprovádět)
+### Doložený výsledek K1 20. 12. 2026
 
-Migrace **není** součástí schváleného startu K1. Vyžaduje další výslovné schválení. Izolované testy ji ověřily na dočasné databázi, ne na `sjv-postgresql`. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Před migrací design vyžaduje čerstvou zálohu; N2 zatím není hotová, takže migrace testovací DB s daty bez zálohy zůstává samostatné riziko. Prázdná nová testovací DB po prvním startu ještě provozní data nemá, ale i tak se migrace nespouští bez schválení.
+Podle doložení z 20. 12. 2026:
+
+- migrace testovací PostgreSQL na Alembic revision `0031_ingest_rejections_mqtt_delivery` úspěšně dokončená,
+- databáze `sjv`: 91 uživatelských tabulek,
+- PostgreSQL: running, healthy,
+- pgBackRest stanza `sjv`: vytvořená a kontrola úspěšná,
+- WAL archivace: úspěšná,
+- plná záloha a ověřená obnova: zatím nedoložené,
+- N2: OPEN.
+
+Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Tento zápis testy, Docker ani VPS nespouštěl. Historický připravený postup výše zůstává záznamem auditu.
+
+### Migrace Alembic na head `0031` (připravený postup auditu; doložené provedení výše)
+
+Migrace **nebyla** součástí původního schválení startu K1. Vyžadovala další výslovné schválení. Izolované testy ji ověřily na dočasné databázi. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Doložení 20. 12. 2026: migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je úspěšně dokončená. N2 zůstává OPEN, takže plná záloha před touto migrací **není** doložená. Následující body zůstávají záznamem připraveného postupu auditu.
 
 Předpoklady po schválení: K1 start a stanza ověřené; role existují; host nemá publikovaný port 5432, proto Alembic musí běžet v jednorázovém kontejneru na `sjv-internal`. `isolated-schema-test.sh` se na VPS nespouští: zakládá vlastní dočasnou databázi a odmítá `/docker-data`.
 
 Ověřený izolovaný harness se připojuje jako `sjv_bootstrap`. `0001_pre.sql` vytváří `btree_gist` a pak `SET ROLE sjv_owner`. `sjv_owner` není superuser, proto provozní migrace nemá jít jako `sjv_owner`. Heslo se do argv nedává; URL patří do souboru `600`, stejně jako izolovaný test.
 
-Připravený postup po dalším schválení (zatím nespouštět):
+Připravený postup auditu (historický záznam; doložené provedení je výše):
 
 1. Ověřit healthy `sjv-postgresql` a že `alembic_version` ještě neexistuje, nebo že aktuální verze je známá.
 2. Sestavit dočasný image z `app/backend/Dockerfile.test` v checkoutu. Není to produkční služba.
@@ -367,14 +383,14 @@ Připravený postup po dalším schválení (zatím nespouštět):
 | Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
 | Logy plánovače | `docker logs sjv-backup` |
 | Stav zálohy | soubory `state/sjv-backup-*.json` pod `DATA_DIR` |
-| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: připravený postup [K1](#řízený-start-testovacího-postgresql-k1); provedení až po schválení |
+| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, migrace `0031`, stanza `sjv`, WAL archivace. Plná záloha a N2 zůstávají otevřené |
 
 Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`.
 
 ## Mimo aktuální provozní rozsah (B2)
 
 - Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly a v provozu není nasazený.
-- Mosquitto a PostgreSQL jsou připravené v Compose, ale nejsou součástí `deploy.sh` start seznamu.
+- Mosquitto a PostgreSQL jsou v Compose, ale nejsou součástí `deploy.sh` start seznamu. Doložení 20. 12. 2026: testovací PostgreSQL běží mimo `deploy.sh`. Collector v provozu nenasazený zůstává.
 - Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
 - Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).
 - Obnova po kompromitaci Restic: nový repozitář a nové šifrovací heslo; pojmenované klíče nejsou.

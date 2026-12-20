@@ -4,7 +4,9 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 
 **Pracovní postup:** ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
-**R42 (19. 12. 2026):** aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí. Sběrná část se nejdřív kompletně implementuje a ověří zde. Produkční VPS se aktivuje až po tomto ověření. R42 nemění R7, R31, R39, R41, MQTT kontrakt ani PostgreSQL jako zdroj pravdy. Přenos do produkce, produkční připravenost ani splnění termínu 1. 1. 2027 tento zápis **neoznačuje** za hotové. Termín 1. 1. 2027 a znění R33 se nemění. Vztah tohoto termínu k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+**R42 (19. 12. 2026):** aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí. Sběrná část se nejdřív kompletně implementuje a ověří zde. Produkční VPS se aktivuje až po tomto ověření. R42 nemění R7, R31, R39, R41, MQTT kontrakt ani PostgreSQL jako zdroj pravdy. Přenos do produkce, produkční připravenost ani splnění termínu 1. 1. 2027 tento zápis **neoznačuje** za hotové. Termín 1. 1. 2027 a znění R33 se nemění. Vztah tohoto termínu k postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+
+**Dlouhodobé etapy A–D (20. 12. 2026):** etapa A dokončí datovou část na testovacím VPS včetně záloh a ověřené obnovy. Etapa B provede čistou instalaci a závěrečné ověření. Etapa C je produkční nasazení se samostatným schválením. Etapa D vrátí testovací VPS k dalšímu vývoji, především webu. Úspěšný test na VPS není povolením produkčního spuštění. Žádná z těchto etap není tímto zápisem dokončená. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad).
 
 ## Vstupy, které blokují konkrétní fáze
 
@@ -36,7 +38,7 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 
 ### 2. PostgreSQL a lokální zálohy
 
-- Vlastní image z připnutého `postgres:19.0` a pgBackRest 2.60.1, `--data-checksums`, archivace WAL, `expire-auto = n`. Soubory image a `compose/40-postgresql.yml` jsou v repozitáři. Izolovaný test dokončil `stanza-create`, `check`, plnou zálohu a obnovu aktuálního clusteru. PITR na zvolený čas a `restore.sh` se nespustily, takže kritéria hotovo této fáze splněná nejsou.
+- Vlastní image z připnutého `postgres:19.0` a pgBackRest 2.60.1, `--data-checksums`, archivace WAL, `expire-auto = n`. Soubory image a `compose/40-postgresql.yml` jsou v repozitáři. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu a obnovu. Doložení 20. 12. 2026 na testovacím VPS: PostgreSQL running a healthy, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná. Plná záloha provozního clusteru, PITR na zvolený čas, ověřená obnova a `restore.sh` doložené nejsou, takže kritéria hotovo této fáze splněná nejsou. N2 zůstává OPEN.
 - Role DB přes `\getenv`, pořadí deploye „nejdřív DB“.
 - `scripts/backup.sh` vytvoří lokální podklady a jeden denní Restic snapshot. `backup-verify.sh`, `backup-status.sh`, `restore.sh` (lokální zdroj) a systemd timery se zámky zatím nejsou. Expire a mazání dumpů skript nedělá.
 - Hotovo, když:
@@ -63,7 +65,7 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 
 ### 4. Schéma databáze a migrace
 
-**Stav 19. 12. 2026:** schéma a migrace jsou v kódu až k head `0031_ingest_rejections_mqtt_delivery`. Izolovaný `isolated-schema-test.sh` na VPS prošel na dvou prázdných databázích `sjv` a `sjv_repeat`: migrace, databázové testy, oprávnění, partitioning, integrita, retence a souběžné scénáře. To je ověření izolovaným testem, ne provozní nasazení PostgreSQL. Fáze 4 **není uzavřená**: chybí `maintenance.sh`, odhad objemu, provozní start DB a některé body „Hotovo, když“ vázané na ACRIOS PoC nebo na provoz. Historický text níže popisuje starší dílčí stav.
+**Stav 20. 12. 2026:** schéma a migrace jsou v kódu až k head `0031_ingest_rejections_mqtt_delivery`. Izolovaný `isolated-schema-test.sh` na VPS 19. 12. 2026 prošel na dvou prázdných databázích `sjv` a `sjv_repeat`. K1 migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je doložená jako dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Fáze 4 **není uzavřená**: chybí `maintenance.sh`, odhad objemu a některé body „Hotovo, když“ vázané na ACRIOS PoC nebo na provoz. Historický text níže popisuje starší dílčí stav. Historický stav 19. 12. 2026 popisoval jen izolované ověření.
 
 Historický dílčí stav: K 20. 11. 2026 byla hotová jen první část: migrace `0001_ingest_schema`, oprávnění přijímajících procesů k `INSERT` do `decode_queue`, spotřeba fronty rolí `sjv_worker` a izolovaný test na prázdné PostgreSQL 19.0. R34 v téže migraci drží roli fragmentu, měsíc `device_events` podle `received_at` a mapování `endpoint_credentials`. K 21. 11. 2026 je v `0003_retention` procedura `sjv_retain_ingest_month` pro ingest starší než 24 měsíců, protokol `retention_log` a izolované testy na PostgreSQL 19.0. Testy pokrývají uvolnění session zámku při zachytitelné chybě, zákaz souběžného běhu, validaci záznamu `failed` a oprávnění rolí. `COMMIT` po získání zámku procedura zachytit neumí; zbytek session odemkne `sjv_retention_release_lock`. Denní `maintenance.sh` a jeho timer hotové nejsou. Fáze 4 tím není uzavřená. Chybí kmenová data, členství, instalace, výměny, metrologie, notifikace, audit, `maintenance.sh` a testy, které na těchto tabulkách stojí. Collector, MQTT a dekodér nejsou součástí této části. `sjv_collector`, `sjv_api` a `sjv_worker` `secret_enc` nečtou. `sjv_readonly` na `endpoint_credentials` čte jen metadata řádku a `secret_enc` ne. Kdo bude DTLS PSK číst, zůstává otevřené do návrhu UDP/DTLS listeneru. Odchozí token platformy v této tabulce není a do Etapy 1 nepatří.
 
@@ -223,7 +225,7 @@ Hotovo, když vzorky z PoC projdou pěti případy deduplikace, neúplná zpráv
 - Obnovovací sada uložená podle [backup-strategy.md](backup-strategy.md).
 - **Měřený DR test podle runbooku úplné obnovy na novém VPS, bez přístupu k původnímu VPS, s výsledkem RTO ≤ 4 h.**
 - Teprve potom schválené změny E2 až E4 a přepnutí na `TRAEFIK_TLS_MODE=letsencrypt` a `PROXY_PROTOCOL_MODE=haproxy`.
-- **R42 (budoucí požadovaný stav, neprovedeno):** ostrý produkční sběr patří na produkční VPS až po ověření celého sběrného řetězce na testovacím VPS. Přenos je řízený: zastavení testovacího sběru, ověřitelná záloha, přenos dat/schématu/aplikace, samostatné produkční secrets, ověření integrity, start produkčního collectoru bez souběhu s testovacím. DR obnova na novém VPS tento přenos nenahrazuje.
+- **R42 a etapy A–D (budoucí požadovaný stav, neprovedeno):** ostrý produkční sběr patří na produkční VPS až po dokončení etapy A, čisté instalaci etapy B a samostatném schválení etapy C. Produkční sběr se zahájí až po potvrzení připravenosti. Historický zápis R42 §3 popisuje řízený přenos dat; jeho vztah k etapám B a C není uzavřený. DR obnova na novém VPS tento přechod nenahrazuje.
 
 ## Firmware
 
@@ -231,7 +233,7 @@ Jen návrh v [firmware-design.md](firmware-design.md). Implementace vyžaduje sa
 
 ## Zahájení ostrého sběru 1. 1. 2027
 
-Cíl k 1. 1. 2027 je zahájení ostrého příjmu a uchovávání skutečných dat z měřidel. Dokončení informačního systému a veřejného portálu má vlastní definici níže. Žádný řádek harmonogramu není splněný tím, že je zapsaný. R42 vyžaduje ověření sběrné části na testovacím VPS před aktivací produkce; **není** tímto zápisem splněné. Termín 1. 1. 2027 a znění R33 zůstávají beze změny. Vztah tohoto termínu k nově schválenému postupu test → produkce vyžaduje **samostatné rozhodnutí**.
+Cíl k 1. 1. 2027 je zahájení ostrého příjmu a uchovávání skutečných dat z měřidel. Dokončení informačního systému a veřejného portálu má vlastní definici níže. Žádný řádek harmonogramu není splněný tím, že je zapsaný. R42 a etapy A–D vyžadují ověření sběrné části na testovacím VPS, čistou instalaci a samostatné produkční schválení před ostrým sběrem; **není** tímto zápisem splněné. Termín 1. 1. 2027 a znění R33 zůstávají beze změny. Vztah tohoto termínu k postupu test → produkce vyžaduje **samostatné rozhodnutí**.
 
 Před zahájením sběru musí být funkční PostgreSQL 19, collector a příjem dat, trvalé uložení původních payloadů, evidence každého příjmu a chyb, zachování nerozpoznaných a nerozluštitelných telegramů, lokální a vzdálené zálohování, ověřená obnova a monitoring příjmu a záloh.
 

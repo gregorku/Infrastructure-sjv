@@ -283,7 +283,7 @@ Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evi
 | --- | --- | --- |
 | Umístění | `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR`) | `domaPcServer` + append-only `rest-server` (E5/E6) |
 | Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*` |
-| Neověřeno | provozní denní úspěch; produkční obnova | LAN IP/porty; živý přenos; obnova |
+| Neověřeno | provozní denní úspěch; plná záloha; ověřená obnova. Doložení 20. 12. 2026: stanza `sjv` a WAL archivace úspěšné; N2 OPEN | LAN IP/porty; živý přenos; obnova |
 
 Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.md), [operations.md](operations.md).
 

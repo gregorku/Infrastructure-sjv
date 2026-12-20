@@ -9,9 +9,10 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 - Aktuální VPS `sjv-monitoring` je **testovací**. Zálohy na tomto VPS ověřují proceduru sběrné části; samy o sobě neznamenají produkční zálohování.
 - Produkční prostředí bude mít **vlastní** zálohování. Produkční databáze nesmí být závislá na testovacím VPS.
 - Testovací a produkční záložní stromy, restic identity a secrets musí zůstat oddělené. Produkční secrets se z testovacích hesel neodvozují přenosem.
-- Před řízeným přenosem do produkce je povinná **konzistentní a ověřitelná** záloha testovací databáze. Po obnovení na produkci se ověří integrita, počty, migrační verze, role, partition a návaznosti.
-- Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co plánovaný přenos test → produkce podle R42.
-- **Stav 19. 12. 2026:** ověřená záloha a obnova na testovacím VPS, produkční záložní cíl ani postup přenosu **nejsou** hotové.
+- Zálohování je součást etapy A a musí být dokončené před produkčním přechodem. Samostatně se eviduje lokální příprava, Restic a skutečný obsah, pgBackRest full backup a archivace WAL, retenční politika, kontrola integrity, ověřená obnova a postup obnovy po výpadku.
+- Před produkčním přechodem je povinná **konzistentní a ověřitelná** záloha testovací databáze. Historický požadavek R42 na ověření integrity po obnovení zůstává v [decisions.md](decisions.md). Vztah přenosu dat k etapám B a C není uzavřený.
+- Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co plánovaný produkční přechod podle R42 a etap A–D.
+- **Stav 20. 12. 2026:** PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. To **není** plná záloha a **není** ověřená obnova. N2 zůstává OPEN. Restic s nenulovým obsahem, pgBackRest full backup, kontrola integrity, ověřená obnova, produkční záložní cíl ani postup přechodu **nejsou** hotové.
 
 **Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Provozní úspěch denní zálohy a DR test zůstávají k ověření.
 
@@ -77,7 +78,7 @@ Stavy: infrastruktura připravena ≠ záloha nakonfigurována ≠ záloha úsp�
 - **Automatické expire je vypnuté** (`expire-auto = n`). `scripts/backup.sh` `pgbackrest expire` nevolá, takže WAL potřebné k obnově nemaže. Expire až po potvrzeném vzdáleném snapshotu zůstává samostatný krok ([Konzistence](#konzistence-vzdálené-kopie)).
 - Lokální repozitář není šifrovaný pgBackRestem. Leží na stejném disku jako DB a mimo VPS ho šifruje restic. Obnova pak nepotřebuje další heslo.
 - PostgreSQL běží s `--data-checksums` (převzato z reference).
-- Verze je pgBackRest 2.60.1 nad PostgreSQL 19.0 (R33). `PG_CONTROL_VERSION` 1905 a `XLOG_PAGE_MAGIC` 0xD122 se shodují s vydáním 19.0. Poznámky k 2.60.1 jmenují 19rc2. Konstanta katalogu v nástroji je 202605131 a vydání 19.0 má 202610061. Běh čte číslo katalogu z `pg_control`. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu 30,3 MB (1 273 souborů), archivaci WAL a obnovu do samostatného clusteru s `archive_mode=off` a repozitářem jen pro čtení. `scripts/backup.sh` umí stejné kroky spustit v kontejneru a v offline testech je zastupují jen náhradní příkazy. Produkční běh, `pgbackrest expire`, PITR na zvolený čas, `restore.sh` a vzdálená obnova ověřené nejsou. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
+- Verze je pgBackRest 2.60.1 nad PostgreSQL 19.0 (R33). `PG_CONTROL_VERSION` 1905 a `XLOG_PAGE_MAGIC` 0xD122 se shodují s vydáním 19.0. Poznámky k 2.60.1 jmenují 19rc2. Konstanta katalogu v nástroji je 202605131 a vydání 19.0 má 202610061. Běh čte číslo katalogu z `pg_control`. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu 30,3 MB (1 273 souborů), archivaci WAL a obnovu do samostatného clusteru s `archive_mode=off` a repozitářem jen pro čtení. `scripts/backup.sh` umí stejné kroky spustit v kontejneru a v offline testech je zastupují jen náhradní příkazy. Doložení 20. 12. 2026 na testovacím VPS: stanza `sjv` vytvořená, kontrola úspěšná, WAL archivace úspěšná. Plná záloha provozního clusteru, `pgbackrest expire`, PITR na zvolený čas, `restore.sh` a vzdálená obnova ověřené nejsou. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
 
 ### Denní logický dump
 
@@ -336,7 +337,7 @@ NEIMPLEMENTOVANÉ. Návrh:
 
 ## Úplná obnova na novém VPS
 
-Postup pro ztrátu nebo kompromitaci VPS. Předpoklad: dostupný domácí server, obnovovací sada a GitHub. Původní VPS se nepoužije. Tento runbook **nenahrazuje** řízený přenos testovacího sběru do produkce podle R42.
+Postup pro ztrátu nebo kompromitaci VPS. Předpoklad: dostupný domácí server, obnovovací sada a GitHub. Původní VPS se nepoužije. Tento runbook **nenahrazuje** produkční přechod podle R42 a etap A–D.
 
 | Krok | Činnost | Kdo |
 | --- | --- | --- |

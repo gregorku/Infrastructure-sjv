@@ -4,7 +4,7 @@ Příručka říká, co se dnes na VPS skutečně spouští, v jakém pořadí a
 
 Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datový kontrakt (R39): [docs/data-contract.md](docs/data-contract.md).
 
-Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
+Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Dlouhodobý postup je etapa A na tomto VPS, etapa B čistá instalace, etapa C produkční nasazení se samostatným schválením a etapa D další vývoj na testu. Úspěšný test na VPS není povolením produkčního spuštění. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
 
 Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je. `compose/60-collector.yml` existuje, ale není v `compose.yml` a `deploy.sh` collector nespouští. Backend a web v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
 
@@ -357,7 +357,7 @@ Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako 
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy mimo `deploy.sh`; migrace `0031`; stanza `sjv` a WAL archivace úspěšné; plná záloha a N2 otevřené. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
 
 Kontroly, které projekt sám popisuje:
 
@@ -498,7 +498,7 @@ Samostatný skript „start Mosquitto“ v `scripts/` zatím **není** (návrh: 
 | CrowdSec bouncer | do prvního `post-deploy.sh` middleware klíč nemá. Logy kontejneru `sjv-crowdsec` a soukromý soubor klíče |
 | `sjv-backup` po `deploy.sh` neběží | ověřit `docker compose ps` a sestavení image z `/docker-data/stacks/infrastructure-sjv/backup` |
 | `docker compose …` hlásí chybějící `TRAEFIK_PROXY_ADDRESS` | hodnota není v `.env`; vzniká při `deploy.sh` do `runtime/traefik-proxy-address`. Obalené skripty ji načtou; holý compose (včetně `up -d sjv-mosquitto`) vyžaduje `export TRAEFIK_PROXY_ADDRESS="$(cat runtime/traefik-proxy-address)"` ze stacku |
-| PostgreSQL na VPS neběží | `deploy.sh` ho nespouští. Chybějící kontejner není chyba aktuálního instalačního pořadí |
+| PostgreSQL na VPS neběží po `deploy.sh` | `deploy.sh` ho nespouští. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy mimo `deploy.sh`. Chybějící kontejner po samotném `deploy.sh` není chyba instalačního pořadí |
 | Mosquitto po `deploy.sh` neběží | očekávané; nejdřív `init-mosquitto-dynsec.sh` + check, pak start s exportem `TRAEFIK_PROXY_ADDRESS` |
 | Migrace | downgrade je odmítnutý. Produkční příkaz nasazení migrace není. Jednorázový izolovaný test je `app/backend/tests/isolated-schema-test.sh` (dočasný Python image + dočasné PostgreSQL) |
 | Retence drží zámek | `COMMIT` po zámku procedura nezachytí a řádek protokolu neponechá. Na téže session `sjv_retention_release_lock` |

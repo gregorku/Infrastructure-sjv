@@ -33,6 +33,8 @@ Související: [project-state.md](project-state.md) · [operations.md](operation
 
 Healthy heartbeat ≠ úspěšná záloha. Snapshot ID ≠ restorable data.
 
+**Stav 20. 12. 2026:** výše uvedená příčina z 15. 12. 2026 zůstává historií. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy, stanza `sjv` je vytvořená a kontrola úspěšná, WAL archivace je úspěšná. N2 zůstává OPEN. Plná záloha a ověřená obnova doložené nejsou. Stanza a WAL archivace úspěšnou denní zálohu nenahrazují.
+
 ### Diagnostika (provedeno 2026-12-15)
 
 1. `docker ps` / `docker inspect sjv-backup` — running, healthy; mounty dle Compose.

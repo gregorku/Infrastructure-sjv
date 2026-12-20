@@ -1,6 +1,6 @@
 # Stav implementace podle oblastí
 
-Kontrola 2026-12-20 po E3 izolovaném PASS. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl.
+Kontrola 2026-12-20 po doložení K1 a po potvrzení etap A–D. Aktuální HEAD a doložené VPS výsledky: [project-state.md](project-state.md). Tento zápis testy nespouštěl. E3 zůstává IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO.
 Historická kontrola níže: 2026-12-16 (K4 MQTT/TLS veřejný endpoint) · tehdejší Git HEAD `5866387`. Historický checkout E1: `4142a85` (`corsor E1`).
 Výchozí shrnutí: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / IZOLOVANĚ OTESTOVÁNO / PROVOZNĚ OVĚŘENO / NASAZENO / HOTOVO / ČÁSTEČNĚ / PŘIPRAVENO / PLÁNOVÁNO / BLOKOVÁNO / NEOVĚŘENO.
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
@@ -9,7 +9,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | | |
 | --- | --- |
-| Stav | **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY** |
+| Stav | **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**. Doložení 20. 12. 2026: testovací PostgreSQL migrovaná na `0031_ingest_rejections_mqtt_delivery` |
 | Implementováno | `0031_ingest_rejections_mqtt_delivery` (`down_revision` `0030_ingest_raw_queue`); fail-closed preflight; unikátní index `uq_ingest_rejections_mqtt_delivery_sha256`; shodná definice v `sjv_db.metadata`; rozšíření `alembic_version.version_num` na `VARCHAR(64)` kvůli 36znakovému revision ID; izolované testy `ingest_rejections_migration_tests.py` |
 | Chybí | Provozní nasazení collectoru. Zdrojový kód a izolované MQTT testy E2.4.2-B/C jsou ověřené; Compose/`deploy.sh` collector nespouštějí |
 | Nemění se | MQTT envelope, topics, TX1/TX2, R7, R39, R41, R42, historická data |
@@ -90,7 +90,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Git | `b55db97` dokumentace hostname; `5866387` odstranění `--exclude='test-static.sh'` — test nesmí mít slepé místo; veřejný hostname musí zůstat parametrizovaný |
 | Statická pojistka | veřejná zóna zakázána v config/code; výjimka docs/INSTALLATION/README; vlastní `test-static.sh` se **také** prohledává |
 | Chybí | — (pro hostname/DNS/render) |
-| Další krok | E6/K1 testovací PostgreSQL až po schválení; ESP provisioning; E2E telegramy. K4 healthcheck collector E2E neověřil |
+| Další krok | collector Compose; ESP provisioning; E2E telegramy. K1 PostgreSQL je doložené 20. 12. 2026. K4 healthcheck collector E2E neověřil |
 
 ## 1. Základní infrastruktura
 
@@ -123,18 +123,18 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Implementováno | `compose/10-traefik.yml` (vč. host `8883`), `20-crowdsec.yml`, render v `lib/deploy/render.sh` (HTTP app + TCP MQTT), `post-deploy.sh`, rotace `rotate-traefik-logs.sh` |
 | Ověřeno K4.4 | mount runtime `dynamic`; restart `sjv-traefik` → healthy; Mosquitto **nerestartováno**, zůstalo healthy; OpenSSL `sjv-mqtt.serveftp.org:8883` → TLS 1.3, CN `sjv-mqtt.serveftp.org`, Verification OK |
 | Chybí | Nasazený systemd timer rotace logů (návrh v `ops/systemd/`) |
-| Další krok | E6/K1 testovací PostgreSQL až po schválení; ESP provisioning; provozní `cscli metrics` dle potřeby |
+| Další krok | collector Compose; ESP provisioning; provozní `cscli metrics` dle potřeby. K1 PostgreSQL je doložené 20. 12. 2026 |
 | Závislosti | DNS/HAProxy (E2–E3); DNAT 8883 na Traefik (E4 mimo repo) |
 
 ## 4. PostgreSQL
 
 | | |
 | --- | --- |
-| Stav | PŘIPRAVENO (image/Compose/init SQL) · neběží z deploy |
+| Stav | Testovací VPS 20. 12. 2026: **running · healthy** · migrace `0031_ingest_rejections_mqtt_delivery` · 91 uživatelských tabulek. `deploy.sh` PostgreSQL nespouští |
 | Implementováno | `postgresql/Dockerfile` (PG 19.0 + pgBackRest 2.60.1), `compose/40-postgresql.yml`, role init, checks SQL |
-| Otestováno | Historicky izolovaná záloha/obnova 20. 11. 2026; schema IT přes dočasný oficiální postgres image |
-| Chybí | Produkční start, stanza-create v provozu, `restore.sh` |
-| Další krok | Explicitní postup startu služby + migrace (až po zálohách) |
+| Otestováno | Historicky izolovaná záloha/obnova 20. 11. 2026; schema IT 19. 12. 2026. Doložení 20. 12. 2026: stanza `sjv` vytvořena a kontrola úspěšná; WAL archivace úspěšná |
+| Chybí | Plná záloha, ověřená obnova, N2, `restore.sh`. Stanza a WAL archivace full backup nenahrazují |
+| Další krok | Etapa A: collector, ESP, E2E, záloha a obnova. Etapy B–D až po dokončení A |
 | Závislosti | Volné `sjv-internal`; hesla v runtime `.env` |
 
 ## 5. MQTT broker a zabezpečení
@@ -151,7 +151,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Instalace | Holý compose start Mosquitta vyžaduje export `TRAEFIK_PROXY_ADDRESS` (viz operations) |
 | Chybí | ESP provisioning; collector Compose; E2E |
 | Nahrazeno | TLS v Mosquittu, `cert-sync.sh`, PEM, HTTP `mqtt-cert.yml` |
-| Další krok | E6/K1 testovací PostgreSQL až po schválení; potom collector Compose / ESP provisioning / E2E |
+| Další krok | collector Compose / ESP provisioning / E2E. K1 PostgreSQL je doložené 20. 12. 2026 |
 | Závislosti | Traefik LE; `MQTT_HOSTNAME`; Dynsec runtime; DNAT `:8883` |
 
 ## 6. MQTT collector
@@ -161,7 +161,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Stav | Viz tabulky E2.4.2-B, E2.4.2-C a E3 výše: collector i ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | Implementováno | `app/backend/sjv_collector`. Image `app/collector/Dockerfile` a `compose/60-collector.yml` jsou připravené. `compose.yml` collector neincluduje a `deploy.sh` ho nespouští |
 | Chybí | provozní E2E; epoch wait; ostatní uplink topics; recovery ACK |
-| Další krok | E6/K1 testovací PostgreSQL až po schválení. Collector nenasazovat, dokud neběží provozní PostgreSQL a broker |
+| Další krok | collector Compose na testovacím VPS. K1 PostgreSQL je doložené 20. 12. 2026. Collector zůstává nenasazený |
 | Závislosti | Mosquitto, PostgreSQL, datový kontrakt; E1 mapování HOTOVO · IZOLOVANĚ OTESTOVÁNO |
 
 ## 7. Ingest knihovna a datový kontrakt
@@ -172,7 +172,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Implementováno | `app/backend/sjv_ingest/*` (contract, trusted_esp, evaluator, telegram persist, recovery, ack, ack_loader, ack_sweep, mqtt_rejection, …). TX2 po CRC zapisuje `raw_telegrams` / `decode_queue` / keeper. Vadný CRC ukládá `crc_error` bez těchto řádků. ACK posílá `invalid`. MQTT pre-TX1 rejection writer je v knihovně |
 | Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
 | Chybí | Nasazený collector a API; decode worker. Collector je ve zdrojovém kódu a izolované MQTT testy včetně E3 prošly. Celý sběrný řetězec není funkční |
-| Další krok | E6/K1 testovací PostgreSQL až po schválení. Neměnit envelope/topic bez [decisions.md](decisions.md) |
+| Další krok | collector Compose a provozní E2E. Neměnit envelope/topic bez [decisions.md](decisions.md). K1 PostgreSQL je doložené 20. 12. 2026 |
 | Závislosti | PostgreSQL schema 0001–0031 (0031 HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY) |
 
 ## 8. Normalizace a ukládání odečtů
@@ -269,7 +269,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | WAL Restic | `/backup/pgbackrest/archive`; skip při prázdném archivu |
 | Obnova | Izolovaný pgBackRest postup v operations; produkční `restore.sh` chybí |
 | Chybí | Úspěšná provozní denní záloha; restorable na VPS; dynsec v preparations; doložené PC IP/porty |
-| Další krok | N1 diagnostika je hotová 15. 12. 2026. Dále N2 (`backup.sh run`) až po běžícím PostgreSQL; potom Restic **>0** a obnova. [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) |
+| Další krok | N1 diagnostika je hotová 15. 12. 2026. PostgreSQL běží. N2 zůstává OPEN. Dále Restic **>0**, pgBackRest full backup, kontrola integrity a obnova. Stanza a WAL archivace full backup nenahrazují. [troubleshooting.md](troubleshooting.md#restic-daily-zero-files) |
 | Závislosti | rest-server, secrets, běžící plánovač; PG pro smysluplný WAL |
 
 **Pravidlo:** vznik Restic snapshotu ≠ úspěšná záloha (musí být zpracované zdroje + restorable evidence). Rozlišovat připraveno / nakonfigurováno / provedeno / obnoveno (R39).
@@ -294,5 +294,5 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit v dočasném image, izolované schema IT, izolované MQTT collector testy |
 | Nepokryto | Live Traefik ACME, provozní Mosquitto E2E, ESP HW, rest-server E2E, CI, nasazený collector |
 | Poslední výsledek | 2026-12-20 VPS: E3 izolovaný MQTT harness PASS. 2026-12-19: `test.sh`, schema IT. Viz [project-state.md](project-state.md). Izolovaný PASS není provozní ověření |
-| Další krok | provozní PG a migrace až po schválení; zálohy N2 → Restic → obnova zůstávají otevřené |
+| Další krok | collector a provozní E2E; zálohy N2 → Restic → full backup → obnova zůstávají otevřené. Testovací PostgreSQL je doložená 20. 12. 2026 |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |

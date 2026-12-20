@@ -20,12 +20,12 @@ Související dokumenty:
 
 Schválené architektonické rozhodnutí: [R42](decisions.md). R7, R31, R39, R41, MQTT kontrakt a PostgreSQL jako zdroj pravdy se nemění.
 
-| Prostředí | Účel | Stav 19. 12. 2026 |
+| Prostředí | Účel | Stav 20. 12. 2026 |
 | --- | --- | --- |
-| Testovací VPS `sjv-monitoring` | Implementace a ověření sběrné infrastruktury: MQTT příjem, autentizace přijímačů, filtry, CRC, deduplikace, dekódování, ukládání odečtů, původní telegramy, denní historie, retence, obnova, záloha a obnova | **aktuální** prostředí; izolované schema a MQTT collector testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; sběrný řetězec **není** ověřený jako celek |
-| Produkční VPS | Jediné aktivní produkční sběrné prostředí po ověření; vlastní secrets, účty, zálohy a monitoring; DB nezávislá na testovacím VPS | **neexistuje / neidentifikované**; R42 ho nepojmenovává |
+| Testovací VPS `sjv-monitoring` | Etapa A: dokončení a ověření datové části. Po produkčním přechodu etapa D: další vývoj, především webová nadstavba. Produkční sběr a databáze zůstanou oddělené | **aktuální** prostředí; izolované schema a MQTT collector testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. K1: PostgreSQL running a healthy, migrace `0031`, 91 uživatelských tabulek, stanza `sjv`, WAL archivace. Sběrný řetězec **není** ověřený jako celek. N2 OPEN. Plná záloha a ověřená obnova nedoložené |
+| Produkční VPS | Etapa C: jediné aktivní produkční sběrné prostředí po závěrečném ověření a samostatném schválení; vlastní secrets, účty, zálohy a monitoring; DB nezávislá na testovacím VPS | **neexistuje / neidentifikované**; R42 ho nepojmenovává |
 
-Po budoucím přechodu testovací VPS slouží k dalšímu vývoji webu a dalších funkcí a nesmí neřízeně pokračovat v produkčním sběru. Řízený přenos dat, zastavení testovacího collectoru a ošetření MQTT fronty / TX1/TX2 **nejsou** implementované.
+Dlouhodobý postup etap A–D je v [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad). Čistá instalace etapy B, produkční nasazení etapy C a další vývoj etapy D **nejsou** provedené. Úspěšný test na VPS není povolením produkčního spuštění. Po budoucím přechodu testovací VPS slouží k dalšímu vývoji webu a dalších funkcí a nesmí neřízeně pokračovat v produkčním sběru. Historický požadavek R42 §3 na řízený přenos dat zůstává v decisions.md; jeho vztah k etapám B a C není uzavřený. Zastavení testovacího collectoru a ošetření MQTT fronty / TX1/TX2 **nejsou** implementované.
 
 ## Kontext VPS
 
