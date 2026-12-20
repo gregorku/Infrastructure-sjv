@@ -233,6 +233,130 @@ Postup ověřený izolovaným testem. Obnova zapisovala do vlastního prázdnéh
 
 PITR na zvolený čas, `pgbackrest verify`, obnova ze vzdáleného Restic snapshotu a skript `restore.sh` součástí tohoto testu nebyly.
 
+## Řízený start testovacího PostgreSQL (K1)
+
+Tento oddíl je připravený postup. Audit 20. 12. 2026 PostgreSQL nespouštěl, migrace nespouštěl a na VPS nic neměnil. Provedení čeká na kontrolu a další výslovné schválení.
+
+Uživatel 20. 12. 2026 schválil pokračování K1 na **testovacím** VPS i při nedokončeném N2. Schválení platí jen pro testovací PostgreSQL a tento řízený postup. Neopravňuje k práci s produkčními daty, k nasazení collectoru, k `backup.sh run` (N2) ani k Alembic migraci.
+
+**Přijaté riziko:** N2 není dokončená. Doložená platná `preparations/current` ani úspěšná Restic záloha s nenulovým počtem souborů neexistují. `stanza-create` zálohu nenahrazuje. Existence adresáře nebo repository pgBackRest obnovitelnost nedokazuje. Start testovací databáze není důkaz úspěšné zálohy.
+
+`deploy.sh` PostgreSQL nespouští. Pomocné `docker_compose` v `scripts/lib/deploy/docker.sh` umí `up`, ale žádný skript `sjv-postgresql` nespouští. Start je ruční `docker compose` ze stacku, stejně jako u Mosquitta. Holý `docker compose` bez `TRAEFIK_PROXY_ADDRESS` selže, protože projekt includuje `compose/10-traefik.yml`.
+
+Konfigurace:
+- služba a kontejner `sjv-postgresql`, image `infrastructure-sjv/sjv-postgresql:19.0`, základ `POSTGRES_IMAGE` (`postgres:19.0` + digest), pgBackRest `2.60.1` — `compose/40-postgresql.yml`, `postgresql/Dockerfile`, `.env.example`
+- data `/docker-data/infrastructure-sjv/postgresql` → `/var/lib/postgresql`, PGDATA `/var/lib/postgresql/19/docker`
+- repository `/docker-data/backups/infrastructure-sjv/pgbackrest` → `/backup/pgbackrest`
+- síť jen `sjv-internal`, bez publikovaného portu
+- healthcheck `pg_isready` na `PG_DB` a `PG_BOOTSTRAP_USER`
+- role vznikají jen při prvním startu prázdného PGDATA ze `postgresql/docker-entrypoint-initdb.d/`
+- stanza `sjv` v `postgresql/pgbackrest.conf`; image `stanza-create` sám nespouští
+- start **nezávisí** na `preparations/current`
+
+Zákazy při provádění: nemazat a znovu neinicializovat existující datový adresář; nespouštět `deploy.sh` jako náhradu startu PG; nespouštět collector; nespouštět N2; hesla nevypisovat.
+
+### Předstartovní kontrola
+
+Provádět na testovacím `sjv-monitoring`. Při jakékoli odchylce zastavit.
+
+```bash
+hostname
+findmnt /docker-data
+sudo ./scripts/check-env.sh
+sudo stat -c '%a %U %G %n' \
+  /docker-data/infrastructure-sjv/postgresql \
+  /docker-data/backups/infrastructure-sjv/pgbackrest \
+  /docker-data/backups/infrastructure-sjv/pgbackrest/archive
+sudo ls -la /docker-data/infrastructure-sjv/postgresql
+sudo ls -la /docker-data/backups/infrastructure-sjv/pgbackrest
+sudo test ! -e /docker-data/backups/infrastructure-sjv/preparations/current && echo 'N2: current missing (expected until N2)'
+docker network inspect sjv-internal >/dev/null
+docker inspect sjv-postgresql --format '{{.State.Status}} {{.State.Health.Status}}' || true
+test -f /docker-data/stacks/infrastructure-sjv/runtime/traefik-proxy-address
+test -f /docker-data/stacks/infrastructure-sjv/compose/40-postgresql.yml
+```
+
+Očekávání: `/docker-data` je mountpoint; `check-env.sh` skončí bez chyby; datový adresář a pgBackRest mají mód `2770`; `sjv-internal` existuje. Chybějící `preparations/current` je stav N2, ne důvod mazat data.
+
+Rozhodnutí o PGDATA:
+- prázdný nebo chybějící `.../postgresql/19/docker` → první start smí inicializovat cluster a spustit init role
+- existuje `PG_VERSION` → start existujícího clusteru; init skripty se znovu nespustí
+- adresář obsahuje cizí soubory bez `PG_VERSION` → **zastavit**, nic nemazat
+
+Pokud se stacková kopie `postgresql/` liší od Gitu, nejdřív `sudo ./scripts/init.sh`. `init.sh` data nemaže a kontejnery nespouští.
+
+### Start PostgreSQL
+
+Vyžaduje výslovné schválení provedení po kontrole tohoto postupu.
+
+```bash
+cd /docker-data/stacks/infrastructure-sjv
+export TRAEFIK_PROXY_ADDRESS="$(cat runtime/traefik-proxy-address)"
+docker compose up -d --build sjv-postgresql
+```
+
+`--build` sestaví image, pokud ještě není. Nespouštět `docker compose up -d` bez jména služby. Nespouštět `docker compose down`. Datový adresář nemazat.
+
+Po startu, dokud neproběhne `stanza-create`, může `archive_command` selhávat. WAL zůstává v `pg_wal`. `stanza-create` proto následuje hned po healthy stavu.
+
+### Ověření healthchecku a rolí
+
+```bash
+docker inspect sjv-postgresql --format '{{.State.Health.Status}} {{.Config.Image}}'
+docker exec -u postgres -e LC_ALL=C sjv-postgresql pg_isready -d sjv -U sjv_bootstrap
+docker exec -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -v ON_ERROR_STOP=1 -c "SELECT version();"
+docker exec -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -v ON_ERROR_STOP=1 -c "SHOW data_checksums; SHOW archive_mode; SHOW archive_command;"
+docker exec -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -v ON_ERROR_STOP=1 -c "SELECT rolname, rolsuper, rolcanlogin, rolinherit, rolcreatedb, rolcreaterole, rolbypassrls FROM pg_roles WHERE rolname IN ('sjv_bootstrap','sjv_owner','sjv_api','sjv_collector','sjv_worker','sjv_maintenance','sjv_readonly','pgbackrest') ORDER BY rolname;"
+docker exec -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -v ON_ERROR_STOP=1 -c "SELECT pg_get_userbyid(datdba) AS owner FROM pg_database WHERE datname = 'sjv';"
+docker exec -i -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -v ON_ERROR_STOP=1 < "$CHECKOUT/postgresql/checks/pgbackrest-membership.sql"
+docker exec -i -u postgres -e LC_ALL=C sjv-postgresql psql -d sjv -v ON_ERROR_STOP=1 < "$CHECKOUT/postgresql/checks/pgbackrest-execute.sql"
+docker port sjv-postgresql
+```
+
+`CHECKOUT` je skutečná cesta Git checkoutu na VPS; dokumentovaná konvence `/incus-dir/git/Infrastructure-sjv` zatím není potvrzená. Před přesměrováním SQL souborů cestu ověřit. Health musí být `healthy`, `pg_isready` přijímat, verze PostgreSQL 19.0, checksums zapnuté, `archive_mode=on`. `sjv_bootstrap` je superuser. Ostatní uvedené role jsou LOGIN, nejsou superuser. Vlastník databáze `sjv` je `sjv_owner`. Membership a EXECUTE kontroly musí projít. `docker port` nesmí ukázat publikovaný port. Hesla se v těchto příkazech nevypisují.
+
+### stanza-create
+
+Až po healthy PostgreSQL. Nespouštět `backup.sh`. Nepoužívat `--force`.
+
+```bash
+docker exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv info
+docker exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv stanza-create
+docker exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv check
+docker exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv info
+```
+
+Pokud `info` už hlásí existující stanza, `stanza-create` znovu nespouštět; jen `check` a `info`. Stejné příkazy v kontejneru používá `scripts/backup.sh` přes `docker_postgres_exec`.
+
+### Ověření výsledku K1
+
+```bash
+docker inspect sjv-postgresql --format '{{.State.Health.Status}}'
+docker exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv check
+sudo ls -la /docker-data/backups/infrastructure-sjv/pgbackrest
+docker logs --tail 80 sjv-postgresql
+```
+
+Hotovo pro tuto etapu startu: kontejner healthy, role ověřené, stanza `sjv` existuje, `check` prošel. To **není** plná záloha, **není** N2, **není** Restic s >0 soubory a **není** ověřená obnova. Po archivaci WAL může `sjv-backup` spustit úlohu `wal`; denní Restic dál přeskočí bez platné přípravy. WAL snapshot sám o sobě není úspěšná denní záloha.
+
+### Migrace Alembic na head `0031` (samostatně, zatím neprovádět)
+
+Migrace **není** součástí schváleného startu K1. Vyžaduje další výslovné schválení. Izolované testy ji ověřily na dočasné databázi, ne na `sjv-postgresql`. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Před migrací design vyžaduje čerstvou zálohu; N2 zatím není hotová, takže migrace testovací DB s daty bez zálohy zůstává samostatné riziko. Prázdná nová testovací DB po prvním startu ještě provozní data nemá, ale i tak se migrace nespouští bez schválení.
+
+Předpoklady po schválení: K1 start a stanza ověřené; role existují; host nemá publikovaný port 5432, proto Alembic musí běžet v jednorázovém kontejneru na `sjv-internal`. `isolated-schema-test.sh` se na VPS nespouští: zakládá vlastní dočasnou databázi a odmítá `/docker-data`.
+
+Ověřený izolovaný harness se připojuje jako `sjv_bootstrap`. `0001_pre.sql` vytváří `btree_gist` a pak `SET ROLE sjv_owner`. `sjv_owner` není superuser, proto provozní migrace nemá jít jako `sjv_owner`. Heslo se do argv nedává; URL patří do souboru `600`, stejně jako izolovaný test.
+
+Připravený postup po dalším schválení (zatím nespouštět):
+
+1. Ověřit healthy `sjv-postgresql` a že `alembic_version` ještě neexistuje, nebo že aktuální verze je známá.
+2. Sestavit dočasný image z `app/backend/Dockerfile.test` v checkoutu. Není to produkční služba.
+3. Sestavit `SJV_DATABASE_URL` jako `postgresql+psycopg://sjv_bootstrap:<heslo>@sjv-postgresql:5432/sjv` do souboru mimo Git, práva `600`. Heslo číst z runtime `.env` bez výpisu.
+4. Jednorázově na síti `sjv-internal`: `alembic -c alembic.ini upgrade head`.
+5. Ověřit `SELECT version_num FROM alembic_version` = `0031_ingest_rejections_mqtt_delivery`.
+6. `alembic check` je volitelná kontrola metadat; na provozní DB ho spustit jen spolu s migrací po schválení.
+7. Soubor s URL smazat. Collector nenasazovat.
+
 ## Spouštění a diagnostika služeb
 
 | Akce | Příkaz / poznámka |
@@ -243,7 +367,7 @@ PITR na zvolený čas, `pgbackrest verify`, obnova ze vzdáleného Restic snapsh
 | Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
 | Logy plánovače | `docker logs sjv-backup` |
 | Stav zálohy | soubory `state/sjv-backup-*.json` pod `DATA_DIR` |
-| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh` — ruční `up` jen po vědomém rozhodnutí |
+| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: připravený postup [K1](#řízený-start-testovacího-postgresql-k1); provedení až po schválení |
 
 Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`.
 
