@@ -4,8 +4,10 @@
 # sjv-crowdsec and sjv-backup. PostgreSQL is not on that allow-list.
 # backup.sh reaches it only through the fixed commands below.
 # Dynsec bootstrap may call docker_mosquitto_passwd_u (network-none,
-# read-only, digest-pinned mosquitto_passwd -U). Nothing here removes a
-# network, a volume or another project.
+# read-only, digest-pinned mosquitto_passwd -U). ESP account administration
+# may call docker_mqtt_users: one-shot sjv-collector:local on sjv-mqtt-admin,
+# request JSON on stdin, no database credentials and no dynsec JSON mount.
+# Nothing here removes a network, a volume or another project.
 # The N2 restore test may call the docker_n2_* helpers below. Those helpers
 # inspect the live PostgreSQL container read-only and create or remove only
 # containers named sjv-n2-restore-* or sjv-n2-dump-*. They do not change the
@@ -17,7 +19,7 @@
 
 docker_require_managed_name() {
     case "$1" in
-        sjv-proxy|sjv-internal|sjv-mqtt|sjv-egress) ;;
+        sjv-proxy|sjv-internal|sjv-mqtt|sjv-mqtt-admin|sjv-egress) ;;
         *) fail "Refusing to touch Docker network ${1}." ;;
     esac
 }
@@ -274,6 +276,64 @@ docker_mosquitto_passwd_u() {
         "${image}" \
         -H sha512-pbkdf2 \
         -U "/work/${passwd_file_name}"
+}
+
+# One-shot ESP account administration. The collector image already contains
+# the locked paho-mqtt 2.2.0 runtime. Secrets travel only on stdin. The
+# container joins only sjv-mqtt-admin, mounts the helper read-only, and never
+# receives PostgreSQL settings or the live dynamic-security.json.
+# sjv-mosquitto stays reachable for Traefik and the collector on sjv-internal.
+docker_mqtt_users() {
+    local image="sjv-collector:local"
+    local helper_dir="${GIT_DIR}/scripts/lib/mosquitto"
+    local running internal mosq_nets pg_nets members member_count member
+    [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Test mode cannot run docker."
+    [[ -d "${helper_dir}" && ! -L "${helper_dir}" ]] \
+        || fail "MQTT account helper directory is missing."
+    [[ -f "${helper_dir}/dynsec_users.py" && ! -L "${helper_dir}/dynsec_users.py" ]] \
+        || fail "MQTT account helper is missing."
+    docker image inspect "${image}" >/dev/null 2>&1 \
+        || fail "Collector image ${image} is missing. Build it before managing ESP accounts."
+    running="$(docker inspect -f '{{.State.Running}}' sjv-mosquitto 2>/dev/null || true)"
+    [[ "${running}" == true ]] || fail "sjv-mosquitto is not running."
+    docker network inspect sjv-mqtt-admin >/dev/null 2>&1 \
+        || fail "sjv-mqtt-admin is missing or is not an internal network."
+    internal="$(docker network inspect --format '{{.Internal}}' sjv-mqtt-admin 2>/dev/null || true)"
+    [[ "${internal}" == true ]] || fail "sjv-mqtt-admin is missing or is not an internal network."
+    mosq_nets="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' sjv-mosquitto 2>/dev/null || true)"
+    printf '%s\n' "${mosq_nets}" | grep -qx 'sjv-mqtt-admin' \
+        || fail "sjv-mosquitto is not attached to sjv-mqtt-admin."
+    printf '%s\n' "${mosq_nets}" | grep -qx 'sjv-internal' \
+        || fail "sjv-mosquitto is not attached to sjv-internal."
+    if docker inspect sjv-postgresql >/dev/null 2>&1; then
+        pg_nets="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' sjv-postgresql 2>/dev/null || true)"
+        [[ -n "${pg_nets}" ]] || fail "sjv-postgresql network membership is ambiguous."
+        if printf '%s\n' "${pg_nets}" | grep -qx 'sjv-mqtt-admin'; then
+            fail "sjv-postgresql must not join sjv-mqtt-admin."
+        fi
+    fi
+    members="$(docker network inspect -f '{{range .Containers}}{{println .Name}}{{end}}' sjv-mqtt-admin 2>/dev/null || true)"
+    member_count=0
+    member=""
+    while IFS= read -r line; do
+        [[ -n "${line}" ]] || continue
+        member_count=$((member_count + 1))
+        member="${line}"
+    done <<< "${members}"
+    [[ "${member_count}" -eq 1 && "${member}" == sjv-mosquitto ]] \
+        || fail "sjv-mqtt-admin must contain only sjv-mosquitto before account administration."
+    docker run --rm \
+        -i \
+        --network sjv-mqtt-admin \
+        --read-only \
+        --user 10002:10002 \
+        --security-opt no-new-privileges:true \
+        --cap-drop ALL \
+        --tmpfs '/tmp:rw,noexec,nosuid,size=8m' \
+        -v "${helper_dir}:/opt/sjv-mqtt-users:ro" \
+        --entrypoint /opt/sjv-venv/bin/python \
+        "${image}" \
+        /opt/sjv-mqtt-users/dynsec_users.py stdio
 }
 
 # Read-only resolution. It does not create containers or networks.

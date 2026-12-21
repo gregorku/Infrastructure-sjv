@@ -66,9 +66,18 @@
 
 ## Zařízení
 
-- **Založení:** administrátor zařízení založí v UI. Backend vygeneruje údaje a založí účet v Mosquitto Dynamic Security (jméno = client ID = kód zařízení) nebo API token pro HTTPS. Údaje se zobrazí jednou a v DB zůstane jen hash. Do doby backend CRUD a aplikační validace `devices.code` je první ESP ruční provisioning: jedna MQTT topic úroveň, bez `/`, `+`, `#`.
-- **ACL:** zařízení smí jen do vlastních topiců přes společnou roli `esp-device` s `%u` (viz [data-ingestion.md](data-ingestion.md#acl)). Výchozí politika je zakázat (deny-all `defaultACLAccess`). Bootstrap (`init-mosquitto-dynsec.sh`) založí jen provozní klienty admin/collector/healthcheck a roli `esp-device` **bez** ESP klientů. Každý přijímač má vlastní účet (`username` = `devices.code`); hromadný ani sdílený ESP účet není. MQTT identita ≠ W-MBus; příslušnost měřidla ověřuje server (evidence SJV, 2. stupeň); ESP filtruje jen výrobce (1. stupeň).
-- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet přes veřejný MQTT vstup (Traefik `:8883`) jako běžnou praxi. Bootstrap JSON: ruční `scripts/init-mosquitto-dynsec.sh` (mimo deploy; jednorázový exclusive create; existující validní JSON se nepřepisuje). Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh`. Tooling pro add/disable/remove ESP klienta zatím **chybí** (ruční `$CONTROL` / budoucí admin API).
+- **Založení:** administrátor zařízení založí v UI. Backend vygeneruje údaje a založí účet v Mosquitto Dynamic Security (jméno = client ID = kód zařízení) nebo API token pro HTTPS. Údaje se zobrazí jednou a v DB zůstane jen hash. Do doby backend CRUD je ruční provisioning `./scripts/mqtt-users.sh`: jedna MQTT topic úroveň, bez `/`, `+`, `#`. První spravovaný účet je `esp32-test`.
+- **ACL:** zařízení smí jen do vlastních topiců přes společnou roli `esp-device` s `%u` (viz [data-ingestion.md](data-ingestion.md#acl)). Výchozí politika je zakázat (deny-all `defaultACLAccess`). Bootstrap (`init-mosquitto-dynsec.sh`) založí jen provozní klienty admin/collector/healthcheck a roli `esp-device` **bez** ESP klientů. Každý přijímač má vlastní účet (`username` = `devices.code`) a vlastní heslo; hromadný ani sdílený ESP účet není. MQTT identita ≠ W-MBus; příslušnost měřidla ověřuje server (evidence SJV, 2. stupeň); ESP filtruje jen výrobce (1. stupeň).
+- **Dynsec admin:** úzká ACL jen `$CONTROL/dynamic-security/#`. Nemá odebírat aplikační topics; může však změnou ACL zpřístupnit data sobě nebo jinému účtu. Provoz: heslo jen v runtime secrets, správa z důvěryhodné interní sítě, silná rotace, nepoužívat admin účet přes veřejný MQTT vstup (Traefik `:8883`) jako běžnou praxi. Bootstrap JSON: ruční `scripts/init-mosquitto-dynsec.sh` (mimo deploy; jednorázový exclusive create; existující validní JSON se nepřepisuje). Offline kontrola ACL: `scripts/check-mosquitto-dynsec.sh`.
+- **Správa ESP účtů:** výslovný příkaz správce, mimo `deploy.sh`. Nástroj `./scripts/mqtt-users.sh` používá Dynamic Security API `$CONTROL/dynamic-security/v1` na interním brokeru `sjv-mosquitto:1883`. Veřejný endpoint `:8883` se nepoužívá. Jednorázový kontejner `sjv-collector:local` běží jen na interní síti `sjv-mqtt-admin`, dostane požadavek jen přes stdin a nedostane databázové údaje, volume ani živý `dynamic-security.json`. `sjv-postgresql` na `sjv-mqtt-admin` není, takže správní proces nemá síťovou cestu na `sjv-postgresql:5432`. Broker zůstává i na `sjv-internal`, aby collector a Traefik dál dosáhli `sjv-mosquitto:1883`. Každý Dynsec požadavek nese unikátní `correlationData`; odpověď s jiným nebo chybějícím `correlationData` se nebere jako výsledek aktuální operace. Úspěch se bere až z odpovědi Dynsec API, ne z MQTT PUBACK.
+  - výpis: `./scripts/mqtt-users.sh list` — uživatelská jména ESP klientů a stav `enabled`/`disabled`; provozní účty jsou uvedené zvlášť jako chráněné. Hesla, hashe ani ACL se nevypisují.
+  - založení: `./scripts/mqtt-users.sh add esp32-test` — ověří jméno, vygeneruje heslo, vytvoří klienta příkazem `createClient` s client ID rovným jménu a roli `esp-device` přiřadí jen interním `addClientRole` s prioritou `-1`. Heslo se zobrazí jednou. Při selhání ověření nebo neznámém výsledku se odstraní jen klient se stejným jménem, client ID a očekávaným stavem role. Když vlastnictví nelze ověřit nebo účet nelze odstranit, příkaz skončí chybou o neznámém stavu.
+  - deaktivace: `./scripts/mqtt-users.sh disable esp32-test` — vypne jen existující ESP účet a ověří stav.
+  - aktivace: `./scripts/mqtt-users.sh enable esp32-test` — povolí jen existující ESP účet a ověří stav.
+  - heslo: `./scripts/mqtt-users.sh password esp32-test` — nové heslo jen cílového ESP klienta, zobrazené jednou.
+  - odstranění: `./scripts/mqtt-users.sh remove esp32-test` — vyžaduje znovu opsat uživatelské jméno, před smazáním ověří roli `esp-device` a po operaci ověří, že účet neexistuje.
+  - chráněné účty `sjv-admin`, `sjv-collector` a `sjv-healthcheck` nástroj nemění ani neodstraní. Nesmí přidělit `dynsec-admin` ani `collector`, měnit ACL ani vytvářet role.
+  - vygenerované heslo se neukládá do Git checkoutu ani do runtime `.env`. Admin heslo není v argv, Docker `-e`, logu ani v prostředí collectoru.
 - **Odvolání:** `POST /admin/devices/{id}/revoke` (aplikační API zatím PLÁNOVÁNO)
   1. vypne klienta v dynsec, broker ho odpojí,
   2. nastaví `revoked_at` na údajích a stav `revoked`,
@@ -76,7 +85,7 @@
 
   Zprávy, které po odvolání ještě dorazí přes HTTPS, se odmítnou.
 - **Rotace:** nové údaje se založí dřív, než se staré zruší. Obě sady platí po krátkou přechodnou dobu.
-- **TLS:** Veřejné MQTT jen na 8883 s TLS ≥ 1.2 ukončeným v **Traefiku** (R40; rozhodnutí 5 / TLS v Mosquittu je nahrazené). Mosquitto listener 1883 je jen na `sjv-internal` (bez host publish). Dynsec a ACL platí beze změny. U vlastního ESP je autentizace jméno a heslo. Další metody řeší část [Koncentrátory a příjem](#koncentrátory-a-příjem).
+- **TLS:** Veřejné MQTT jen na 8883 s TLS ≥ 1.2 ukončeným v **Traefiku** (R40; rozhodnutí 5 / TLS v Mosquittu je nahrazené). Mosquitto listener 1883 je na `sjv-internal` a `sjv-mqtt-admin` (bez host publish). Dynsec a ACL platí beze změny. U vlastního ESP je autentizace jméno a heslo. Další metody řeší část [Koncentrátory a příjem](#koncentrátory-a-příjem).
 - **Kompromitace zařízení** (postup v provozní dokumentaci):
   1. odvolat,
   2. zkontrolovat odečty, které zařízení samo doručilo v podezřelém období,
@@ -118,7 +127,7 @@ Aplikační KEK šifruje jen AES klíč měřidla. Odečty, telegramy a ostatní
 
 ## Secrets a konfigurace
 
-- Konvence z reference: runtime `.env` je jen v `/docker-data/stacks/infrastructure-sjv/.env` s právy `600`. Šablona `.env.example` nemá skutečné domény ani hesla. Dokumentační jména `example.com` a `mqtt.example.com` i placeholdery `set_*` `check-env.sh` odmítne. `SJV_DOMAIN` a `MQTT_HOSTNAME` jsou uživatelské, takže synchronizace existující jména nepřepíše. Generovaná hesla se nikdy nevypisují.
+- Konvence z reference: runtime `.env` je jen v `/docker-data/stacks/infrastructure-sjv/.env` s právy `600`. Šablona `.env.example` nemá skutečné domény ani hesla. Dokumentační jména `example.com` a `mqtt.example.com` i placeholdery `set_*` `check-env.sh` odmítne. `SJV_DOMAIN` a `MQTT_HOSTNAME` jsou uživatelské, takže synchronizace existující jména nepřepíše. Generovaná hesla runtime `.env` se nikdy nevypisují. Heslo ESP účtu z `mqtt-users.sh` se zobrazí správci jednou a do `.env` se neukládá.
 - `test.sh --static` ověří, že `.env`, klíče, `acme.json`, `htpasswd` ani soubory dynsec nejsou v checkoutu a že je ignoruje `.gitignore`.
 - Hesla jdou do psql přes `\getenv` a do Mosquitta přes soubor, nikdy jako argument procesu.
 

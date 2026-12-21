@@ -22,6 +22,8 @@ fixture_valid_env() {
     fixture_ref[DOCKER_MQTT_GATEWAY]="172.30.12.1"
     fixture_ref[DOCKER_EGRESS_SUBNET]="172.30.13.0/24"
     fixture_ref[DOCKER_EGRESS_GATEWAY]="172.30.13.1"
+    fixture_ref[DOCKER_MQTT_ADMIN_SUBNET]="172.30.14.0/24"
+    fixture_ref[DOCKER_MQTT_ADMIN_GATEWAY]="172.30.14.1"
     fixture_ref[ADMIN_IP_ALLOWLIST]="10.66.0.2/32 192.168.50.0/24"
     for key in "${!ENV_POLICY[@]}"; do
         if [[ "${ENV_POLICY[${key}]}" == generated ]]; then
@@ -162,11 +164,12 @@ test_env_validate() {
     expect_valid "a complete SMTP configuration" SMTP_HOST=smtp.example.org SMTP_USER=sjv SMTP_PASSWORD=fixture-smtp \
         MAIL_FROM=sjv@example.org SMTP_SECURITY=tls SMTP_PORT=465
 
-    expect_valid "the four selected Docker subnets" \
+    expect_valid "the selected Docker subnets" \
         DOCKER_PROXY_SUBNET=172.20.0.0/24 DOCKER_PROXY_GATEWAY=172.20.0.1 \
         DOCKER_INTERNAL_SUBNET=172.21.0.0/24 DOCKER_INTERNAL_GATEWAY=172.21.0.1 \
         DOCKER_MQTT_SUBNET=172.22.0.0/24 DOCKER_MQTT_GATEWAY=172.22.0.1 \
-        DOCKER_EGRESS_SUBNET=172.23.0.0/24 DOCKER_EGRESS_GATEWAY=172.23.0.1
+        DOCKER_EGRESS_SUBNET=172.23.0.0/24 DOCKER_EGRESS_GATEWAY=172.23.0.1 \
+        DOCKER_MQTT_ADMIN_SUBNET=172.24.0.0/24 DOCKER_MQTT_ADMIN_GATEWAY=172.24.0.1
     expect_valid "a general DNS host name" MQTT_HOSTNAME=broker.a.example.net
     expect_valid "a hyphenated DNS host name" SJV_DOMAIN=my-app.example.net
     expect_valid "MQTT on the same host name as the site" MQTT_HOSTNAME=app.example.net

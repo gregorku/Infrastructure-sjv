@@ -21,3 +21,7 @@ networks:
   sjv-egress:
     name: sjv-egress
     external: true
+
+  sjv-mqtt-admin:
+    name: sjv-mqtt-admin
+    external: true

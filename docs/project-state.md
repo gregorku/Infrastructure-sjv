@@ -313,7 +313,7 @@ Priorita práce: **server** (zálohy → PG → registr měřidel → Mosquitto 
 
 ## Architektura (stručně)
 
-- Čtyři Docker sítě: `sjv-proxy`, `sjv-internal`, `sjv-mqtt`, `sjv-egress`.
+- Návrh v checkoutu: pět Docker sítí `sjv-proxy`, `sjv-internal`, `sjv-mqtt`, `sjv-egress`, `sjv-mqtt-admin`. `sjv-mqtt-admin` je interní síť pro správu ESP MQTT účtů. Provozní stav VPS k 20. 12. 2026 tuto síť ani izolaci správního procesu neověřuje.
 - Edge: Traefik (file provider, bez `docker.sock`) + CrowdSec.
 - Data: PostgreSQL 19.0 + pgBackRest 2.60.1 — Compose ano; **`deploy.sh` nespouští**. Doložení 20. 12. 2026: na testovacím VPS **running**, **healthy**; migrace `0031`; stanza `sjv` a WAL archivace úspěšné; lokální příprava a full backup doložené. `pgbackrest --stanza=sjv --repo=1 verify` je **PROVOZNĚ OVĚŘENO**. N2 restore test doložil fyzickou obnovu, `pg_amcheck` a logickou obnovu dumpu. Při tom běhu měl živý cluster 92 uživatelských tabulek. Obnova celého Restic snapshotu doložená není.
 - MQTT: Mosquitto 2.1.2 Alpine — Compose + conf + dynsec; **`deploy.sh` nespouští**; K3 interní healthy; **K4** veřejný TLS/Dynsec healthcheck OTESTOVÁNO (`sjv-mqtt.serveftp.org:8883`).

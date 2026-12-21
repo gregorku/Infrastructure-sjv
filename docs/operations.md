@@ -93,7 +93,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 3. V `/docker-data/stacks/infrastructure-sjv/.env` nahraď `example.com` a `mqtt.example.com` skutečnými jmény a doplň zbylé `set_*`. Pro MQTT na **aktuálním testovacím VPS** použij `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (R42). Hodnoty piš bez uvozovek. Existující domény další běh `update-env.sh` nepřepíše. Produkční hostname po budoucím přenosu tento postup nepřiřazuje.
 4. `sudo ./scripts/check-env.sh` musí skončit bez chyb. Varování (například chybějící vzdálená záloha) je třeba vědomě přijmout.
 5. `sudo ./scripts/create-dashboard-user.sh` uloží heslo dashboardu. Bez tohoto kroku se dashboard nepublikuje.
-6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí čtyři sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
+6. `sudo ./scripts/deploy.sh` vykreslí Traefik, založí sítě projektu, připraví `access.log` a spustí `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. PostgreSQL se nespouští. Příkaz nepoužívá `--build`; Compose podle definice služby sestaví chybějící backup image. `--render-only` Docker nezavolá.
 7. `sudo ./scripts/init-backup.sh` založí současný vzdálený repozitář, když je v `.env` vyplněný a ještě neexistuje (`compose run --build --rm --no-deps sjv-backup init-repository`). Prázdný `RESTIC_REPOSITORY` skončí úspěchem a Docker nespustí. Neúplné heslo, klíč nebo certifikát jsou chyba a Docker se nespustí. Chyba připojení, TLS, HTTP 401 nebo hesla klíče repozitář nezaloží a skript skončí chybou. Jednorázový kontejner se smaže. **Není to start plánovače** — trvalý `sjv-backup` už běží z kroku 6 a tímto se nerestartuje. Inicializace repozitáře nepatří do `init.sh` ani `post-deploy.sh`.
 8. `sudo ./scripts/post-deploy.sh` zaregistruje bouncer klíč u CrowdSec, znovu vykreslí middleware a v případě potřeby restartuje Traefik. Klíč se nevypisuje.
 9. **Mosquitto / Dynsec (po R40; stavy odděleně):**
@@ -168,7 +168,7 @@ Proměnné, které v `.env` jsou, ale politika je nezná, se nemažou. Přesunou
 
 ## Sítě a bouncer
 
-`deploy.sh` před vytvořením sítě zkontroluje, že nekoliduje s už existující sítí Dockeru. Síť, kterou projekt nezaložil, se nepřepisuje. `sjv-internal` je interní. Ostatní tři sítě interní nejsou, protože Traefik potřebuje ACME, stažení pluginu a publikaci portů včetně MQTT `:8883`, a CrowdSec hub potřebuje egress. Síť `sjv-mqtt` zůstává v layoutu R5, po R40 bez člena.
+`deploy.sh` před vytvořením sítě zkontroluje, že nekoliduje s už existující sítí Dockeru. Síť, kterou projekt nezaložil, se nepřepisuje. `sjv-internal` a `sjv-mqtt-admin` jsou interní. `sjv-proxy`, `sjv-mqtt` a `sjv-egress` interní nejsou, protože Traefik potřebuje ACME, stažení pluginu a publikaci portů včetně MQTT `:8883`, a CrowdSec hub potřebuje egress. Síť `sjv-mqtt` zůstává v layoutu R5, po R40 bez člena. `sjv-mqtt-admin` slouží jen správě ESP MQTT účtů a Mosquittu; PostgreSQL na ni nepatří.
 
 Bouncer klíč není v `.env` ani v Gitu. Vznikne až v běžícím CrowdSec a uloží se do `/docker-data/infrastructure-sjv/traefik/crowdsec/BOUNCER_KEY_sjv-traefik`. Do prvního `post-deploy.sh` Traefik middleware bounceru nemá. `post-deploy.sh` maže jen bouncer jména `sjv-traefik`.
 

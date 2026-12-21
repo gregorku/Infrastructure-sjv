@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Creates the four project networks. An existing network is kept only when
+# Creates the project networks. An existing network is kept only when
 # this project labeled it and its address plan already matches. Foreign
 # networks are never changed or removed.
 
 deploy_network_internal_flag() {
     case "$1" in
-        sjv-internal) printf '%s\n' yes ;;
+        sjv-internal|sjv-mqtt-admin) printf '%s\n' yes ;;
         sjv-proxy|sjv-mqtt|sjv-egress) printf '%s\n' no ;;
         *) return 1 ;;
     esac
@@ -48,7 +48,7 @@ deploy_ensure_one_network() {
 deploy_ensure_networks() {
     print_section "Docker networks"
     local name subnet gateway internal
-    local -a names=(sjv-proxy sjv-internal sjv-mqtt sjv-egress)
+    local -a names=(sjv-proxy sjv-internal sjv-mqtt sjv-egress sjv-mqtt-admin)
     for name in "${names[@]}"; do
         case "${name}" in
             sjv-proxy)
@@ -66,6 +66,10 @@ deploy_ensure_networks() {
             sjv-egress)
                 subnet="${RUNTIME_ENV[DOCKER_EGRESS_SUBNET]}"
                 gateway="${RUNTIME_ENV[DOCKER_EGRESS_GATEWAY]}"
+                ;;
+            sjv-mqtt-admin)
+                subnet="${RUNTIME_ENV[DOCKER_MQTT_ADMIN_SUBNET]}"
+                gateway="${RUNTIME_ENV[DOCKER_MQTT_ADMIN_GATEWAY]}"
                 ;;
         esac
         internal="$(deploy_network_internal_flag "${name}")" \

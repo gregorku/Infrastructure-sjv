@@ -638,7 +638,7 @@ test_backup_compose() {
     t_check "the service is named sjv-backup" grep -q 'container_name: sjv-backup' "${compose}"
     t_check "the service stays running" grep -q 'restart: unless-stopped' "${compose}"
     t_check "the service joins only the egress network" \
-        bash -c 'grep -q "sjv-egress" "$1" && ! grep -q "sjv-proxy" "$1" && ! grep -q "sjv-internal" "$1" && ! grep -q "sjv-mqtt" "$1"' _ "${compose}"
+        bash -c 'grep -q "sjv-egress" "$1" && ! grep -q "sjv-proxy" "$1" && ! grep -q "sjv-internal" "$1" && ! grep -q "sjv-mqtt" "$1" && ! grep -q "sjv-mqtt-admin" "$1"' _ "${compose}"
     t_check "the service publishes no port" bash -c '! grep -q "ports:" "$1"' _ "${compose}"
     t_check "the service drops new privileges" grep -q 'no-new-privileges:true' "${compose}"
     t_check "the TLS certificate is mounted read-only" grep -q '/certs/rest-server.crt:ro' "${compose}"

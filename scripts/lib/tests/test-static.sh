@@ -652,6 +652,7 @@ static_test_env_example() {
     t_check "the example internal subnet is 172.21.0.0/24" test "${example[DOCKER_INTERNAL_SUBNET]}" = "172.21.0.0/24" -a "${example[DOCKER_INTERNAL_GATEWAY]}" = "172.21.0.1"
     t_check "the example mqtt subnet is 172.22.0.0/24" test "${example[DOCKER_MQTT_SUBNET]}" = "172.22.0.0/24" -a "${example[DOCKER_MQTT_GATEWAY]}" = "172.22.0.1"
     t_check "the example egress subnet is 172.23.0.0/24" test "${example[DOCKER_EGRESS_SUBNET]}" = "172.23.0.0/24" -a "${example[DOCKER_EGRESS_GATEWAY]}" = "172.23.0.1"
+    t_check "the example mqtt admin subnet is 172.24.0.0/24" test "${example[DOCKER_MQTT_ADMIN_SUBNET]}" = "172.24.0.0/24" -a "${example[DOCKER_MQTT_ADMIN_GATEWAY]}" = "172.24.0.1"
 
     local -A sample=()
     env_parse_file "${ENV_EXAMPLE_FILE}" sample

@@ -78,7 +78,7 @@ env_check_subnet_pair() {
 
 env_check_networks() {
     local -n env_net_ref="$1"
-    local names=(DOCKER_PROXY DOCKER_INTERNAL DOCKER_MQTT DOCKER_EGRESS)
+    local names=(DOCKER_PROXY DOCKER_INTERNAL DOCKER_MQTT DOCKER_EGRESS DOCKER_MQTT_ADMIN)
     local name other reserved i j
     local -a valid=()
     for name in "${names[@]}"; do

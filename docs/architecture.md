@@ -103,7 +103,7 @@ Zásady:
 | `sjv-traefik` | `traefik` `v3.7.17` (tag i digest) | `sjv-proxy` (pevná IP), `sjv-internal` | `80`, `443`, `8883` (MQTT TLS), `8443` (jen `10.10.10.20`) | `traefik healthcheck --ping` |
 | `sjv-crowdsec` | `crowdsecurity/crowdsec` `v1.8.2` (tag i digest) | `sjv-internal`, `sjv-egress` | žádný | `cscli lapi status` na portu 8080 |
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
-| `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal` | žádný (jen plain `1883` uvnitř Docker sítě) | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
+| `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal`, `sjv-mqtt-admin` | žádný (jen plain `1883` uvnitř Docker sítí) | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
 | `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
 | `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B, E2.4.2-C a E3 **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
@@ -132,7 +132,7 @@ Etapa B1b zavedla Traefik, CrowdSec a Compose základ. **B2** k tomu přidává 
 
 V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` (už v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Služby aplikace v Compose ještě nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; fragment `compose/60-collector.yml` existuje a v `compose.yml` není. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose; `test.sh` ani `deploy.sh` je nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Izolované schema a MQTT testy používají vlastní dočasné kontejnery. Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; start brokeru je samostatný krok (veřejné MQTT TLS ukončuje Traefik). `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump` a `restore.sh` v repozitáři nejsou. `scripts/backup.sh` vytváří jen lokální přípravu.
 
-- Sítě jsou `external`. Zakládá je `deploy.sh` a označí je `com.infrastructure-sjv.managed=true`. Cizí síť se stejným jménem skript nemění ani nemaže. `sjv-internal` vzniká s `--internal`.
+- Sítě jsou `external`. Zakládá je `deploy.sh` a označí je `com.infrastructure-sjv.managed=true`. Cizí síť se stejným jménem skript nemění ani nemaže. `sjv-internal` a `sjv-mqtt-admin` vznikají s `--internal`.
 - Pevná adresa Traefiku na `sjv-proxy` je první adresa za branou této sítě. Počítá ji `deploy.sh` při renderu, zapíše do `runtime/traefik-proxy-address` a předá Compose jako `TRAEFIK_PROXY_ADDRESS`. V `.env` tato hodnota **není**. Holý `docker compose` (i jen `up -d sjv-mosquitto`) bez exportu této proměnné selže, protože `compose/10-traefik.yml` má `${TRAEFIK_PROXY_ADDRESS:?}` a Compose interpoluje celý projekt. Obalené volání v `scripts/lib/deploy/docker.sh` soubor načte samo; ruční start Mosquitta musí hodnotu exportovat (viz [operations.md](operations.md)).
 - Traefik má jen file provider. `docker.sock` se nikam nemountuje. Veřejné webové porty jsou 80 a 443. Samostatný administrační port 8443 se publikuje pouze na `10.10.10.20` a je dostupný jen přes WireGuard podle následujícího bodu.
 - **Administrace Traefiku:** samostatný entrypoint `admin` na TCP portu `8443`. Port se publikuje pouze na `10.10.10.20:8443` v Incus kontejneru `sjv-monitoring`. Přístup vede přes WireGuard `wg1` na VPS `10.100.101.1:8443`, odkud VPS provoz přesměruje na kontejner. Firewall VPS povoluje tento provoz pouze z `10.100.101.0/24` přes `wg1`. Dashboard chrání Traefik `ipAllowList`, BasicAuth a CrowdSec. Heslo je uloženo jako bcrypt hash mimo Git.
@@ -150,14 +150,15 @@ V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefi
 | `sjv-internal` | ano | postgresql, mosquitto, collector, worker, backend, crowdsec, traefik | databáze, plain MQTT 1883, CrowdSec LAPI; Traefik sem předává MQTT po ukončení TLS |
 | `sjv-mqtt` | ne | (žádný člen po přechodu TLS na Traefik) | síť zůstává v layoutu R5; dříve sloužila k publikaci Mosquitto `:8883`, nyní nepoužitá |
 | `sjv-egress` | ne | crowdsec, worker, sjv-backup | odchozí provoz: CrowdSec hub, SMTP, rest-server |
+| `sjv-mqtt-admin` | ano | mosquitto, jednorázový správní kontejner `mqtt-users.sh` | Dynamic Security správa ESP účtů; PostgreSQL na této síti není |
 
-Proč čtyři sítě:
+Proč jsou sítě oddělené:
 
 - Kontejner, který je jen na síti `internal: true`, nemůže publikovat port ani navázat odchozí spojení. Proto Traefik publikuje `80`/`443`/`8883` ze `sjv-proxy` a CrowdSec, worker a `sjv-backup` potřebují `sjv-egress`.
-- Mosquitto je jen na `sjv-internal` (žádný host port). Traefik ho dosáhne přes sdílenou interní síť jako `sjv-mosquitto:1883`.
-- PostgreSQL a collector jsou jen na `sjv-internal` a ven se nedostanou.
+- Mosquitto je na `sjv-internal` a `sjv-mqtt-admin` (žádný host port). Traefik a collector ho dosáhnou přes `sjv-internal` jako `sjv-mosquitto:1883`. Správa ESP účtů ho dosáhne jen přes `sjv-mqtt-admin`.
+- PostgreSQL a collector jsou jen na `sjv-internal` a ven se nedostanou. Správní kontejner MQTT účtů na `sjv-internal` není.
 
-Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24` a `172.23.0.0/24`, každá s branou `.1`. Jsou uživatelské, takže `update-env.sh` existující hodnoty ponechá. `check-env.sh` odmítne překryv mezi nimi a s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`.
+Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24`, `172.23.0.0/24` a `172.24.0.0/24`, každá s branou `.1`. Jsou uživatelské, takže `update-env.sh` existující hodnoty ponechá. `check-env.sh` odmítne překryv mezi nimi a s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`.
 
 ## Hostnames a TLS
 
@@ -183,7 +184,7 @@ Firmware ověřuje hostname a důvěřuje kořenovým CA ISRG Root X1 a X2 v akt
 
 ### Konfigurace Mosquitta
 
-Veřejné MQTT TLS ukončuje Traefik (rozhodnutí 5 nahrazeno / R40). Mosquitto poslouchá jen plain `1883` na `sjv-internal` a nemá přímou závislost na PostgreSQL. Image je `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine` s digestem v `.env.example`); pluginy v oficiálním Alpine image: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`. Compose: `compose/50-mosquitto.yml` + `configs/mosquitto/mosquitto.conf`; `deploy.sh` broker nespouští.
+Veřejné MQTT TLS ukončuje Traefik (rozhodnutí 5 nahrazeno / R40). Mosquitto poslouchá jen plain `1883` na `sjv-internal` a `sjv-mqtt-admin` a nemá přímou závislost na PostgreSQL. Image je `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine` s digestem v `.env.example`); pluginy v oficiálním Alpine image: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`. Compose: `compose/50-mosquitto.yml` + `configs/mosquitto/mosquitto.conf`; `deploy.sh` broker nespouští.
 
 ```text
 per_listener_settings false
@@ -203,7 +204,7 @@ max_queued_messages <hodnota podle kapacity — otevřené>
 queue_qos0_messages false
 
 listener 1883
-# jen Docker síť sjv-internal; host port se nepublikuje; dynsec autentizace platí i zde
+# Docker sítě sjv-internal a sjv-mqtt-admin; host port se nepublikuje; dynsec autentizace platí i zde
 ```
 
 - **Persistence (návrh):** SQLite plugin zapisuje `mosquitto.sqlite3` (za běhu i WAL/SHM) do `${DATA_DIR}/mosquitto/data` spolu s `dynamic-security.json`. Záloha musí respektovat konzistenci SQLite — nekopírovat jen hlavní DB soubor za běhu brokeru.
@@ -341,7 +342,7 @@ Pořadí ručních kroků:
 1. ověří `.env` dřív, než něco zapíše,
 2. připraví adresáře a zkopíruje soubory bez tajemství,
 3. vykreslí konfiguraci Traefiku,
-4. mimo testovací režim založí čtyři sítě a spustí `traefik`, `crowdsec` a `sjv-backup`,
+4. mimo testovací režim založí projektové sítě a spustí `traefik`, `crowdsec` a `sjv-backup`,
 5. nainstaluje kolekce CrowdSec, pokud už nejsou,
 6. patička odkáže na `./scripts/init-backup.sh` (založení vzdáleného repozitáře), pak `./scripts/post-deploy.sh` (bouncer).
 

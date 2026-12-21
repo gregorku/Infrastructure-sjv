@@ -109,6 +109,7 @@ readonly DEPLOY_ITEMS=(
 readonly NETWORK_PROXY="sjv-proxy"
 readonly NETWORK_INTERNAL="sjv-internal"
 readonly NETWORK_MQTT="sjv-mqtt"
+readonly NETWORK_MQTT_ADMIN="sjv-mqtt-admin"
 readonly NETWORK_EGRESS="sjv-egress"
 
 # Networks already used on the VPS. Stack subnets must not overlap them.

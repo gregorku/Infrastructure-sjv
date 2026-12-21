@@ -22,13 +22,14 @@ test_infra_repository() {
     hits="$(grep -n '^BOUNCER' "${REPO_ROOT}/.env.example" "${REPO_ROOT}/scripts/lib/env/policy.sh" || true)"
     t_check "the bouncer key is not an environment variable" test -z "${hits}"
     t_check "the git admin compose file publishes no port" grep -q '^services: {}$' "${REPO_ROOT}/compose/15-traefik-admin-port.yml"
-    local internal proxy mqtt egress address
+    local internal proxy mqtt egress admin address
     internal="$(deploy_network_internal_flag sjv-internal)"
     proxy="$(deploy_network_internal_flag sjv-proxy)"
     mqtt="$(deploy_network_internal_flag sjv-mqtt)"
     egress="$(deploy_network_internal_flag sjv-egress)"
-    t_check "sjv-internal is the only internal network" \
-        test "${internal}${proxy}${mqtt}${egress}" = "yesnonono"
+    admin="$(deploy_network_internal_flag sjv-mqtt-admin)"
+    t_check "sjv-internal and sjv-mqtt-admin are the internal networks" \
+        test "${internal}${proxy}${mqtt}${egress}${admin}" = "yesnonoyes"
     address="$(env_address_after_gateway 172.30.10.0/24 172.30.10.1)"
     t_check "Traefik follows the proxy gateway" test "${address}" = "172.30.10.2"
     if env_address_after_gateway 172.30.10.0/24 172.30.10.254 >/dev/null; then
@@ -119,7 +120,7 @@ test_infra_networks() {
     }
     t_expect_ok "missing project networks are created" infra_plan_create
     t_check "sjv-internal is created with --internal and the others are not" \
-        bash -c '[[ "$(cat "$1")" == "$(printf "%s\n" "sjv-proxy 172.30.10.0/24 172.30.10.1 no" "sjv-internal 172.30.11.0/24 172.30.11.1 yes" "sjv-mqtt 172.30.12.0/24 172.30.12.1 no" "sjv-egress 172.30.13.0/24 172.30.13.1 no")" ]]' _ "${created}"
+        bash -c '[[ "$(cat "$1")" == "$(printf "%s\n" "sjv-proxy 172.30.10.0/24 172.30.10.1 no" "sjv-internal 172.30.11.0/24 172.30.11.1 yes" "sjv-mqtt 172.30.12.0/24 172.30.12.1 no" "sjv-egress 172.30.13.0/24 172.30.13.1 no" "sjv-mqtt-admin 172.30.14.0/24 172.30.14.1 yes")" ]]' _ "${created}"
 
     # shellcheck disable=SC2317,SC2329 # passed to t_expect_fail by name
     infra_plan_foreign() {
@@ -163,6 +164,7 @@ test_infra_networks() {
                 sjv-internal) printf '%s\n' "172.30.11.0/24" ;;
                 sjv-mqtt) printf '%s\n' "172.30.12.0/24" ;;
                 sjv-egress) printf '%s\n' "172.30.13.0/24" ;;
+                sjv-mqtt-admin) printf '%s\n' "172.30.14.0/24" ;;
             esac
         }
         docker_network_gateway() {
@@ -171,10 +173,11 @@ test_infra_networks() {
                 sjv-internal) printf '%s\n' "172.30.11.1" ;;
                 sjv-mqtt) printf '%s\n' "172.30.12.1" ;;
                 sjv-egress) printf '%s\n' "172.30.13.1" ;;
+                sjv-mqtt-admin) printf '%s\n' "172.30.14.1" ;;
             esac
         }
         docker_network_internal() {
-            if [[ "$1" == sjv-internal ]]; then
+            if [[ "$1" == sjv-internal || "$1" == sjv-mqtt-admin ]]; then
                 printf '%s\n' yes
             else
                 printf '%s\n' no
@@ -866,8 +869,8 @@ test_mosquitto_service() {
     t_check "Mosquitto runs as uid 1883" grep -qx '    user: "1883:1883"' "${compose}"
     t_check "Mosquitto publishes no host ports" \
         bash -c '! grep -Eq "^[[:space:]]*ports:" "$1" && ! grep -Eq "^[[:space:]]*-[[:space:]]*[\"'\'']?[0-9]+:" "$1"' _ "${compose}"
-    t_check "Mosquitto joins sjv-internal only" \
-        bash -c 'grep -qx "      - sjv-internal" "$1" && ! grep -Eq "sjv-proxy|sjv-mqtt|sjv-egress|postgresql" "$1"' _ "${compose}"
+    t_check "Mosquitto joins sjv-internal and sjv-mqtt-admin" \
+        bash -c 'grep -qx "      - sjv-internal" "$1" && grep -qx "      - sjv-mqtt-admin" "$1" && ! grep -Eq "sjv-proxy|sjv-egress|postgresql" "$1" && ! grep -qx "      - sjv-mqtt" "$1"' _ "${compose}"
     t_check "Mosquitto has no depends_on" \
         bash -c '! grep -q "depends_on:" "$1"' _ "${compose}"
     t_check "Mosquitto mounts the stack conf read-only" \
@@ -926,7 +929,7 @@ test_postgresql_service() {
     t_check "the database port is not published" \
         bash -c '! grep -Eq "^[[:space:]]*ports:" "$1"' _ "${compose}"
     t_check "PostgreSQL joins only the internal network" \
-        bash -c 'grep -qx "      - sjv-internal" "$1" && ! grep -Eq "sjv-proxy|sjv-mqtt|sjv-egress" "$1"' _ "${compose}"
+        bash -c 'grep -qx "      - sjv-internal" "$1" && ! grep -Eq "sjv-proxy|sjv-mqtt-admin|sjv-egress" "$1" && ! grep -qx "      - sjv-mqtt" "$1"' _ "${compose}"
     t_check "PostgreSQL data uses the project data directory" \
         grep -q '${DATA_DIR}/postgresql:/var/lib/postgresql$' "${compose}"
     t_check "pgBackRest repository uses the local backup directory" \
@@ -1038,6 +1041,7 @@ test_init_backup_host() {
         bash -c '! printf "%s\n" "$1" | grep -Eq "sjv-traefik|sjv-crowdsec|sjv-postgresql|supervise"' _ "${body}"
     hits="$(awk '
         /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
+        /^docker_mqtt_users\(\)/ { in_fn=1 }
         /^docker_n2_restore_backup\(\)/ { in_fn=1 }
         /^docker_n2_start_restore\(\)/ { in_fn=1 }
         /^docker_n2_start_dump\(\)/ { in_fn=1 }
