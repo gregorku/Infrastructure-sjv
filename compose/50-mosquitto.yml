@@ -1,7 +1,7 @@
 ###############################################################################
 #
 # Eclipse Mosquitto 2.1.2. Public MQTT TLS terminates at Traefik (:8883).
-# This service listens only on plain 1883 (no host publish).
+# This service listens only on plain 1883. Host publish is bound to 10.10.10.20:1883.
 # Traefik and the collector reach the broker on sjv-internal as sjv-mosquitto:1883.
 # ESP account administration reaches the same listener on sjv-mqtt-admin.
 # deploy.sh does not start this service.
@@ -30,6 +30,8 @@ services:
     networks:
       - sjv-internal
       - sjv-mqtt-admin
+    ports:
+      - "10.10.10.20:1883:1883"
     healthcheck:
       # $$ becomes $ inside the container. The topic must stay single-quoted so
       # the shell does not expand $SYS. Credentials come from the environment.
