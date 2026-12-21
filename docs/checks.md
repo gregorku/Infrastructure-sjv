@@ -136,6 +136,20 @@ Test neověřuje:
 - reálnou komunikaci MQTT/TLS s ESP32;
 - produkční nasazení a provozní zatížení.
 
+## Provozní ověření MQTT 3.1.1 individuálního ESP účtu
+
+Tento scénář je ruční provozní kontrola proti běžícímu Mosquitto 2.1.2. Není součástí `./scripts/test.sh`, izolovaného MQTT harnessu ani automatizovaného testu v repozitáři. Historický K4.5 zůstává testem MQTT 5 účtu `sjv-healthcheck` a tímto scénářem se nemění.
+
+Již provedené provozní ověření 21. 12. 2026 na testovacím VPS:
+
+1. MQTT 3.1.1 CONNECT účtem `esp32-test` a Client ID `esp32-test` musí uspět.
+2. SUBSCRIBE vlastního `sjv/v1/dev/esp32-test/ack` musí být povolené, SUBACK Granted QoS 1.
+3. SUBSCRIBE cizího `sjv/v1/dev/esp32-1/ack` musí být odmítnuté, SUBACK failure.
+4. PUBLISH do vlastního `sjv/v1/dev/esp32-test/status` musí dostat QoS 1 PUBACK a autorizovaný pozorovatel musí zprávu skutečně přijmout.
+5. PUBLISH do cizího `sjv/v1/dev/esp32-1/status` se nesmí hodnotit jen podle PUBACK. U MQTT 3.1.1 může broker po ACL odmítnutí zprávu zahodit a PUBACK přesto potvrdit. Negativní PUBLISH je úspěšný jen tehdy, když autorizovaný pozorovatel cizí payload nedoručí.
+
+Pozorovatel při ověření 21. 12. 2026 použil účet `sjv-collector`, Client ID `acl-observer-test` a MQTT 3.1.1. Měl povolený odběr `sjv/v1/dev/esp32-test/status` i `sjv/v1/dev/esp32-1/status`. Zaznamenal jen `DELIVERED: sjv/v1/dev/esp32-test/status b'ACL-OWN-20261221'`. Payload `ACL-FOREIGN-20261221` nedorazil. Produkční collector se při takovém ověření neodpojuje a nerestartuje. Heslo se do výstupu ani dokumentace nezapisuje. Tento výsledek není automatizovaný test repozitáře a není dokončením collectoru, ESP provisioning ani E2E.
+
 ## Izolovaný test MQTT collectoru
 
 Jednorázový běh `app/backend/tests/isolated-mqtt-collector-test.sh`. Není součástí `test.sh` a není produkční služba. Spouští vlastní dočasné PostgreSQL 19.0 a Mosquitto, sestaví test image z `app/backend/Dockerfile.test` a Alembic i `tests/mqtt_collector_tests.py` provede jen uvnitř toho image. Nepoužívá projektový Compose stack, živý broker `sjv-mosquitto`, produkční databázi ani runtime `.env`. Skutečný postup spouští tento harness na VPS. Cursor testy nespouští.
