@@ -1,0 +1,179 @@
+"""Unit checks for meter registry identity, audit hygiene and AES wrapping.
+
+These tests do not open a database. They use throwaway keys and never read
+the production KEK.
+"""
+
+import os
+import pathlib
+import tempfile
+import unittest
+
+from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from sjv_keys.meter_key import decrypt_meter_key, load_kek
+from sjv_registry.audit import json_ready
+from sjv_registry.errors import RegistryError
+from sjv_registry.identity import (
+    MEDIA,
+    STATUSES,
+    derive_meter_key,
+    normalize_manufacturer_code,
+    normalize_medium,
+    normalize_nameplate_serial,
+    normalize_status,
+    normalize_wmbus_id,
+    resolve_meter_key,
+)
+from sjv_registry.ops import _require_numeric, _wrap_aes
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+AES_KEY = b"SJVMETERKEY12345"
+KEK = bytes(range(32))
+
+
+def _code(function, *args, **kwargs):
+    try:
+        function(*args, **kwargs)
+    except RegistryError as exc:
+        text = str(exc)
+        if AES_KEY.hex() in text or KEK.hex() in text or AES_KEY.decode() in text:
+            raise AssertionError("key material leaked into an error") from None
+        return exc.code
+    return None
+
+
+class IdentityTest(unittest.TestCase):
+    def test_manufacturer_and_wmbus_id_are_normalized(self):
+        self.assertEqual(normalize_manufacturer_code(" kam "), "KAM")
+        self.assertEqual(normalize_wmbus_id("A1B2C3D4"), "a1b2c3d4")
+
+    def test_invalid_identity_is_rejected(self):
+        self.assertEqual(_code(normalize_manufacturer_code, "KA"), "invalid_manufacturer_code")
+        self.assertEqual(_code(normalize_manufacturer_code, "K4M"), "invalid_manufacturer_code")
+        self.assertEqual(_code(normalize_wmbus_id, "123"), "invalid_wmbus_id")
+        self.assertEqual(_code(normalize_wmbus_id, "zzzzzzzz"), "invalid_wmbus_id")
+        self.assertEqual(_code(normalize_nameplate_serial, "   "), "invalid_nameplate_serial")
+
+    def test_meter_key_is_m_field_plus_a_field(self):
+        key = derive_meter_key("KAM", "01020304", 0x1A, 0x07)
+        self.assertEqual(key, encode_manufacturer_code("KAM") + bytes.fromhex("01020304") + b"\x1a\x07")
+        self.assertEqual(len(key), 8)
+        self.assertEqual(
+            resolve_meter_key("KAM", "01020304", 0x1A, 0x07, key),
+            key,
+        )
+        self.assertEqual(
+            _code(resolve_meter_key, "KAM", "01020304", 0x1A, 0x07, b"\x00" * 8),
+            "meter_key_mismatch",
+        )
+        self.assertEqual(
+            _code(resolve_meter_key, "KAM", "01020304", None, None, None),
+            "meter_key_required",
+        )
+
+    def test_medium_and_status_reject_wrong_types(self):
+        for value in (["cold_water"], {"medium": "cold_water"}, None, "steam"):
+            self.assertEqual(_code(normalize_medium, value), "invalid_medium")
+        for value in (["active"], {"status": "active"}, None, "paused"):
+            self.assertEqual(_code(normalize_status, value), "invalid_status")
+
+    def test_allowed_medium_and_status_values_are_kept(self):
+        for value in sorted(MEDIA):
+            self.assertEqual(normalize_medium(value), value)
+        for value in sorted(STATUSES):
+            self.assertEqual(normalize_status(value), value)
+
+
+class NumericValidationTest(unittest.TestCase):
+    def test_non_finite_values_are_rejected(self):
+        self.assertEqual(_code(_require_numeric, float("nan"), "invalid_initial_value"), "invalid_initial_value")
+        self.assertEqual(_code(_require_numeric, float("inf"), "invalid_final_value"), "invalid_final_value")
+        self.assertEqual(_code(_require_numeric, float("-inf"), "invalid_initial_value"), "invalid_initial_value")
+
+    def test_zero_and_decimal_values_are_kept(self):
+        self.assertEqual(_require_numeric(0, "invalid_initial_value"), 0)
+        self.assertEqual(_require_numeric(12.5, "invalid_final_value"), _require_numeric("12.5", "invalid_final_value"))
+
+
+class AuditHygieneTest(unittest.TestCase):
+    def test_secret_fields_are_rejected(self):
+        self.assertEqual(_code(json_ready, {"aes_key": "nope"}), "audit_contains_secret")
+        self.assertEqual(_code(json_ready, {"aes_key_enc": b"blob"}), "audit_contains_secret")
+        self.assertEqual(_code(json_ready, {"kek": "nope"}), "audit_contains_secret")
+        self.assertEqual(_code(json_ready, {"note": AES_KEY}), "audit_contains_secret")
+
+    def test_safe_payload_is_kept(self):
+        payload = json_ready({"aes_key_present": True, "wmbus_id": "01020304"})
+        self.assertEqual(payload["aes_key_present"], True)
+        self.assertNotIn("aes_key", payload)
+
+    def test_validation_and_audit_errors_hide_key_material(self):
+        cases = (
+            (json_ready, ({"aes_key": AES_KEY.hex()},)),
+            (json_ready, ({"note": AES_KEY},)),
+            (json_ready, ({"kek": KEK.hex()},)),
+            (normalize_medium, (["cold_water"],)),
+            (_require_numeric, (float("nan"), "invalid_initial_value")),
+        )
+        for function, args in cases:
+            with self.subTest(function=function.__name__, args=args):
+                try:
+                    function(*args)
+                except RegistryError as exc:
+                    text = str(exc)
+                    self.assertNotIn(AES_KEY.decode(), text)
+                    self.assertNotIn(AES_KEY.hex(), text)
+                    self.assertNotIn(KEK.hex(), text)
+                else:
+                    self.fail("expected RegistryError")
+
+
+class AesWrapTest(unittest.TestCase):
+    def test_wrap_uses_existing_format_and_hides_plaintext(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "app-kek"
+            path.write_bytes(KEK)
+            os.chmod(path, 0o600)
+            blob = _wrap_aes(AES_KEY, path)
+            self.assertIsNotNone(blob)
+            self.assertNotEqual(blob, AES_KEY)
+            self.assertNotIn(AES_KEY, blob)
+            self.assertEqual(blob[0], 1)
+            self.assertEqual(decrypt_meter_key(load_kek(path), blob), AES_KEY)
+
+    def test_missing_kek_and_short_key_are_rejected(self):
+        missing = pathlib.Path(tempfile.mkdtemp()) / "app-kek"
+        self.assertEqual(_code(_wrap_aes, AES_KEY, missing), "missing_kek")
+        self.assertFalse(missing.exists())
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "app-kek"
+            path.write_bytes(KEK)
+            os.chmod(path, 0o600)
+            self.assertEqual(_code(_wrap_aes, b"short", path), "invalid_aes_key")
+            try:
+                _wrap_aes(AES_KEY, pathlib.Path(directory) / "missing-kek")
+            except RegistryError as exc:
+                text = str(exc)
+                self.assertEqual(exc.code, "missing_kek")
+                self.assertNotIn(AES_KEY.decode(), text)
+                self.assertNotIn(AES_KEY.hex(), text)
+                self.assertNotIn(KEK.hex(), text)
+            else:
+                self.fail("expected RegistryError")
+
+    def test_registry_sources_do_not_embed_kek_or_decrypt_by_default(self):
+        sources = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in (REPO_ROOT / "app/backend/sjv_registry").glob("*.py")
+        )
+        self.assertNotIn("decrypt_meter_key", sources)
+        self.assertNotIn("/docker-data/infrastructure-sjv/secrets/app-kek", sources)
+        self.assertIn("load_kek", sources)
+        self.assertIn("encrypt_meter_key", sources)
+        collector = (REPO_ROOT / "app/collector/Dockerfile").read_text(encoding="utf-8")
+        self.assertNotIn("sjv_keys", collector)
+        self.assertNotIn("sjv_registry", collector)
+
+
+if __name__ == "__main__":
+    unittest.main()

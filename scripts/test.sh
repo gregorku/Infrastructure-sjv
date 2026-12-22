@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Runs the repository test suite. Recovery, ACK sweep and meter-key tests
-# build a temporary Dockerfile.test image from uv.lock. Other steps write
-# only to .test-tmp inside this checkout (removed afterwards).
+# Runs the repository test suite. Recovery, ACK sweep, meter-key and
+# registry unit tests build a temporary Dockerfile.test image from uv.lock.
+# Other steps write only to .test-tmp inside this checkout (removed afterwards).
 set -Eeuo pipefail
 shopt -s inherit_errexit
 unset SJV_TEST_BASE_DIR
@@ -118,9 +118,9 @@ run_ingest_contract_tests() {
         python3 "${REPO_ROOT}/app/backend/tests/test_ingest_contract.py"
 }
 
-# Recovery, ACK sweep and meter-key tests need psycopg or cryptography from
-# app/backend/uv.lock. They run in a temporary Dockerfile.test container.
-# Host python3 is not used for those imports.
+# Recovery, ACK sweep, meter-key and registry unit tests need psycopg or
+# cryptography from app/backend/uv.lock. They run in a temporary
+# Dockerfile.test container. Host python3 is not used for those imports.
 run_backend_unit_suite() {
     local header="$1" name="$2" suite="$3"
     print_header "${header}"
@@ -134,6 +134,10 @@ run_backend_unit_suite() {
 
 run_meter_key_tests() {
     run_backend_unit_suite "Meter key encryption" "meter key encryption tests" "meter-keys"
+}
+
+run_registry_unit_tests() {
+    run_backend_unit_suite "Meter registry unit tests" "meter registry unit tests" "registry"
 }
 
 run_recovery_unit_tests() {
@@ -181,6 +185,7 @@ main() {
     run_recovery_unit_tests
     run_ack_sweep_unit_tests
     run_meter_key_tests
+    run_registry_unit_tests
     local backend_unit_cleanup_ok=1
     if ! cleanup_backend_unit_image; then
         backend_unit_cleanup_ok=0
@@ -200,9 +205,9 @@ case "${1:---static}" in
     --static) main ;;
     --help)
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
-            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep and meter-key tests." \
+            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep, meter-key and registry unit tests." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
-            "Recovery, ACK sweep and meter-key tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
+            "Recovery, ACK sweep, meter-key and registry unit tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
             "That build may pull the pinned Python and uv images and locked wheels. Host uv and host Python packages are not installed." \
             "Those test images are removed afterwards. They are not installed into production containers."
         ;;

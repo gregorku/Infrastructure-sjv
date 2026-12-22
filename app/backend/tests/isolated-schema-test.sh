@@ -1286,7 +1286,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         run_in_test_image "${logfile}" python "tests/${name}"
@@ -1574,6 +1574,17 @@ migrate() {
     show_log "${TEST_ROOT}/r31-meter-registry-${database}.log"
     if [[ "${r31_meter_registry_status}" -ne 0 ]]; then
         exit "${r31_meter_registry_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/sjv-registry-db-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/sjv_registry_db_tests.py
+    local sjv_registry_db_status=$?
+    set -e
+    show_log "${TEST_ROOT}/sjv-registry-db-${database}.log"
+    if [[ "${sjv_registry_db_status}" -ne 0 ]]; then
+        exit "${sjv_registry_db_status}"
     fi
     set +e
     run_in_test_image "${TEST_ROOT}/building-entrances-${database}.log" \
