@@ -83,6 +83,12 @@ building_entrances = Table(
     Column("created_at", TZ, nullable=False, server_default=text("now()")),
     Column("updated_at", TZ, nullable=False, server_default=text("now()")),
     Column("deleted_at", TZ),
+    Column(
+        "has_apartment_assignment",
+        Boolean,
+        nullable=False,
+        server_default=text("false"),
+    ),
     CheckConstraint("btrim(entrance_number) <> ''", name="entrance_number"),
     Index("uq_building_entrances_number", "entrance_number", unique=True),
 )

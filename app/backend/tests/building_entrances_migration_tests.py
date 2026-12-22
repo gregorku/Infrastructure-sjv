@@ -12,11 +12,13 @@ import psycopg
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HEAD = "0032_building_entrances"
 FUNCTIONS = (
+    "sjv_lock_building_entrances",
     "sjv_apartments_identity_protect",
     "sjv_apartments_map_match",
     "sjv_apartment_entrance_map_protect",
     "sjv_apartment_entrance_map_match",
     "sjv_building_entrances_protect",
+    "sjv_apartments_mark_entrance_assigned",
     "sjv_apartment_child_lock",
     "sjv_map_apartment_entrance",
 )
@@ -658,6 +660,45 @@ def scenario_deferred_and_future_insert(conn):
     ).fetchone()[0]
     if matched != eid:
         fail("future cutover insert path did not keep entrance_id")
+
+    insert_number = f"ins-{uuid.uuid4().hex[:8]}"
+    insert_entrance = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (insert_number,),
+    ).fetchone()[0]
+    insert_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (insert_entrance,),
+    ).fetchone()[0]
+    if insert_flag:
+        fail("unused insert entrance already had has_apartment_assignment")
+    with conn.transaction():
+        insert_id = conn.execute(
+            """
+            INSERT INTO apartments (building_id, entrance_id, unit_number)
+            VALUES (%s, %s, '13b')
+            RETURNING id
+            """,
+            (building_id, insert_entrance),
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+            VALUES (%s, %s, 'insert-flag')
+            """,
+            (insert_id, insert_number),
+        )
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    insert_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (insert_entrance,),
+    ).fetchone()[0]
+    if not insert_flag:
+        fail("apartment insert with a valid entrance did not publish has_apartment_assignment")
     _, lone_id = seed_apartment(conn, "14")
     try:
         with conn.transaction():
@@ -691,6 +732,21 @@ def scenario_deferred_and_future_insert(conn):
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
 
+    rollback_number = f"rb-{uuid.uuid4().hex[:8]}"
+    rollback_entrance = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (rollback_number,),
+    ).fetchone()[0]
+    rollback_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (rollback_entrance,),
+    ).fetchone()[0]
+    if rollback_flag:
+        fail("unused rollback entrance already had has_apartment_assignment")
     rollback_unit = "16"
     try:
         with conn.transaction():
@@ -700,7 +756,7 @@ def scenario_deferred_and_future_insert(conn):
                 VALUES (%s, %s, %s)
                 RETURNING id
                 """,
-                (building_id, eid, rollback_unit),
+                (building_id, rollback_entrance, rollback_unit),
             ).fetchone()[0]
             conn.execute(
                 """
@@ -725,8 +781,12 @@ def scenario_deferred_and_future_insert(conn):
     leftover_map = conn.execute(
         "SELECT count(*) FROM apartment_entrance_map WHERE mapped_by = 'rollback'"
     ).fetchone()[0]
-    if leftover or leftover_map:
-        fail("failed future insert left apartment or map rows")
+    rollback_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (rollback_entrance,),
+    ).fetchone()[0]
+    if leftover or leftover_map or rollback_flag:
+        fail("failed future insert left apartment, map or assignment flag")
 
     deleted_entrance = conn.execute(
         """
@@ -793,11 +853,37 @@ def scenario_entrance_soft_delete(conn):
         (unused_id,),
     )
     unused_deleted = conn.execute(
-        "SELECT deleted_at IS NOT NULL FROM building_entrances WHERE id = %s",
+        """
+        SELECT deleted_at IS NOT NULL, has_apartment_assignment
+          FROM building_entrances
+         WHERE id = %s
+        """,
         (unused_id,),
+    ).fetchone()
+    if unused_deleted != (True, False):
+        fail(f"soft delete of an unused entrance left {unused_deleted}")
+
+    bare_id = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (f"flag-{uuid.uuid4().hex[:8]}",),
     ).fetchone()[0]
-    if not unused_deleted:
-        fail("soft delete of an unused entrance was not stored")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE building_entrances SET has_apartment_assignment = true WHERE id = %s",
+        "23514",
+        (bare_id,),
+    )
+    bare_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (bare_id,),
+    ).fetchone()[0]
+    if bare_flag:
+        fail("direct assignment flag write without an apartment left the flag true")
 
     _, apartment_id = seed_apartment(conn, "66")
     assigned_id = entrance_id(conn, "1275")
@@ -805,6 +891,25 @@ def scenario_entrance_soft_delete(conn):
         "SELECT sjv_map_apartment_entrance(%s, '1275', 'soft-delete', NULL)",
         (apartment_id,),
     )
+    assigned_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (assigned_id,),
+    ).fetchone()[0]
+    if not assigned_flag:
+        fail("mapping did not publish has_apartment_assignment on the entrance")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE building_entrances SET has_apartment_assignment = false WHERE id = %s",
+        "23514",
+        (assigned_id,),
+    )
+    cleared_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (assigned_id,),
+    ).fetchone()[0]
+    if not cleared_flag:
+        fail("rejected flag clear changed has_apartment_assignment")
     before = conn.execute(
         "SELECT deleted_at FROM building_entrances WHERE id = %s",
         (assigned_id,),
@@ -823,6 +928,277 @@ def scenario_entrance_soft_delete(conn):
     if after != before:
         fail(f"rejected entrance soft delete changed deleted_at from {before} to {after}")
     print("PASS entrance soft delete blocked while apartments are assigned")
+
+
+def seed_unused_entrance_and_apartment(conn, unit_number):
+    entrance_number = f"race-{uuid.uuid4().hex[:8]}"
+    entrance_row_id = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (entrance_number,),
+    ).fetchone()[0]
+    _, apartment_id = seed_apartment(conn, unit_number)
+    conn.commit()
+    return entrance_row_id, entrance_number, apartment_id
+
+
+def entrance_assignment_state(conn, entrance_row_id, apartment_id):
+    entrance = conn.execute(
+        "SELECT deleted_at IS NOT NULL FROM building_entrances WHERE id = %s",
+        (entrance_row_id,),
+    ).fetchone()[0]
+    apartment = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    mapped = conn.execute(
+        "SELECT count(*) FROM apartment_entrance_map WHERE apartment_id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    assigned = conn.execute(
+        "SELECT count(*) FROM apartments WHERE entrance_id = %s",
+        (entrance_row_id,),
+    ).fetchone()[0]
+    return entrance, apartment, mapped, assigned
+
+
+def run_mapping_first_then_soft_delete(conn):
+    label = "mapping-then-soft-delete"
+    entrance_row_id, entrance_number, apartment_id = seed_unused_entrance_and_apartment(
+        conn, "67"
+    )
+    mapped = threading.Event()
+    release_map = threading.Event()
+    delete_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    holder_pid = []
+    waiter_pid = []
+    errors = []
+    delete_state = []
+
+    def mapper():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, %s, 'race-map', NULL)",
+                    (apartment_id, entrance_number),
+                )
+                mapped.set()
+                if not release_map.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: mapping transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} mapping worker: {exc}")
+        finally:
+            holder_ready.set()
+            mapped.set()
+
+    def deleter():
+        try:
+            if not mapped.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: soft delete never saw the mapping lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                delete_started.set()
+                try:
+                    other.execute(
+                        "UPDATE building_entrances SET deleted_at = now() WHERE id = %s",
+                        (entrance_row_id,),
+                    )
+                    other.commit()
+                    delete_state.append("deleted")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    delete_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} soft delete worker: {exc}")
+        finally:
+            waiter_ready.set()
+            delete_started.set()
+
+    map_thread = threading.Thread(target=mapper, name=f"{label}-map")
+    delete_thread = threading.Thread(target=deleter, name=f"{label}-delete")
+    failed = False
+    try:
+        map_thread.start()
+        wait_for_event(mapped, label, "mapping did not acquire entrance locks")
+        delete_thread.start()
+        wait_for_event(delete_started, label, "soft delete did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.building_entrances",
+            "RowShareLock",
+            entrance_row_id,
+        )
+        if delete_state:
+            fail(f"{label}: soft delete finished while mapping still held the entrance lock")
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_map,
+            (map_thread, delete_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if delete_state != ["23514"]:
+        fail(f"{label}: soft delete after mapping ended as {delete_state}")
+    deleted, assigned_entrance, mapped_count, assigned_count = entrance_assignment_state(
+        conn, entrance_row_id, apartment_id
+    )
+    assigned_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (entrance_row_id,),
+    ).fetchone()[0]
+    if (
+        deleted
+        or assigned_entrance != entrance_row_id
+        or mapped_count != 1
+        or assigned_count != 1
+        or not assigned_flag
+    ):
+        fail(
+            f"{label} left deleted={deleted} entrance_id={assigned_entrance} "
+            f"map={mapped_count} assigned={assigned_count} flag={assigned_flag}"
+        )
+
+
+def run_soft_delete_first_then_mapping(conn):
+    label = "soft-delete-then-mapping"
+    entrance_row_id, entrance_number, apartment_id = seed_unused_entrance_and_apartment(
+        conn, "68"
+    )
+    deleted = threading.Event()
+    release_delete = threading.Event()
+    map_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    holder_pid = []
+    waiter_pid = []
+    errors = []
+    map_state = []
+
+    def deleter():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                other.execute(
+                    "UPDATE building_entrances SET deleted_at = now() WHERE id = %s",
+                    (entrance_row_id,),
+                )
+                deleted.set()
+                if not release_delete.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: soft delete transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} soft delete worker: {exc}")
+        finally:
+            holder_ready.set()
+            deleted.set()
+
+    def mapper():
+        try:
+            if not deleted.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: mapping never saw the soft delete lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                map_started.set()
+                try:
+                    other.execute(
+                        "SELECT sjv_map_apartment_entrance(%s, %s, 'race-delete', NULL)",
+                        (apartment_id, entrance_number),
+                    )
+                    other.commit()
+                    map_state.append("mapped")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    map_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} mapping worker: {exc}")
+        finally:
+            waiter_ready.set()
+            map_started.set()
+
+    delete_thread = threading.Thread(target=deleter, name=f"{label}-delete")
+    map_thread = threading.Thread(target=mapper, name=f"{label}-map")
+    failed = False
+    try:
+        delete_thread.start()
+        wait_for_event(deleted, label, "soft delete did not acquire the entrance lock")
+        map_thread.start()
+        wait_for_event(map_started, label, "mapping did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.building_entrances",
+            "RowExclusiveLock",
+            entrance_row_id,
+        )
+        if map_state:
+            fail(f"{label}: mapping finished while soft delete still held the entrance lock")
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_delete,
+            (delete_thread, map_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if map_state != ["23514"]:
+        fail(f"{label}: mapping after soft delete ended as {map_state}")
+    is_deleted, assigned_entrance, mapped_count, assigned_count = entrance_assignment_state(
+        conn, entrance_row_id, apartment_id
+    )
+    assigned_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (entrance_row_id,),
+    ).fetchone()[0]
+    if (
+        not is_deleted
+        or assigned_entrance is not None
+        or mapped_count != 0
+        or assigned_count != 0
+        or assigned_flag
+    ):
+        fail(
+            f"{label} left deleted={is_deleted} entrance_id={assigned_entrance} "
+            f"map={mapped_count} assigned={assigned_count} flag={assigned_flag}"
+        )
+
+
+def scenario_entrance_soft_delete_concurrency(conn):
+    run_mapping_first_then_soft_delete(conn)
+    run_soft_delete_first_then_mapping(conn)
+    print("PASS entrance soft delete serializes with apartment mapping")
 
 
 def scenario_direct_entrance_update(conn):
@@ -874,14 +1250,28 @@ def scenario_direct_entrance_update(conn):
         fail(f"failed direct UPDATE left state {wrong}")
 
     _, ok_id = seed_apartment(conn, "63")
-    correct = entrance_id(conn, "1275")
+    ok_number = f"upd-{uuid.uuid4().hex[:8]}"
+    correct = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (ok_number,),
+    ).fetchone()[0]
+    before_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (correct,),
+    ).fetchone()[0]
+    if before_flag:
+        fail("unused direct UPDATE entrance already had has_apartment_assignment")
     with conn.transaction():
         conn.execute(
             """
             INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
-            VALUES (%s, '1275', 'direct-ok')
+            VALUES (%s, %s, 'direct-ok')
             """,
-            (ok_id,),
+            (ok_id, ok_number),
         )
         conn.execute(
             "UPDATE apartments SET entrance_id = %s WHERE id = %s",
@@ -892,8 +1282,14 @@ def scenario_direct_entrance_update(conn):
         "SELECT entrance_id FROM apartments WHERE id = %s",
         (ok_id,),
     ).fetchone()[0]
+    update_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (correct,),
+    ).fetchone()[0]
     if filled != correct:
         fail("direct UPDATE with matching map did not fill entrance_id")
+    if not update_flag:
+        fail("direct UPDATE with matching map did not publish has_apartment_assignment")
     print("PASS direct UPDATE requires the matching map entrance")
 
 
@@ -919,6 +1315,13 @@ def scenario_grants(conn):
         "UPDATE apartments SET building_id = building_id WHERE id = %s",
         "42501",
         (apartment_id,),
+    )
+    expect_sqlstate(
+        conn,
+        "sjv_api",
+        "UPDATE building_entrances SET has_apartment_assignment = false "
+        "WHERE entrance_number = '1275'",
+        "42501",
     )
     for role in APP_ROLES:
         expect_sqlstate(
@@ -1224,6 +1627,132 @@ def scenario_opposite_apartment_mapping(conn):
     print("PASS opposite-order apartment mapping")
 
 
+def scenario_opposite_entrance_lock_order(conn):
+    first_number = f"oa-{uuid.uuid4().hex[:8]}"
+    second_number = f"ob-{uuid.uuid4().hex[:8]}"
+    first_entrance = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (first_number,),
+    ).fetchone()[0]
+    second_entrance = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (second_number,),
+    ).fetchone()[0]
+    _, first_apartment = seed_apartment(conn, "73")
+    _, second_apartment = seed_apartment(conn, "74")
+    conn.commit()
+
+    maps_ready = threading.Event()
+    release_updates = threading.Event()
+    ready_count = []
+    ready_lock = threading.Lock()
+    errors = []
+    outcomes = {}
+
+    def worker(label, apartment_id, map_number, entrance_row_id):
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                try:
+                    with other.transaction():
+                        other.execute(
+                            """
+                            INSERT INTO apartment_entrance_map (
+                                apartment_id, entrance_number, mapped_by
+                            )
+                            VALUES (%s, %s, %s)
+                            """,
+                            (apartment_id, map_number, label),
+                        )
+                        with ready_lock:
+                            ready_count.append(label)
+                            if len(ready_count) == 2:
+                                maps_ready.set()
+                        if not release_updates.wait(timeout=JOIN_TIMEOUT_S):
+                            raise RuntimeError(f"{label}: opposite entrance update was not released")
+                        other.execute(
+                            "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+                            (entrance_row_id, apartment_id),
+                        )
+                        other.execute("SET CONSTRAINTS ALL IMMEDIATE")
+                    outcomes[label] = "committed"
+                except psycopg.Error as exc:
+                    other.rollback()
+                    if exc.sqlstate == "40P01":
+                        errors.append(f"{label}: deadlock 40P01")
+                    outcomes[label] = exc.sqlstate
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label}: {exc}")
+            outcomes[label] = "fail"
+
+    first = threading.Thread(
+        target=worker,
+        args=("opp-ent-a", first_apartment, first_number, second_entrance),
+        name="opp-ent-a",
+    )
+    second = threading.Thread(
+        target=worker,
+        args=("opp-ent-b", second_apartment, second_number, first_entrance),
+        name="opp-ent-b",
+    )
+    failed = False
+    try:
+        first.start()
+        second.start()
+        wait_for_event(
+            maps_ready,
+            "opposite entrance order",
+            "both map inserts did not finish",
+        )
+        release_updates.set()
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_updates,
+            (first, second),
+            "opposite entrance order",
+            suppress_errors=failed,
+        )
+    if errors:
+        fail("opposite entrance order errors: " + "; ".join(errors))
+    if outcomes.get("opp-ent-a") != "23514" or outcomes.get("opp-ent-b") != "23514":
+        fail(f"opposite entrance order ended as {outcomes}")
+    leftover = conn.execute(
+        """
+        SELECT a.id, a.entrance_id, m.apartment_id
+          FROM apartments a
+          LEFT JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id IN (%s, %s)
+         ORDER BY a.id
+        """,
+        (first_apartment, second_apartment),
+    ).fetchall()
+    if len(leftover) != 2 or any(row[1] is not None or row[2] is not None for row in leftover):
+        fail(f"opposite entrance order left apartment state {leftover}")
+    flags = conn.execute(
+        """
+        SELECT id, has_apartment_assignment
+          FROM building_entrances
+         WHERE id IN (%s, %s)
+         ORDER BY id
+        """,
+        (first_entrance, second_entrance),
+    ).fetchall()
+    if flags != [(min(first_entrance, second_entrance), False), (max(first_entrance, second_entrance), False)]:
+        fail(f"opposite entrance order left assignment flags {flags}")
+    print("PASS opposite-order entrance locks")
+
+
 def scenario_lock_order(conn):
     _, apartment_id = seed_apartment(conn, "41")
     conn.commit()
@@ -1377,7 +1906,7 @@ def scenario_entrance_lock_order(conn):
     ).fetchone()
     if mapped != ("1276",):
         fail(f"mapping after entrance lock used {mapped}")
-    print("PASS mapping waits on building_entrances FOR SHARE")
+    print("PASS mapping waits on building_entrances FOR UPDATE")
 
 
 def insert_installation(conn, meter_id, apartment_id, user_id):
@@ -2016,8 +2545,10 @@ def main():
         conn.commit()
         scenario_concurrent_mapping(conn)
         scenario_opposite_apartment_mapping(conn)
+        scenario_opposite_entrance_lock_order(conn)
         scenario_lock_order(conn)
         scenario_entrance_lock_order(conn)
+        scenario_entrance_soft_delete_concurrency(conn)
         scenario_unit_number_concurrency(conn)
         scenario_apartment_move_concurrency(conn)
         print("PASS building_entrances_migration_tests")

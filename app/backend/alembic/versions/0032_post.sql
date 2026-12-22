@@ -7,6 +7,7 @@ CREATE TABLE public.building_entrances (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     deleted_at timestamptz,
+    has_apartment_assignment boolean NOT NULL DEFAULT false,
     CONSTRAINT pk_building_entrances PRIMARY KEY (id),
     CONSTRAINT ck_building_entrances_entrance_number
         CHECK (btrim(entrance_number) <> '')
@@ -45,6 +46,34 @@ CREATE TABLE public.apartment_entrance_map (
         CHECK (btrim(mapped_by) <> '')
 );
 
+CREATE FUNCTION public.sjv_lock_building_entrances(p_ids bigint[])
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    lock_id bigint;
+BEGIN
+    -- Callers discover every needed id first. Lock distinct rows by ascending id.
+    FOR lock_id IN
+        SELECT DISTINCT candidate
+          FROM unnest(p_ids) AS candidate
+         WHERE candidate IS NOT NULL
+         ORDER BY candidate
+    LOOP
+        PERFORM 1
+           FROM public.building_entrances
+          WHERE id = lock_id
+          FOR UPDATE;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'building_entrances.id % does not exist', lock_id
+                USING ERRCODE = 'foreign_key_violation';
+        END IF;
+    END LOOP;
+END;
+$$;
+
 CREATE FUNCTION public.sjv_apartments_identity_protect()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -53,6 +82,7 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     map_entrance text;
+    map_entrance_id bigint;
     entrance_number text;
     entrance_deleted timestamptz;
 BEGIN
@@ -62,11 +92,12 @@ BEGIN
     END IF;
 
     IF TG_OP = 'INSERT' AND NEW.entrance_id IS NOT NULL THEN
+        -- The apartment row is not visible to other sessions yet. A later map
+        -- insert locks every needed entrance again in ascending id order.
         SELECT e.deleted_at
           INTO entrance_deleted
           FROM public.building_entrances AS e
-         WHERE e.id = NEW.entrance_id
-         FOR SHARE OF e;
+         WHERE e.id = NEW.entrance_id;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'apartments.entrance_id does not exist'
                 USING ERRCODE = 'foreign_key_violation';
@@ -102,11 +133,23 @@ BEGIN
                 USING ERRCODE = 'check_violation';
         END IF;
 
+        SELECT e.id
+          INTO map_entrance_id
+          FROM public.building_entrances AS e
+         WHERE e.entrance_number = map_entrance;
+        IF map_entrance_id IS NULL THEN
+            RAISE EXCEPTION 'apartments.entrance_id map entrance is invalid'
+                USING ERRCODE = 'foreign_key_violation';
+        END IF;
+
+        PERFORM public.sjv_lock_building_entrances(
+            ARRAY[NEW.entrance_id, map_entrance_id]
+        );
+
         SELECT e.entrance_number, e.deleted_at
           INTO entrance_number, entrance_deleted
           FROM public.building_entrances AS e
-         WHERE e.id = NEW.entrance_id
-         FOR SHARE OF e;
+         WHERE e.id = NEW.entrance_id;
         IF entrance_number IS DISTINCT FROM map_entrance THEN
             RAISE EXCEPTION 'apartments.entrance_id does not match map'
                 USING ERRCODE = 'check_violation';
@@ -145,6 +188,7 @@ AS $$
 DECLARE
     current_entrance_id bigint;
     map_entrance text;
+    map_entrance_id bigint;
     entrance_number text;
     entrance_deleted timestamptz;
 BEGIN
@@ -167,11 +211,23 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
+    SELECT e.id
+      INTO map_entrance_id
+      FROM public.building_entrances AS e
+     WHERE e.entrance_number = map_entrance;
+    IF map_entrance_id IS NULL THEN
+        RAISE EXCEPTION 'apartments.entrance_id map entrance is invalid'
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    PERFORM public.sjv_lock_building_entrances(
+        ARRAY[current_entrance_id, map_entrance_id]
+    );
+
     SELECT e.entrance_number, e.deleted_at
       INTO entrance_number, entrance_deleted
       FROM public.building_entrances AS e
-     WHERE e.id = current_entrance_id
-     FOR SHARE OF e;
+     WHERE e.id = current_entrance_id;
     IF entrance_number IS DISTINCT FROM map_entrance THEN
         RAISE EXCEPTION 'apartments.entrance_id does not match map'
             USING ERRCODE = 'check_violation';
@@ -201,7 +257,7 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    -- Unified lock order: apartment, then entrance.
+    -- Unified lock order: apartment, then entrances by ascending id.
     -- Direct UPDATE already holds the apartment row before identity checks.
     SELECT a.entrance_id
       INTO apt_entrance_id
@@ -213,12 +269,29 @@ BEGIN
             USING ERRCODE = 'foreign_key_violation';
     END IF;
 
-    SELECT e.id, e.deleted_at
-      INTO found_entrance_id, entrance_deleted
+    SELECT e.id
+      INTO found_entrance_id
       FROM public.building_entrances AS e
-     WHERE e.entrance_number = NEW.entrance_number
-     FOR SHARE OF e;
+     WHERE e.entrance_number = NEW.entrance_number;
     IF found_entrance_id IS NULL THEN
+        RAISE EXCEPTION 'apartment_entrance_map entrance_number is invalid'
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    -- When entrance_id is still NULL, the later entrance_id write locks every
+    -- needed entrance in ascending id order. Lock now only when both ids are
+    -- already known in this statement.
+    IF apt_entrance_id IS NOT NULL THEN
+        PERFORM public.sjv_lock_building_entrances(
+            ARRAY[found_entrance_id, apt_entrance_id]
+        );
+    END IF;
+
+    SELECT e.deleted_at, e.entrance_number
+      INTO entrance_deleted, current_number
+      FROM public.building_entrances AS e
+     WHERE e.id = found_entrance_id;
+    IF current_number IS DISTINCT FROM NEW.entrance_number THEN
         RAISE EXCEPTION 'apartment_entrance_map entrance_number is invalid'
             USING ERRCODE = 'foreign_key_violation';
     END IF;
@@ -231,10 +304,18 @@ BEGIN
         SELECT e.entrance_number
           INTO current_number
           FROM public.building_entrances AS e
-         WHERE e.id = apt_entrance_id
-         FOR SHARE OF e;
+         WHERE e.id = apt_entrance_id;
         IF current_number IS DISTINCT FROM NEW.entrance_number THEN
             RAISE EXCEPTION 'apartment_entrance_map does not match apartments.entrance_id'
+                USING ERRCODE = 'check_violation';
+        END IF;
+
+        UPDATE public.building_entrances
+           SET has_apartment_assignment = true
+         WHERE id = apt_entrance_id
+           AND deleted_at IS NULL;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'apartment_entrance_map entrance is deleted'
                 USING ERRCODE = 'check_violation';
         END IF;
     END IF;
@@ -251,6 +332,7 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
     apt_entrance_id bigint;
+    map_entrance_id bigint;
     current_number text;
     entrance_deleted timestamptz;
 BEGIN
@@ -268,11 +350,23 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
+    SELECT e.id
+      INTO map_entrance_id
+      FROM public.building_entrances AS e
+     WHERE e.entrance_number = NEW.entrance_number;
+    IF map_entrance_id IS NULL THEN
+        RAISE EXCEPTION 'apartment_entrance_map entrance_number is invalid'
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    PERFORM public.sjv_lock_building_entrances(
+        ARRAY[apt_entrance_id, map_entrance_id]
+    );
+
     SELECT e.entrance_number, e.deleted_at
       INTO current_number, entrance_deleted
       FROM public.building_entrances AS e
-     WHERE e.id = apt_entrance_id
-     FOR SHARE OF e;
+     WHERE e.id = apt_entrance_id;
     IF current_number IS DISTINCT FROM NEW.entrance_number THEN
         RAISE EXCEPTION 'apartment_entrance_map does not match apartments.entrance_id'
             USING ERRCODE = 'check_violation';
@@ -292,6 +386,27 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+    -- Assignment may publish false -> true only after an apartment already
+    -- points at this entrance in the same transaction. Once the flag is true
+    -- it stays true, so a later owner UPDATE cannot clear it and then
+    -- soft-delete an entrance that apartments still use.
+    IF OLD.has_apartment_assignment
+       AND NEW.has_apartment_assignment IS DISTINCT FROM true THEN
+        RAISE EXCEPTION 'building_entrances.has_apartment_assignment cannot return to false'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NOT OLD.has_apartment_assignment
+       AND NEW.has_apartment_assignment THEN
+        IF NOT EXISTS (
+            SELECT 1
+              FROM public.apartments
+             WHERE entrance_id = OLD.id
+        ) THEN
+            RAISE EXCEPTION 'building_entrances.has_apartment_assignment requires an assigned apartment'
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+
     IF NEW.entrance_number IS DISTINCT FROM OLD.entrance_number THEN
         -- The UPDATE already holds the entrance row. Do not lock apartments
         -- here: mapping, direct UPDATE and deferred checks lock apartment
@@ -314,16 +429,47 @@ BEGIN
     END IF;
     -- Soft delete and any later change of a non-NULL deleted_at are refused
     -- while apartments still reference this entrance.
+    --
+    -- READ COMMITTED UPDATE sees a concurrently updated entrance row after
+    -- waiting, but it must not be assumed that later trigger queries refresh
+    -- their snapshot of apartments. Assignment therefore writes
+    -- has_apartment_assignment on this entrance row. After the wait, OLD is
+    -- the latest entrance version, so the flag is visible without reading
+    -- apartments. Lock order stays apartment then entrance.
     IF NEW.deleted_at IS NOT NULL
        AND NEW.deleted_at IS DISTINCT FROM OLD.deleted_at THEN
-        IF EXISTS (
-            SELECT 1 FROM public.apartments WHERE entrance_id = OLD.id
-        ) THEN
+        IF OLD.has_apartment_assignment THEN
             RAISE EXCEPTION 'building_entrances cannot be deleted while assigned to apartments'
                 USING ERRCODE = 'check_violation';
         END IF;
     END IF;
     RETURN NEW;
+END;
+$$;
+
+CREATE FUNCTION public.sjv_apartments_mark_entrance_assigned()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+    IF NEW.entrance_id IS NULL THEN
+        RETURN NULL;
+    END IF;
+
+    -- Apartment row is already locked by the INSERT/UPDATE. Take the
+    -- entrance lock second and publish the assignment on that row.
+    PERFORM public.sjv_lock_building_entrances(ARRAY[NEW.entrance_id]);
+    UPDATE public.building_entrances
+       SET has_apartment_assignment = true
+     WHERE id = NEW.entrance_id
+       AND deleted_at IS NULL;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'apartments.entrance_id refers to a deleted entrance'
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
 END;
 $$;
 
@@ -410,12 +556,23 @@ BEGIN
             USING ERRCODE = 'check_violation';
     END IF;
 
-    SELECT e.id, e.deleted_at
-      INTO found_entrance_id, entrance_deleted
+    SELECT e.id
+      INTO found_entrance_id
       FROM public.building_entrances AS e
-     WHERE e.entrance_number = p_entrance_number
-     FOR SHARE OF e;
+     WHERE e.entrance_number = p_entrance_number;
     IF found_entrance_id IS NULL THEN
+        RAISE EXCEPTION 'entrance_number % is invalid', p_entrance_number
+            USING ERRCODE = 'foreign_key_violation';
+    END IF;
+
+    PERFORM public.sjv_lock_building_entrances(ARRAY[found_entrance_id]);
+
+    SELECT e.deleted_at
+      INTO entrance_deleted
+      FROM public.building_entrances AS e
+     WHERE e.id = found_entrance_id
+       AND e.entrance_number = p_entrance_number;
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'entrance_number % is invalid', p_entrance_number
             USING ERRCODE = 'foreign_key_violation';
     END IF;
@@ -441,19 +598,23 @@ BEGIN
 END;
 $$;
 
+ALTER FUNCTION public.sjv_lock_building_entrances(bigint[]) OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_apartments_identity_protect() OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_apartments_map_match() OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_apartment_entrance_map_protect() OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_apartment_entrance_map_match() OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_building_entrances_protect() OWNER TO sjv_owner;
+ALTER FUNCTION public.sjv_apartments_mark_entrance_assigned() OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_apartment_child_lock() OWNER TO sjv_owner;
 ALTER FUNCTION public.sjv_map_apartment_entrance(bigint, text, text, text) OWNER TO sjv_owner;
 
+REVOKE ALL ON FUNCTION public.sjv_lock_building_entrances(bigint[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_apartments_identity_protect() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_apartments_map_match() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_apartment_entrance_map_protect() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_apartment_entrance_map_match() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_building_entrances_protect() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.sjv_apartments_mark_entrance_assigned() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_apartment_child_lock() FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.sjv_map_apartment_entrance(bigint, text, text, text) FROM PUBLIC;
 
@@ -478,6 +639,11 @@ AFTER INSERT ON public.apartment_entrance_map
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW
 EXECUTE FUNCTION public.sjv_apartment_entrance_map_match();
+
+CREATE TRIGGER trg_apartments_mark_entrance_assigned
+AFTER INSERT OR UPDATE OF entrance_id ON public.apartments
+FOR EACH ROW
+EXECUTE FUNCTION public.sjv_apartments_mark_entrance_assigned();
 
 CREATE TRIGGER trg_building_entrances_protect
 BEFORE UPDATE ON public.building_entrances
