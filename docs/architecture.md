@@ -60,6 +60,14 @@ import CSV ──► administrace ───────────────�
 sjv-worker: dekódování, timeout fragmentů, agregace, offline detekce, vyhodnocení alertů po COMMIT faktů (R41), odesílání e-mailů z `notifications`
 sjv-postgresql ── archive-push ──► repozitář pgBackRest (lokální disk)
 sjv-backup (restic 0.19.1, trvale) ──► wg1 ──► MikroTik doma (DNAT) ──► rest-server --append-only (domaPcServer)
+
+Diagnostický odběr MQTT Exploreru (mimo ingest, collector telegramy z této cesty nepřijímá):
+MQTT Explorer ──WireGuard──► 10.100.101.1:1883 ──DNAT──► 10.10.10.20:1883 ──► sjv-mosquitto :1883
+MQTT Explorer pouze odebírá telegramy z brokeru.
+Diagnostický host publish 10.10.10.20:1883 a síť sjv-mqtt jsou připravená konfigurace v aktuálním checkoutu.
+Nasazení této konfigurace na VPS zatím nebylo provedeno.
+Publikace přes sjv-mqtt a WireGuard DNAT/firewall zatím nebyly provozně ověřeny.
+Veřejná MQTT/TLS cesta ESP přes Traefik :8883 zůstává beze změny.
 ```
 
 Adaptér jen převede bajty na interní kontrakt z [data-ingestion.md](data-ingestion.md). Cesty ACRIOS na obrázku nejsou služby v Compose. UDP listener a klient Platform API se přidají až po PoC a po samostatném schválení portu. Do té doby nemají kontejner, port ani tajemství. Všechny cesty zapisují stejné tabulky.
@@ -103,7 +111,7 @@ Zásady:
 | `sjv-traefik` | `traefik` `v3.7.17` (tag i digest) | `sjv-proxy` (pevná IP), `sjv-internal` | `80`, `443`, `8883` (MQTT TLS), `8443` (jen `10.10.10.20`) | `traefik healthcheck --ping` |
 | `sjv-crowdsec` | `crowdsecurity/crowdsec` `v1.8.2` (tag i digest) | `sjv-internal`, `sjv-egress` | žádný | `cscli lapi status` na portu 8080 |
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
-| `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | `sjv-internal`, `sjv-mqtt-admin` | žádný (jen plain `1883` uvnitř Docker sítí) | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
+| `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | checkout: `sjv-internal`, `sjv-mqtt-admin`, `sjv-mqtt` | checkout: `1883` jen na `10.10.10.20`; na VPS zatím nenasazeno | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
 | `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
 | `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B, E2.4.2-C a E3 **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
@@ -148,14 +156,14 @@ V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefi
 | --- | --- | --- | --- |
 | `sjv-proxy` | ne | traefik, backend, web | HTTP/HTTPS a publikace MQTT TLS `:8883` na Traefiku. Odchozí provoz Traefiku kvůli ACME a stažení pluginu |
 | `sjv-internal` | ano | postgresql, mosquitto, collector, worker, backend, crowdsec, traefik | databáze, plain MQTT 1883, CrowdSec LAPI; Traefik sem předává MQTT po ukončení TLS |
-| `sjv-mqtt` | ne | (žádný člen po přechodu TLS na Traefik) | síť zůstává v layoutu R5; dříve sloužila k publikaci Mosquitto `:8883`, nyní nepoužitá |
+| `sjv-mqtt` | ne | mosquitto | checkout: samostatná neinterní síť pro publikaci diagnostického portu `10.10.10.20:1883`; Traefik, backend ani web na ní nejsou. Nasazení na VPS a provozní ověření publikace přes tuto síť zatím neproběhly |
 | `sjv-egress` | ne | crowdsec, worker, sjv-backup | odchozí provoz: CrowdSec hub, SMTP, rest-server |
 | `sjv-mqtt-admin` | ano | mosquitto, jednorázový správní kontejner `mqtt-users.sh` | Dynamic Security správa ESP účtů; PostgreSQL na této síti není |
 
 Proč jsou sítě oddělené:
 
 - Kontejner, který je jen na síti `internal: true`, nemůže publikovat port ani navázat odchozí spojení. Proto Traefik publikuje `80`/`443`/`8883` ze `sjv-proxy` a CrowdSec, worker a `sjv-backup` potřebují `sjv-egress`.
-- Mosquitto je na `sjv-internal` a `sjv-mqtt-admin` (žádný host port). Traefik a collector ho dosáhnou přes `sjv-internal` jako `sjv-mosquitto:1883`. Správa ESP účtů ho dosáhne jen přes `sjv-mqtt-admin`.
+- Zamýšlená izolace v aktuálním checkoutu: Mosquitto je na `sjv-internal`, `sjv-mqtt-admin` a `sjv-mqtt`. Traefik a collector ho dosáhnou přes `sjv-internal` jako `sjv-mosquitto:1883`. Správa ESP účtů ho dosáhne jen přes `sjv-mqtt-admin`. `sjv-mqtt` není interní, takže Docker na tomto hostiteli může publikovat `10.10.10.20:1883`. Samotné interní sítě publikaci portu neumožnily. Mosquitto touto změnou nesdílí Docker síť `sjv-proxy` s Traefikem, backendem ani webem. Traefik předává MQTT provoz do Mosquitta přes `sjv-internal` po ukončení TLS. Backend je na `sjv-internal` kvůli aplikačnímu provozu; veřejná MQTT cesta ESP MQTT přístup backendu nevyžaduje. Web je jen na `sjv-proxy` a k Mosquittu síťovou cestu nemá. Neinterní `sjv-mqtt` umožňuje odchozí konektivitu, kterou interní sítě nemají. Bind `10.10.10.20:1883` omezuje adresu publikace, nikoli zdrojové adresy klientů. Skutečné omezení na WireGuard musí zajistit firewall a DNAT VPS. Diagnostický host publish `10.10.10.20:1883` a síť `sjv-mqtt` jsou připravená konfigurace v aktuálním checkoutu. Nasazení této konfigurace na VPS zatím nebylo provedeno. Publikace přes `sjv-mqtt` a WireGuard DNAT/firewall zatím nebyly provozně ověřeny. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny.
 - PostgreSQL a collector jsou jen na `sjv-internal` a ven se nedostanou. Správní kontejner MQTT účtů na `sjv-internal` není.
 
 Projektové sítě v `.env` jsou `172.20.0.0/24`, `172.21.0.0/24`, `172.22.0.0/24`, `172.23.0.0/24` a `172.24.0.0/24`, každá s branou `.1`. Jsou uživatelské, takže `update-env.sh` existující hodnoty ponechá. `check-env.sh` odmítne překryv mezi nimi a s `10.10.10.0/24`, `10.100.101.0/24`, `10.110.110.0/24`, `10.120.120.0/24` a `172.17.0.0/16`.
@@ -184,7 +192,7 @@ Firmware ověřuje hostname a důvěřuje kořenovým CA ISRG Root X1 a X2 v akt
 
 ### Konfigurace Mosquitta
 
-Veřejné MQTT TLS ukončuje Traefik (rozhodnutí 5 nahrazeno / R40). Mosquitto poslouchá jen plain `1883` na `sjv-internal` a `sjv-mqtt-admin` a nemá přímou závislost na PostgreSQL. Image je `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine` s digestem v `.env.example`); pluginy v oficiálním Alpine image: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`. Compose: `compose/50-mosquitto.yml` + `configs/mosquitto/mosquitto.conf`; `deploy.sh` broker nespouští.
+Veřejné MQTT TLS ukončuje Traefik (rozhodnutí 5 nahrazeno / R40). V aktuálním checkoutu Mosquitto poslouchá jen plain `1883` na `sjv-internal`, `sjv-mqtt-admin` a `sjv-mqtt` a nemá přímou závislost na PostgreSQL. Diagnostický host publish je v checkoutu jen `10.10.10.20:1883`. Jde o připravenou konfiguraci v aktuálním checkoutu. Nasazení této konfigurace na VPS zatím nebylo provedeno. Publikace přes `sjv-mqtt` a WireGuard DNAT/firewall zatím nebyly provozně ověřeny. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny. Image je `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine` s digestem v `.env.example`); pluginy v oficiálním Alpine image: `/usr/lib/mosquitto_dynamic_security.so`, `/usr/lib/mosquitto_persist_sqlite.so`. Compose: `compose/50-mosquitto.yml` + `configs/mosquitto/mosquitto.conf`; `deploy.sh` broker nespouští.
 
 ```text
 per_listener_settings false
@@ -204,7 +212,7 @@ max_queued_messages <hodnota podle kapacity — otevřené>
 queue_qos0_messages false
 
 listener 1883
-# Docker sítě sjv-internal a sjv-mqtt-admin; host port se nepublikuje; dynsec autentizace platí i zde
+# Docker sítě sjv-internal, sjv-mqtt-admin a sjv-mqtt; host publish jen 10.10.10.20:1883; dynsec autentizace platí i zde
 ```
 
 - **Persistence (návrh):** SQLite plugin zapisuje `mosquitto.sqlite3` (za běhu i WAL/SHM) do `${DATA_DIR}/mosquitto/data` spolu s `dynamic-security.json`. Záloha musí respektovat konzistenci SQLite — nekopírovat jen hlavní DB soubor za běhu brokeru.

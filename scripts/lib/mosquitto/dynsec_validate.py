@@ -8,9 +8,13 @@ Contract sources:
 - Mosquitto 2.1.2 Dynamic Security plugin (acltype names, %u on pattern ACLs)
 
 Security model (M1.2a):
-- Exactly four roles with exact ACL allowlists.
+- Exactly four required roles with exact ACL allowlists.
+- Optional diagnostic role monitor-readonly with an exact read-only ACL.
 - Exactly one admin, one collector, one healthcheck client.
-- Every other client is an ESP device with exactly role esp-device.
+- Optional diagnostic client sjv-monitor with client ID mqtt-explorer-sjv-01.
+- The diagnostic role and client are both absent, or both present together.
+- Client sjv-monitor is never treated as an ESP device.
+- Every other non-operational client is an ESP device with exactly role esp-device.
 - --expect-user only checks operational usernames; it never weakens checks.
 """
 
@@ -44,7 +48,10 @@ ROLE_ESP = "esp-device"
 ROLE_COLLECTOR = "collector"
 ROLE_HEALTH = "healthcheck"
 ROLE_ADMIN = "dynsec-admin"
-ALLOWED_ROLES = frozenset({ROLE_ESP, ROLE_COLLECTOR, ROLE_HEALTH, ROLE_ADMIN})
+ROLE_MONITOR = "monitor-readonly"
+CLIENT_MONITOR = "sjv-monitor"
+CLIENTID_MONITOR = "mqtt-explorer-sjv-01"
+ALLOWED_ROLES = frozenset({ROLE_ESP, ROLE_COLLECTOR, ROLE_HEALTH, ROLE_ADMIN, ROLE_MONITOR})
 REQUIRED_ROLES = (ROLE_ESP, ROLE_COLLECTOR, ROLE_HEALTH, ROLE_ADMIN)
 
 STOCK_ROLE_NAMES = frozenset(
@@ -110,11 +117,20 @@ def _admin_acls() -> list[tuple[str, str]]:
     ]
 
 
+def _monitor_acls() -> list[tuple[str, str]]:
+    topic = "sjv/v1/dev/esp32-test/telegrams"
+    return [
+        ("subscribeLiteral", topic),
+        ("publishClientReceive", topic),
+    ]
+
+
 EXPECTED_ROLE_ACLS: dict[str, frozenset[tuple[str, str]]] = {
     ROLE_ESP: frozenset(_esp_acls()),
     ROLE_COLLECTOR: frozenset(_collector_acls()),
     ROLE_HEALTH: frozenset(_health_acls()),
     ROLE_ADMIN: frozenset(_admin_acls()),
+    ROLE_MONITOR: frozenset(_monitor_acls()),
 }
 
 
@@ -296,6 +312,23 @@ def _validate_roles(tree: dict[str, Any], errors: list[str]) -> dict[str, set[tu
         for item in sorted(extra):
             _err(errors, f"Role {required!r} has unexpected ACL {item[0]} {item[1]!r}.")
 
+    if ROLE_MONITOR in roles_out:
+        expected = EXPECTED_ROLE_ACLS[ROLE_MONITOR]
+        actual_allow = {(t, topic) for (t, topic, allow) in roles_out[ROLE_MONITOR] if allow}
+        actual_deny = {(t, topic) for (t, topic, allow) in roles_out[ROLE_MONITOR] if not allow}
+        if actual_deny:
+            _err(
+                errors,
+                f"Role {ROLE_MONITOR!r} must not contain deny ACL entries "
+                f"(defaults already deny): {sorted(actual_deny)!r}.",
+            )
+        missing = expected - actual_allow
+        extra = actual_allow - expected
+        for item in sorted(missing):
+            _err(errors, f"Role {ROLE_MONITOR!r} missing ACL {item[0]} {item[1]!r}.")
+        for item in sorted(extra):
+            _err(errors, f"Role {ROLE_MONITOR!r} has unexpected ACL {item[0]} {item[1]!r}.")
+
     return roles_out
 
 
@@ -432,8 +465,53 @@ def _validate_clients(
             if username in by_user:
                 operational_names.add(username)
 
+    monitor_occurrences = 0
+    for item in clients:
+        if isinstance(item, dict) and item.get("username") == CLIENT_MONITOR:
+            monitor_occurrences += 1
+
+    monitor_holders = _holders_of(by_user, ROLE_MONITOR)
+    diagnostic_present = (
+        ROLE_MONITOR in role_names
+        or monitor_occurrences > 0
+        or CLIENT_MONITOR in by_user
+        or bool(monitor_holders)
+    )
+    if diagnostic_present:
+        if ROLE_MONITOR not in role_names:
+            _err(errors, f"Diagnostic client requires role {ROLE_MONITOR!r}.")
+        if CLIENT_MONITOR not in by_user:
+            _err(errors, f"Role {ROLE_MONITOR!r} requires client {CLIENT_MONITOR!r}.")
+        if monitor_holders != [CLIENT_MONITOR]:
+            _err(
+                errors,
+                f"Role {ROLE_MONITOR!r} must be assigned only to {CLIENT_MONITOR!r}, "
+                f"got {monitor_holders!r}.",
+            )
+        if CLIENT_MONITOR in by_user:
+            assigned = by_user[CLIENT_MONITOR]["roles"]
+            if assigned != [ROLE_MONITOR]:
+                _err(
+                    errors,
+                    f"Client {CLIENT_MONITOR!r} must have exactly role {ROLE_MONITOR!r}, "
+                    f"got {assigned!r}.",
+                )
+            if ROLE_ESP in assigned:
+                _err(
+                    errors,
+                    f"Client {CLIENT_MONITOR!r} must not use role {ROLE_ESP!r}.",
+                )
+            clientid = by_user[CLIENT_MONITOR]["raw"].get("clientid")
+            if clientid != CLIENTID_MONITOR:
+                _err(
+                    errors,
+                    f"Client {CLIENT_MONITOR!r} must use client ID {CLIENTID_MONITOR!r}.",
+                )
+        # Reserved diagnostic username is never an ESP device, even when checks fail.
+        operational_names.add(CLIENT_MONITOR)
+
     for username, info in by_user.items():
-        if username in operational_names:
+        if username == CLIENT_MONITOR or username in operational_names:
             continue
         assigned = info["roles"]
         if not assigned:

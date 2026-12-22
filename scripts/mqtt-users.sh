@@ -31,7 +31,7 @@ usage() {
         "The admin container joins only sjv-mqtt-admin." \
         "Does not connect through the public MQTT endpoint :8883." \
         "Does not change roles, ACL, or the protected accounts sjv-admin," \
-        "sjv-collector and sjv-healthcheck." \
+        "sjv-collector, sjv-healthcheck and sjv-monitor." \
         "add and password print a generated password once." \
         "remove asks the administrator to type the username again." \
         "Not part of deploy.sh."
@@ -49,7 +49,7 @@ mqtt_users_protected_names() {
         "${RUNTIME_ENV[MQTT_ADMIN_USER]}" \
         "${RUNTIME_ENV[MQTT_COLLECTOR_USER]}" \
         "${RUNTIME_ENV[MQTT_HEALTHCHECK_USER]}" \
-        sjv-admin sjv-collector sjv-healthcheck
+        sjv-admin sjv-collector sjv-healthcheck sjv-monitor
 }
 
 mqtt_users_refuse_protected() {

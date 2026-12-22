@@ -10,7 +10,7 @@ Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11
 | 2 | Restic pro šifrované vzdálené zálohy | Snapshoty `daily` (celý repozitář pgBackRest, dumpy, soubory stacku) a `wal` (jen archiv WAL), viz [backup-strategy.md](backup-strategy.md) |
 | 3 | Push na append-only `rest-server` přes WireGuard | VPS zálohy zapisuje a čte, ale nemůže je mazat ani přepsat |
 | 4 | Další záložní kopie na domácím serveru je mimo rozsah projektu | Infrastructure-sjv ji nespravuje a její mechanismus není součástí projektové dokumentace |
-| 5 | MQTT TLS ukončené přímo v Mosquittu (**historický návrh; nahrazeno R40**) | Původně PEM z Traefik ACME do Mosquitta. **Aktuálně:** TLS na Traefiku `:8883`, Mosquitto jen plain `1883` na `sjv-internal` |
+| 5 | MQTT TLS ukončené přímo v Mosquittu (**historický návrh; nahrazeno R40**) | Původně PEM z Traefik ACME do Mosquitta. **Aktuálně:** TLS na Traefiku `:8883`, Mosquitto jen plain `1883`. Veřejný host publish portů `1883`/`8883` není povolen. Diagnostický plain MQTT port `1883` je výjimka publikovaná pouze na `10.10.10.20` a zamýšlená pro přístup přes WireGuard. Veřejná cesta ESP přes Traefik TLS `:8883` zůstává beze změny. |
 | 6 | Vlastní firmware ESP s frontou a aplikačním ACK | Zatím jen návrh v [firmware-design.md](firmware-design.md) |
 | 7 | Člen vidí historii jen za období svého členství v bytě | Přístup je oddělený od spotřeby, viz [database-design.md](database-design.md#historie-bytu-přístup-oddělený-od-spotřeby) |
 | 8 | Aktivní role `admin` a `member` | `board` a `technician` existují v datech jako nepřiřaditelné |
@@ -534,9 +534,9 @@ Schválený tok:
 1. Klient → `MQTT_HOSTNAME:8883` (TLS).
 2. Traefik entrypoint `mqtt`, TCP router `HostSNI(<MQTT_HOSTNAME>)`, TLS terminace (Let's Encrypt v `acme.json`).
 3. Traefik předá plain MQTT na `sjv-mosquitto:1883` přes `sjv-internal`.
-4. Mosquitto: `allow_anonymous false`, dynsec, ACL beze změny; žádný veřejný TLS listener, žádný host publish `1883`/`8883`, žádný mount `mosquitto/certs`.
+4. Mosquitto: `allow_anonymous false`, dynsec, ACL beze změny; žádný veřejný TLS listener, žádný veřejný host publish `1883`/`8883`, žádný mount `mosquitto/certs`. Diagnostický plain `1883` smí být publikovaný jen na `10.10.10.20` a dostupný přes WireGuard; to nemění veřejnou cestu ESP přes Traefik `:8883`.
 
-Dopady: odpadá `cert-sync.sh`, PEM preflight Mosquitta a HTTP router `mqtt-cert.yml` / `noop@internal`. Wire contract, topic namespace a oddělení MQTT identity od W-MBus se nemění. Síť `sjv-mqtt` po přesunu publikace `:8883` na Traefik nemá člena. Aktuální návrh R5 v checkoutu má pět sítí; `sjv-mqtt-admin` je interní síť pro správu ESP účtů a na VPS zatím není provozně ověřená.
+Dopady: odpadá `cert-sync.sh`, PEM preflight Mosquitta a HTTP router `mqtt-cert.yml` / `noop@internal`. Wire contract, topic namespace a oddělení MQTT identity od W-MBus se nemění. Síť `sjv-mqtt` po přesunu publikace `:8883` na Traefik zůstává neinterní a v checkoutu slouží jen k publikaci diagnostického `10.10.10.20:1883`. Mosquitto kvůli tomu není na `sjv-proxy`. Aktuální návrh R5 v checkoutu má pět sítí; `sjv-mqtt-admin` je interní síť pro správu ESP účtů a na VPS zatím není provozně ověřená.
 
 Znění R1–R39 a rozhodnutí 1–4, 6+ se nemění; rozhodnutí 5 je historický záznam s odkazem na R40.
 

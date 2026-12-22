@@ -54,7 +54,7 @@ Chybějící `python3` ukončí krok kontraktu ingestu chybou a text pojmenuje b
 - `update-env.sh` a `check-env.sh` volají `require_mountpoint` dřív, než sáhnou na `.env`. Bez mountpointu nic nezapíšou a nezaloží adresář.
 - `check-env.sh`: odmítne `example.com` a `mqtt.example.com` jako produkční domény a spolu s nimi ostatní chyby, práva 644 u `.env` i záloh, osiřelý `.env.tmp.*`, visící symlink `.env` v checkoutu a nebezpečný allowlist; přijme kompletní konfiguraci; nikdy nic nezmění a nevypíše tajemství.
 - Compose a konfigurace: v repozitáři není `docker.sock`, bouncer klíč není proměnná `.env`, gitová šablona admin portu nic nepublikuje. Image mají tag i digest podporované řady, plugin má verzi a sha256 katalogového zipu. `sjv-postgresql` je jen na `sjv-internal`, bez publikovaného portu, s `pg_isready`, checksums a rolemi bez superuser oprávnění. Členství `pgbackrest` v `pg_checkpoint`, `pg_read_all_settings` a `pg_read_all_stats` má `INHERIT TRUE`. Grant bez této volby test odmítne. Samostatně musí být `EXECUTE` na `pg_backup_start(text, boolean)`, `pg_backup_stop(boolean)`, `pg_create_restore_point(text)` a `pg_switch_wal()`. Jiná signatura nebo chybějící grant testem neprojde. Členství v `pg_checkpoint` toto `EXECUTE` nenahrazuje. `docker compose config` se spustí jen když je nainstalované Docker CLI.
-- Plán sítí bez Docker démona: `sjv-internal` a `sjv-mqtt-admin` jsou interní, cizí síť se nemění, překryv zastaví vytvoření, shodná označená síť se nezakládá znovu. Traefik není na `sjv-egress`, CrowdSec není na `sjv-proxy`. PostgreSQL není na `sjv-mqtt-admin`.
+- Plán sítí bez Docker démona: `sjv-internal` a `sjv-mqtt-admin` jsou interní, `sjv-mqtt` není interní, cizí síť se nemění, překryv zastaví vytvoření, shodná označená síť se nezakládá znovu. Traefik není na `sjv-egress`, CrowdSec není na `sjv-proxy`. PostgreSQL není na `sjv-mqtt-admin`. Mosquitto je na `sjv-internal`, `sjv-mqtt-admin` a `sjv-mqtt`, není na `sjv-proxy` ani `sjv-egress`, a diagnostický port publikuje jen jako `10.10.10.20:1883:1883`. Veřejný port `8883` Mosquitto nepublikuje. Jiná Compose služba `sjv-mqtt` nepoužívá.
 - `deploy.sh --render-only` v testovacím režimu vykreslí Traefik bez Docker provideru, s file providerem, allowlistem, limity rotace `traefik.log` a budoucími routami API a webu. Middleware bounceru chybí, dokud nevznikne soubor klíče s právy 600. Druhé vykreslení soubor nemění. `--render-only` nezaloží `access.log` a Docker nezavolá. Plný `deploy.sh` v testovacím režimu skončí před Dockerem. Jeho jediný Compose příkaz je `docker_compose up -d traefik crowdsec sjv-backup`, bez `--build` a bez PostgreSQL. `access.log` se v pořadí skriptu zakládá až po návratu `--render-only` a před tímto příkazem. Samostatná příprava chybějícího `access.log` založí prázdný soubor s právy 640, existující obsah nechá, symlink odmítne a na `/docker-data` nesáhne. `compose/30-backup.yml` a `compose/40-postgresql.yml` v `compose.yml` zůstávají.
 - Healthcheck CrowdSec v Compose je `cscli lapi status`. Traefik na něj dál čeká přes `service_healthy`.
 - `sjv-backup` je v `compose/30-backup.yml`, jen na `sjv-egress`, bez portu, s `pgbackrest/` a `preparations/` pouze pro čtení. `scripts/backup.sh` publikuje přípravu a denní snapshot vytváří výhradně plánovač. Testy ověřují validaci `current`, manifestu, ID, skutečných souborů, jedinečného tagu a dohledání snapshot ID i manifestu v snapshotu. Dále ověřují plán `wal`, zámky proti souběhu, zákaz `forget`, `prune` a vypnutí TLS, předání `--cacert`, nečinnost bez hesla REST serveru, přeskočení prázdného WAL archivu, heartbeat během dlouhé zálohy a ukončení procesu heartbeatu. Produkční repozitář se nekontaktuje. Sestavení image a `flock` uvnitř něj se spustí jen když je k dispozici Docker nebo Podman.
@@ -149,6 +149,28 @@ Již provedené provozní ověření 21. 12. 2026 na testovacím VPS:
 5. PUBLISH do cizího `sjv/v1/dev/esp32-1/status` se nesmí hodnotit jen podle PUBACK. U MQTT 3.1.1 může broker po ACL odmítnutí zprávu zahodit a PUBACK přesto potvrdit. Negativní PUBLISH je úspěšný jen tehdy, když autorizovaný pozorovatel cizí payload nedoručí.
 
 Pozorovatel při ověření 21. 12. 2026 použil účet `sjv-collector`, Client ID `acl-observer-test` a MQTT 3.1.1. Měl povolený odběr `sjv/v1/dev/esp32-test/status` i `sjv/v1/dev/esp32-1/status`. Zaznamenal jen `DELIVERED: sjv/v1/dev/esp32-test/status b'ACL-OWN-20261221'`. Payload `ACL-FOREIGN-20261221` nedorazil. Produkční collector se při takovém ověření neodpojuje a nerestartuje. Heslo se do výstupu ani dokumentace nezapisuje. Tento výsledek není automatizovaný test repozitáře a není dokončením collectoru, ESP provisioning ani E2E.
+
+## Diagnostický MQTT přístup přes WireGuard
+
+Tato kontrola není součástí `./scripts/test.sh`. Compose v checkoutu publikuje Mosquitto jen jako `10.10.10.20:1883` a připojuje `sjv-mqtt` vedle `sjv-internal` a `sjv-mqtt-admin`. Mosquitto není na `sjv-proxy`. Bind omezuje adresu publikace, ne zdroj klienta. Veřejný Traefik `:8883` zůstává. Ověření síťového firewallu a DNAT je oddělené od ověření MQTT ACL. Samotné připojení MQTT Exploreru nedokazuje správné omezení všech síťových cest.
+
+Ruční provozní kontrola MQTT ACL po nasazení Compose a po vytvoření účtu:
+
+1. MQTT Explorer: host `10.100.101.1`, port `1883`, MQTT bez TLS, username `sjv-monitor`, Client ID `mqtt-explorer-sjv-01`, topic `sjv/v1/dev/esp32-test/telegrams`.
+2. ESP32 zůstává připojené jako `esp32-test`.
+3. `getRole monitor-readonly` ukáže jen `subscribeLiteral` a `publishClientReceive` pro tento topic.
+4. Publikace účtem `sjv-monitor` se nesmí dostat k odběrateli. PUBACK sám o sobě nestačí.
+5. Odběr jiného topicu musí být odmítnutý.
+
+Ruční provozní kontrola síťového firewallu a DNAT, oddělená od MQTT ACL:
+
+1. Provoz na diagnostický port `1883` přichází přes WireGuard rozhraní `wg1`.
+2. Zdrojová adresa je ze sítě `10.100.101.0/24`.
+3. Přístup na TCP `1883` přes veřejné rozhraní `ens3` je odmítnut.
+4. Ostatní přístupové cesty k portu `1883` nejsou povolené.
+5. DNAT `10.100.101.1:1883` na `10.10.10.20:1883` je samostatná síťová kontrola. Úspěšné MQTT přihlášení Exploreru tuto kontrolu nenahrazuje.
+
+Heslo se do výstupu ani dokumentace nezapisuje. DNAT a firewall VPS tento repozitář neprovádí.
 
 ## Izolovaný test MQTT collectoru
 

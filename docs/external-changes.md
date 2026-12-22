@@ -17,6 +17,7 @@ Podle [R42](decisions.md) je aktuální VPS s kontejnerem `sjv-monitoring` **tes
 | E5 | MikroTik doma | DNAT z WireGuardu na `rest-server`, vypnutá pravidla pro obnovovací instanci | vzdálené zálohy, obnova |
 | E6 | domaPcServer | domácí `rest-server`, obnovovací instance, firewall, síťové propojení, správa vzdáleného restic repozitáře, `forget` a `prune`, kontrola a monitoring vzdálené restic kopie | vzdálené zálohy, obnova |
 | E7 | SMTP | Účet pro odesílání | alarmy, pozvánky |
+| E8 | VPS (NixOS, nftables, WireGuard) | DNAT `10.100.101.1:1883` → `10.10.10.20:1883`; povolení pouze přes `wg1` ze zdrojové sítě `10.100.101.0/24`; zákaz veřejného přístupu přes `ens3` | diagnostický MQTT Explorer |
 
 ## E1: Incus kontejner na VPS
 
@@ -91,6 +92,23 @@ Do seznamu `public` (cíl uvnitř Incus kontejneru je Traefik, ne Mosquitto — 
 - DNAT zachová skutečnou IP klienta směrem k Traefiku. Mosquitto po TLS terminaci typicky vidí IP Traefiku (bez PROXY protocolu na MQTT entrypointu).
 - Rollback: odebrat položku a `nixos-rebuild switch`.
 - Změny NixOS/nftables jsou mimo tento checkout; zde jen popis očekávaného cíle.
+
+## E8: Diagnostický MQTT přes WireGuard
+
+E8 je požadavek na externí změnu VPS. Není to již potvrzené ani realizované firewallové a DNAT nastavení. Tento repozitář DNAT ani firewall VPS nemění. Compose publikuje Mosquitto jen jako `10.10.10.20:1883` přes neinterní síť `sjv-mqtt`. Bind na tuto adresu omezuje jen místo publikace, nikoli zdrojové adresy klientů. Skutečné omezení na WireGuard musí zajistit firewall a DNAT VPS. Realizaci je nutné následně provozně ověřit.
+
+Očekávaná cesta: MQTT Explorer → WireGuard → `10.100.101.1:1883` → DNAT na VPS → `10.10.10.20:1883`.
+
+Požadavky mimo Compose, dosud nepotvrzené a nerealizované:
+
+- DNAT `10.100.101.1:1883` na `10.10.10.20:1883`,
+- firewall povolí diagnostický TCP port `1883` pouze při vstupu přes WireGuard rozhraní `wg1`,
+- zdrojová síť musí být `10.100.101.0/24`,
+- veřejné rozhraní `ens3` nesmí port `1883` přijímat ani přesměrovávat,
+- ostatní přístupové cesty k diagnostickému portu mají být standardně zakázány, pokud nejsou samostatně výslovně schváleny,
+- veřejný DNAT `8883` zůstává beze změny. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` se tím nemění.
+
+Port `1883` je na MQTT vrstvě nešifrovaný. Heslo diagnostického účtu se do tohoto dokumentu nezapisuje.
 
 ## E5: MikroTik doma
 

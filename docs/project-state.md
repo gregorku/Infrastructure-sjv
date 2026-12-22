@@ -361,7 +361,7 @@ Detail: [architecture.md](architecture.md).
 | `scripts/backup.sh` příprava (kód) | HOTOVO | Offline OTESTOVÁNO; VPS `current` chyběl dle reportu 2. 12. |
 | `init-backup.sh` | HOTOVO | Oddělené od deploy; offline pokrytí |
 | PostgreSQL Compose + Dockerfile | NASAZENO na testovacím VPS · **running · healthy** | Doložení 20. 12. 2026. `deploy.sh` PostgreSQL nespouští. Historický report 15. 12.: tehdy neběžel |
-| Mosquitto + veřejný MQTT/TLS | NASAZENO · K4 healthcheck OTESTOVÁNO | Interní 1883; Traefik `:8883`; TLS+Dynsec `sjv-healthcheck` OK; ESP/collector/E2E **ne** |
+| Mosquitto + veřejný MQTT/TLS | NASAZENO · K4 healthcheck OTESTOVÁNO | Checkout: plain 1883, diagnostický publish `10.10.10.20:1883`, sítě `sjv-internal`/`sjv-mqtt-admin`/`sjv-mqtt`. Mosquitto není na `sjv-proxy`. Traefik `:8883`; TLS+Dynsec `sjv-healthcheck` OK; ESP/collector/E2E **ne**. Diagnostický účet, publikace přes `sjv-mqtt` a WireGuard DNAT tento zápis na VPS neověřoval |
 | Alembic 0001–0018 + `sjv_ingest` / `sjv_keys` | HOTOVO · R31 v `f792256` | Head `0018_close_meter_day_select` |
 | Ingest unit testy | OTESTOVÁNO | `test.sh` (static) 2026-12-03 |
 | Izolovaný schema IT (head 0011) | NEOVĚŘENO | Harness + M3 suite připraveny; Docker chybí v tomto checkoutu |

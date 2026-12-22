@@ -60,6 +60,26 @@ test_dynsec_validator() {
         dynsec_validate "${DYNSEC_FIX}/valid_with_esp.json"
     t_expect_ok "valid configuration accepts expected usernames" \
         dynsec_validate "${DYNSEC_FIX}/valid.json" "${dynsec_expect_users[@]}"
+    t_expect_ok "original configuration without diagnostic role and account passes" \
+        dynsec_validate "${DYNSEC_FIX}/valid.json"
+    t_expect_ok "valid configuration with monitor-readonly and sjv-monitor passes" \
+        dynsec_validate "${DYNSEC_FIX}/valid_with_monitor.json"
+    t_expect_fail "monitor role missing ACL is rejected" "missing ACL" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_missing_acl.json"
+    t_expect_fail "monitor role extra ACL is rejected" "unexpected ACL" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_extra_acl.json"
+    t_expect_fail "monitor role assigned to another client is rejected" "must be assigned only to" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_role_other_client.json"
+    t_expect_fail "monitor account with an extra role is rejected" "must have exactly role 'monitor-readonly'" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_extra_role.json"
+    t_expect_fail "monitor account with wrong client ID is rejected" "must use client ID" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_wrong_clientid.json"
+    t_expect_fail "monitor account without the expected role is rejected" "must have exactly role 'monitor-readonly'" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_missing_role.json"
+    t_expect_fail "monitor role deny ACL is rejected" "must not contain deny ACL entries" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_deny_acl.json"
+    t_expect_fail "reserved monitor client with only esp-device is rejected" "must not use role 'esp-device'" \
+        dynsec_validate "${DYNSEC_FIX}/monitor_as_esp_device.json"
 
     missing="${T_RUN_DIR}/dynsec-missing.json"
     t_expect_fail "missing file is rejected" "Missing file" \

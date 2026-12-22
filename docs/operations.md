@@ -109,7 +109,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
       docker compose up -d sjv-mosquitto
       ```
 
-      Healthcheck Compose: odběr `$SYS/broker/version` na interním `1883` účtem healthcheck. Ověřený běh 16. 12. 2026 na VPS: kontejner `healthy`, Mosquitto 2.1.2, pluginy Dynamic Security + SQLite persistence načteny, účet healthcheck se opakovaně přihlásil, listener jen `1883` na `sjv-internal`.
+      Healthcheck Compose: odběr `$SYS/broker/version` na interním `1883` účtem healthcheck. Ověřený běh 16. 12. 2026 na VPS: kontejner `healthy`, Mosquitto 2.1.2, pluginy Dynamic Security + SQLite persistence načteny, účet healthcheck se opakovaně přihlásil. Tehdy historicky ověřený stav listeneru byl jen `1883` na `sjv-internal`. Aktuální Compose navíc připojuje `sjv-mqtt` a publikuje diagnostický port jen jako `10.10.10.20:1883`. Mosquitto není na `sjv-proxy`. Veřejný přístup ESP zůstává Traefik `:8883`.
    6. ESP účty: později po jednom (`devices.code`); ne hromadně. Provisioning tooling zatím chybí.
    7. **Veřejný MQTT/TLS (K4, 16. 12. 2026) — ověřeno v uvedeném rozsahu:**
       1. Runtime: změnit jen `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (záloha `.env` před zápisem; obsah do docs nepatří; práva 600 root:root).
@@ -118,6 +118,77 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
       4. Externí stroj `testovaci`: OpenSSL na `sjv-mqtt.serveftp.org:8883` (TLS 1.3, CN shoda, Verification OK).
       5. MQTT účtem healthcheck: CONNECT + SUBSCRIBE `$SYS/broker/version` → verze brokeru; negativní MQTT 5 SUB/PUB mimo ACL → reason `0x87` (Not authorized).
       6. **Neověřeno K4 (16. 12. 2026):** ESP32, ESP ACL v provozu, ingest telegramů, provozní collector/ACK, E2E rádio→DB. Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
+
+## Diagnostický MQTT přístup
+
+Účel: MQTT Explorer na administračním notebooku čte topic `sjv/v1/dev/esp32-test/telegrams` bez veřejné MQTT/TLS cesty přes Traefik. ESP32 zůstává připojené vlastním Client ID `esp32-test` přes `:8883`.
+
+Cesta spojení:
+
+```text
+MQTT Explorer → WireGuard → 10.100.101.1:1883 → DNAT na VPS → 10.10.10.20:1883 → Docker → Mosquitto
+```
+
+Veřejný MQTT/TLS přístup ESP je `MQTT_HOSTNAME:8883` a končí v Traefiku. Diagnostická cesta je plain MQTT `1883` a smí jít jen přes WireGuard. Projekt Infrastructure-sjv DNAT ani firewall VPS nespravuje. Předpoklad mimo Compose, sladěný s E8: DNAT `10.100.101.1:1883` na `10.10.10.20:1883`; firewall povolí diagnostický TCP port `1883` pouze při vstupu přes WireGuard rozhraní `wg1`; zdrojová síť musí být `10.100.101.0/24`; veřejné rozhraní `ens3` nesmí port `1883` přijímat ani přesměrovávat; ostatní přístupové cesty k diagnostickému portu mají být standardně zakázány, pokud nejsou samostatně výslovně schváleny; veřejný DNAT `8883` zůstává beze změny. Dostupnost přes WireGuard zatím není provozně ověřena a vyžaduje kontrolu vstupního rozhraní `wg1`, zdrojové sítě a zákazu přístupu z `ens3`. Viz [external-changes.md](external-changes.md#e8-diagnostický-mqtt-přes-wireguard).
+
+Checkout připravuje Compose tak, aby publikoval jen `10.10.10.20:1883:1883`. Mosquitto zůstává na `sjv-internal` a `sjv-mqtt-admin` a je připojené k `sjv-mqtt`, protože Docker na tomto serveru port z čistě interních sítí nepublikoval. `sjv-mqtt` je samostatná neinterní síť jen pro tuto publikaci. Mosquitto není na `sjv-proxy`, takže s Traefikem, backendem ani webem tuto síť nesdílí. Neinterní síť umožňuje odchozí konektivitu, kterou interní sítě nemají. Bind `10.10.10.20:1883` omezuje adresu publikace, nikoli zdrojové adresy klientů. Skutečné omezení na WireGuard musí zajistit firewall a DNAT VPS podle E8: vstup jen přes `wg1`, zdrojová síť `10.100.101.0/24` a zákaz příjmu i přesměrování `1883` na `ens3`. Traefik a collector dál používají `sjv-mosquitto:1883` na `sjv-internal`. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny.
+
+Tyto čtyři stavy se nesmějí zaměnit:
+
+- změna v checkoutu: Compose a dokumentace jsou v pracovním stromu;
+- nasazení Compose: samostatný krok na VPS, tento zápis ho neprovádí;
+- ověření publikace portu přes `sjv-mqtt`: samostatná provozní kontrola, dosud neprovedená tímto zápisem;
+- ověření WireGuard DNAT a firewallu: samostatná kontrola mimo tento repozitář, dosud neprovedená tímto zápisem.
+
+Žádný z těchto provozních kroků tento dokument neoznačuje za ověřený.
+
+Dynamická konfigurace je v `/docker-data/infrastructure-sjv/mosquitto/data/dynamic-security.json`. Existující uživatele a role tento postup nepřepisuje. Bootstrap `init-mosquitto-dynsec.sh` účet `sjv-monitor` nezakládá.
+
+Admin údaje se načtou na hostiteli ze souboru runtime `.env` příkazy `set -a`, `. /docker-data/stacks/infrastructure-sjv/.env` a `set +a`. Tím se `MQTT_ADMIN_USER` a `MQTT_ADMIN_PASSWORD` stanou proměnnými prostředí hostitele. Do kontejneru se předají přes `docker exec -e MQTT_ADMIN_USER -e MQTT_ADMIN_PASSWORD`, tedy jako prostředí procesu v kontejneru, ne jako literál v dokumentaci. Uvnitř kontejneru `mosquitto_ctrl` dostane jméno přes `-u "$MQTT_ADMIN_USER"` a heslo přes `-P "$MQTT_ADMIN_PASSWORD"`. Přepínač `-P` předá heslo jako argument procesu `mosquitto_ctrl`, takže heslo je v argv tohoto procesu uvnitř kontejneru. Heslo se nevypisuje a do dokumentace ani do Gitu se nezapisuje. Nepoužívej `set -x`, protože by shell vypsal expandované hodnoty včetně hesla. `createClient` se spouští bez `-p`, takže nové heslo účtu `sjv-monitor` se zadá interaktivně.
+
+Příkazy na hostiteli Incus kontejneru `sjv-monitoring`:
+
+```bash
+set -a
+. /docker-data/stacks/infrastructure-sjv/.env
+set +a
+docker exec -it \
+  -e MQTT_ADMIN_USER \
+  -e MQTT_ADMIN_PASSWORD \
+  sjv-mosquitto \
+  sh
+```
+
+Příkazy uvnitř kontejneru `sjv-mosquitto`:
+
+```bash
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec createRole monitor-readonly
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec addRoleACL monitor-readonly subscribeLiteral sjv/v1/dev/esp32-test/telegrams allow
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec addRoleACL monitor-readonly publishClientReceive sjv/v1/dev/esp32-test/telegrams allow
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec createClient sjv-monitor -i mqtt-explorer-sjv-01
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec addClientRole sjv-monitor monitor-readonly
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec getRole monitor-readonly
+mosquitto_ctrl -h 127.0.0.1 -p 1883 -u "$MQTT_ADMIN_USER" -P "$MQTT_ADMIN_PASSWORD" dynsec getClient sjv-monitor
+exit
+```
+
+Po `createClient` zadej nové heslo účtu `sjv-monitor` na výzvu. Admin heslo se znovu nezadává, protože je v `-P`. Po návratu na hostitele spusť `unset MQTT_ADMIN_USER MQTT_ADMIN_PASSWORD`.
+
+`getRole` musí ukázat jen ty dvě ACL. `getClient` musí ukázat username `sjv-monitor`, Client ID `mqtt-explorer-sjv-01` a roli `monitor-readonly`.
+
+MQTT Explorer:
+
+- Host: `10.100.101.1`
+- Port: `1883`
+- Protocol: MQTT
+- TLS: vypnuto
+- Username: `sjv-monitor`
+- Client ID: `mqtt-explorer-sjv-01`
+- Topic: `sjv/v1/dev/esp32-test/telegrams`
+
+Negativní kontrola: účet smí zprávy jen přijímat. Publikace `sjv-monitor` na stejný topic se nesmí dostat k odběrateli. U MQTT 3.1.1 samotný PUBACK doručení nedokazuje, proto se kontroluje skutečné doručení autorizovaným pozorovatelem. Odběr jiného topicu musí selhat.
+
+Obnova: po znovuvytvoření kontejneru Compose znovu připojí sítě a publikuje `10.10.10.20:1883`. Persistentní `dynamic-security.json` zachová účet, pokud datový adresář zůstal. Při nové instalaci nejdřív bootstrap provozních účtů a start Mosquitta, potom výše uvedený postup `sjv-monitor`. DNAT a firewall na VPS se obnovují mimo tento repozitář. Heslo účtu se z Gitu neobnovuje.
 
 Opakované spuštění je bezpečné. Pokud se nic nezměnilo, soubory se nepřepisují a nevzniká záloha. `reload.sh` volá stejný `deploy.sh`. V testovacím režimu `deploy.sh` bez `--render-only` skončí chybou a Docker nezavolá.
 
@@ -168,7 +239,7 @@ Proměnné, které v `.env` jsou, ale politika je nezná, se nemažou. Přesunou
 
 ## Sítě a bouncer
 
-`deploy.sh` před vytvořením sítě zkontroluje, že nekoliduje s už existující sítí Dockeru. Síť, kterou projekt nezaložil, se nepřepisuje. `sjv-internal` a `sjv-mqtt-admin` jsou interní. `sjv-proxy`, `sjv-mqtt` a `sjv-egress` interní nejsou, protože Traefik potřebuje ACME, stažení pluginu a publikaci portů včetně MQTT `:8883`, a CrowdSec hub potřebuje egress. Síť `sjv-mqtt` zůstává v layoutu R5, po R40 bez člena. `sjv-mqtt-admin` slouží jen správě ESP MQTT účtů a Mosquittu; PostgreSQL na ni nepatří.
+`deploy.sh` před vytvořením sítě zkontroluje, že nekoliduje s už existující sítí Dockeru. Síť, kterou projekt nezaložil, se nepřepisuje. `sjv-internal` a `sjv-mqtt-admin` jsou interní. `sjv-proxy`, `sjv-mqtt` a `sjv-egress` interní nejsou, protože Traefik potřebuje ACME, stažení pluginu a publikaci portů včetně MQTT `:8883`, Mosquitto potřebuje `sjv-mqtt` k publikaci diagnostického `10.10.10.20:1883`, a CrowdSec hub potřebuje egress. `sjv-mqtt` je samostatná neinterní síť bez Traefiku, backendu a webu. `sjv-mqtt-admin` slouží jen správě ESP MQTT účtů a Mosquittu; PostgreSQL na ni nepatří.
 
 Bouncer klíč není v `.env` ani v Gitu. Vznikne až v běžícím CrowdSec a uloží se do `/docker-data/infrastructure-sjv/traefik/crowdsec/BOUNCER_KEY_sjv-traefik`. Do prvního `post-deploy.sh` Traefik middleware bounceru nemá. `post-deploy.sh` maže jen bouncer jména `sjv-traefik`.
 

@@ -78,7 +78,7 @@
   - aktivace: `./scripts/mqtt-users.sh enable esp32-test` — povolí jen existující ESP účet a ověří stav.
   - heslo: `./scripts/mqtt-users.sh password esp32-test` — nové heslo jen cílového ESP klienta, zobrazené jednou.
   - odstranění: `./scripts/mqtt-users.sh remove esp32-test` — vyžaduje znovu opsat uživatelské jméno, před smazáním ověří roli `esp-device` a po operaci ověří, že účet neexistuje.
-  - chráněné účty `sjv-admin`, `sjv-collector` a `sjv-healthcheck` nástroj nemění ani neodstraní. Nesmí přidělit `dynsec-admin` ani `collector`, měnit ACL ani vytvářet role.
+  - chráněné účty `sjv-admin`, `sjv-collector`, `sjv-healthcheck` a `sjv-monitor` nástroj nemění ani neodstraní. Nesmí přidělit `dynsec-admin` ani `collector`, měnit ACL ani vytvářet role. Diagnostický účet `sjv-monitor` se nezakládá přes `mqtt-users.sh`.
   - vygenerované heslo se neukládá do Git checkoutu ani do runtime `.env`. Admin heslo není v argv, Docker `-e`, logu ani v prostředí collectoru.
 - **Odvolání:** `POST /admin/devices/{id}/revoke` (aplikační API zatím PLÁNOVÁNO)
   1. vypne klienta v dynsec, broker ho odpojí,
@@ -87,7 +87,8 @@
 
   Zprávy, které po odvolání ještě dorazí přes HTTPS, se odmítnou.
 - **Rotace:** nové údaje se založí dřív, než se staré zruší. Obě sady platí po krátkou přechodnou dobu.
-- **TLS:** Veřejné MQTT jen na 8883 s TLS ≥ 1.2 ukončeným v **Traefiku** (R40; rozhodnutí 5 / TLS v Mosquittu je nahrazené). Mosquitto listener 1883 je na `sjv-internal` a `sjv-mqtt-admin` (bez host publish). Dynsec a ACL platí beze změny. U vlastního ESP je autentizace jméno a heslo. Další metody řeší část [Koncentrátory a příjem](#koncentrátory-a-příjem).
+- **TLS:** Veřejné MQTT jen na 8883 s TLS ≥ 1.2 ukončeným v **Traefiku** (R40; rozhodnutí 5 / TLS v Mosquittu je nahrazené). Mosquitto listener 1883 zůstává plain. Diagnostický host publish je v checkoutu jen `10.10.10.20:1883`, ne veřejné rozhraní. Jde o připravenou konfiguraci v aktuálním checkoutu. Nasazení této konfigurace na VPS zatím nebylo provedeno. Publikace přes `sjv-mqtt` a WireGuard DNAT/firewall zatím nebyly provozně ověřeny. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny. Dynsec a ACL platí i na této cestě. U vlastního ESP je autentizace jméno a heslo. Další metody řeší část [Koncentrátory a příjem](#koncentrátory-a-příjem).
+- **Diagnostický MQTT přístup:** MQTT Explorer se připojuje přes WireGuard, ne přes veřejný MQTT/TLS port Traefiku. Účet `sjv-monitor` má Client ID `mqtt-explorer-sjv-01` a roli `monitor-readonly`. Role smí jen `subscribeLiteral` a `publishClientReceive` na `sjv/v1/dev/esp32-test/telegrams`. Nesmí publikovat, odebírat jiné topics, spravovat Dynsec ani číst `$CONTROL/dynamic-security/#`. Účet je oddělený od ESP, collectoru i `sjv-admin`. Heslo se zadává interaktivně a do Gitu, Compose, `.env.example` ani dokumentace nepatří. Port 1883 je na MQTT vrstvě nešifrovaný, proto přístup patří jen do WireGuardu a odpovídajících firewall pravidel. V aktuálním checkoutu Mosquitto publikuje tento port přes samostatnou neinterní síť `sjv-mqtt` a není na `sjv-proxy`, takže s Traefikem, backendem ani webem nesdílí síť `sjv-proxy`. Neinterní síť umožňuje odchozí konektivitu, kterou interní sítě nemají. Bind `10.10.10.20:1883` omezuje adresu publikace, nikoli zdrojové adresy klientů. Skutečné omezení na WireGuard musí zajistit firewall a DNAT VPS. Diagnostický host publish `10.10.10.20:1883` a síť `sjv-mqtt` jsou připravená konfigurace v aktuálním checkoutu. Nasazení této konfigurace na VPS zatím nebylo provedeno. Publikace přes `sjv-mqtt` a WireGuard DNAT/firewall zatím nebyly provozně ověřeny. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny. Postup: [operations.md](operations.md#diagnostický-mqtt-přístup).
 - **Kompromitace zařízení** (postup v provozní dokumentaci):
   1. odvolat,
   2. zkontrolovat odečty, které zařízení samo doručilo v podezřelém období,
@@ -135,7 +136,7 @@ Aplikační KEK šifruje jen AES klíč měřidla. Odečty, telegramy a ostatní
 
 ## Síť
 
-- Veřejné služby publikuje `sjv-traefik` (80, 443, 8883 MQTT TLS). `sjv-mosquitto` nepublikuje host port. Samostatný administrační port Traefiku (8443) je publikován pouze na privátní adrese `10.10.10.20` a přístupný přes WireGuard `wg1`.
+- Veřejné služby publikuje `sjv-traefik` (80, 443, 8883 MQTT TLS). V aktuálním checkoutu `sjv-mosquitto` publikuje diagnostický plain MQTT jen jako `10.10.10.20:1883` přes `sjv-mqtt`. Mosquitto v checkoutu není na `sjv-proxy`. Bind na `10.10.10.20` nefiltruje zdrojové adresy; WireGuard omezení patří firewallu a DNAT VPS. Jde o připravenou konfiguraci v aktuálním checkoutu. Nasazení této konfigurace na VPS zatím nebylo provedeno. Publikace přes `sjv-mqtt` a WireGuard DNAT/firewall zatím nebyly provozně ověřeny. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny. Samostatný administrační port Traefiku (8443) je publikován pouze na privátní adrese `10.10.10.20` a přístupný přes WireGuard `wg1`.
 - PostgreSQL je jen na `sjv-internal` (`internal: true`), bez portu.
 - Traefik nemá `docker.sock`.
 - PROXY protocol jen od adresy HAProxy jako `/32`. V šabloně je očekávaná adresa `10.10.10.1/32`. Před spolehnutím se na ni se potvrdí skutečným provozem. `insecure` je zakázané a forwarded hlavičky se nedůvěřují. Převzato z reference včetně testů.

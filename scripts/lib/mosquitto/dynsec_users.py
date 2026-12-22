@@ -36,7 +36,7 @@ DEFAULT_TIMEOUT_S = 10.0
 # One MQTT topic level. Matches the documented devices.code constraint.
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 PASSWORD_RE = re.compile(r"^[A-Za-z0-9_-]{32,}$")
-PROTECTED_NAMES = frozenset({"sjv-admin", "sjv-collector", "sjv-healthcheck"})
+PROTECTED_NAMES = frozenset({"sjv-admin", "sjv-collector", "sjv-healthcheck", "sjv-monitor"})
 
 FORBIDDEN_COMMANDS = frozenset(
     {
