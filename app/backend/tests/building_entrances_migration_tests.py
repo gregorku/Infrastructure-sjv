@@ -74,10 +74,12 @@ def seed_apartment(conn, unit_number="1"):
 
 
 def prepare_worker(conn):
+    # deadlock_timeout is SUSET. The isolated harness logs in as superuser
+    # sjv_bootstrap; sjv_owner is NOSUPERUSER, so this must run before SET ROLE.
+    conn.execute("SET deadlock_timeout = '200ms'")
     conn.execute("SET ROLE sjv_owner")
     conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
     conn.execute(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
-    conn.execute("SET deadlock_timeout = '200ms'")
 
 
 def join_threads(threads, label):
