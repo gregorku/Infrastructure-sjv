@@ -631,6 +631,7 @@ def scenario_deferred_and_future_insert(conn):
             (building_id, eid),
         ).fetchone()[0]
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     assigned_row = conn.execute(
         """
         SELECT a.entrance_id, m.apartment_id, e.has_apartment_assignment
@@ -661,6 +662,7 @@ def scenario_deferred_and_future_insert(conn):
             (new_id,),
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     matched = conn.execute(
         """
         SELECT a.entrance_id, m.entrance_number
@@ -705,6 +707,7 @@ def scenario_deferred_and_future_insert(conn):
             (insert_id, insert_number),
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     insert_flag = conn.execute(
         "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
         (insert_entrance,),
@@ -798,6 +801,7 @@ def scenario_deferred_and_future_insert(conn):
             fail(f"standalone map insert raised {exc.sqlstate}: {exc}")
     else:
         fail("standalone map insert without entrance_id was committed")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
 
     _, paired_id = seed_apartment(conn, "15")
     paired_entrance = entrance_id(conn, "1275")
@@ -814,6 +818,7 @@ def scenario_deferred_and_future_insert(conn):
             (paired_entrance, paired_id),
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     paired = conn.execute(
         """
         SELECT a.entrance_id, m.entrance_number
@@ -865,6 +870,7 @@ def scenario_deferred_and_future_insert(conn):
             fail(f"mismatched future insert raised {exc.sqlstate}: {exc}")
     else:
         fail("mismatched apartment insert and map were committed")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     leftover = conn.execute(
         """
         SELECT count(*) FROM apartments
@@ -921,6 +927,7 @@ def scenario_deferred_and_future_insert(conn):
             fail(f"deleted entrance insert raised {exc.sqlstate}: {exc}")
     else:
         fail("apartment insert with deleted entrance and map was committed")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     leftover_deleted = conn.execute(
         """
         SELECT count(*) FROM apartments
@@ -1335,6 +1342,7 @@ def scenario_direct_entrance_update(conn):
             fail(f"direct UPDATE to the wrong entrance raised {exc.sqlstate}: {exc}")
     else:
         fail("direct UPDATE assigned an entrance other than the map")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     wrong = conn.execute(
         """
         SELECT a.entrance_id, m.apartment_id
@@ -1376,6 +1384,7 @@ def scenario_direct_entrance_update(conn):
             (correct, ok_id),
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     filled = conn.execute(
         "SELECT entrance_id FROM apartments WHERE id = %s",
         (ok_id,),

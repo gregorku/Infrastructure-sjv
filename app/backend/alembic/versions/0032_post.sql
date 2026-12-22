@@ -320,6 +320,10 @@ DECLARE
     current_number text;
     entrance_deleted timestamptz;
 BEGIN
+    -- Deferred evaluation must use the apartment row as it exists now.
+    -- NEW keeps the map insert values, but entrance_id may be filled later
+    -- in the same transaction. A map that is still unassigned at check time
+    -- remains invalid.
     SELECT a.entrance_id
       INTO apt_entrance_id
       FROM public.apartments AS a
