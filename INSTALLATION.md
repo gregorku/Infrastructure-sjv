@@ -4,9 +4,9 @@ Příručka říká, co se dnes na VPS skutečně spouští, v jakém pořadí a
 
 Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datový kontrakt (R39): [docs/data-contract.md](docs/data-contract.md).
 
-Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Dlouhodobý postup je etapa A na tomto VPS, etapa B čistá instalace, etapa C produkční nasazení se samostatným schválením a etapa D další vývoj na testu. Testovací data se do produkce nepřenášejí. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Úspěšný test na VPS není povolením produkčního spuštění. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
+Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Dlouhodobý postup je etapa A na tomto VPS, etapa B odstranění testovacího projektu a čistá instalace, etapa C samostatný provozní VPS se samostatným schválením a etapa D webová administrace; UI až po etapě C. Testovací data se do produkce nepřenášejí. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Úspěšný test na VPS není povolením produkčního spuštění. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
 
-Stav repozitáře je etapa B2. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml` v `include:`); `deploy.sh` je nespouští. Zdrojový kód `app/backend` v repozitáři je. `compose/60-collector.yml` existuje, ale není v `compose.yml` a `deploy.sh` collector nespouští. Backend a web v Compose zatím nejsou. `pg_dump`, `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou.
+Stav: etapa A na testovacím VPS. Historické označení B2 zůstává u zálohovacích skriptů. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql`, `sjv-mosquitto` a collector jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml`, `compose/60-collector.yml` v `include:`); `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Zdrojový kód `app/backend` v repozitáři je. Backend a web v Compose provozu nejsou. Aktuální Alembic head kódu je `0032_building_entrances` · IZOLOVANĚ OVĚŘENO 22. 12. 2026. `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou. Decode worker chybí. `scripts/restore-test.sh` je N2 test. `scripts/backup.sh` vytváří dump v lokální přípravě.
 
 ## A. Přehled
 
@@ -296,7 +296,7 @@ Role vzniknou při prvním startu oficiálního entrypointu image, ze skriptů v
 | `sjv_bootstrap` | superuser image, vlastník procesu při inicializaci |
 | `sjv_owner` | vlastník databáze `sjv` a schématu, Alembic a funkce `SECURITY DEFINER` |
 | `sjv_collector` | zápis ingestu. Zařízení nezakládá, `secret_enc` nečte |
-| `sjv_api` | do fronty dekódování jen `INSERT` |
+| `sjv_api` | do fronty dekódování jen `INSERT`. Zápis budov a bytů v rozsahu 0032 podle migrací. Grant zápisu na `meters` a `meter_external_ids` chybí. Mapování bytů není aplikační funkce |
 | `sjv_worker` | čtení, aktualizace pokusu a mazání fronty dekódování |
 | `sjv_maintenance` | založení měsíční partition a retence ingestu |
 | `sjv_readonly` | čtení. U `endpoint_credentials` jen metadata řádku, ne `secret_enc` |
@@ -311,7 +311,7 @@ SJV_DATABASE_URL="…" alembic -c alembic.ini upgrade head
 SJV_DATABASE_URL="…" alembic -c alembic.ini check
 ```
 
-Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0031_ingest_rejections_mqtt_delivery`**. Izolované testy to ověřují dotazem `SELECT version_num FROM alembic_version`.
+Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0032_building_entrances`**. Izolované testy to ověřují dotazem `SELECT version_num FROM alembic_version`. Doložení 22. 12. 2026: head `0032` je IZOLOVANĚ OVĚŘENO. Živá testovací DB podle doložení 20. 12. 2026 zůstává na `0031`; živá migrace na `0032` je NEOVĚŘENO. Decode worker chybí.
 
 Řetěz revizí (aktuální head = poslední řádek):
 
@@ -348,8 +348,9 @@ Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři n
 | `0029_daily_close_gapfill` | `0028_alerts_notifications` | denní uzávěrka doplní mezery dnů |
 | `0030_ingest_raw_queue` | `0029_daily_close_gapfill` | TX2 raw persist granty a `crc_error` |
 | `0031_ingest_rejections_mqtt_delivery` | `0030_ingest_raw_queue` | unikátní MQTT `delivery_sha256` na `ingest_rejections` |
+| `0032_building_entrances` | `0031_ingest_rejections_mqtt_delivery` | vchody, `apartments.entrance_id`, mapování bytů |
 
-Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0031_ingest_rejections_mqtt_delivery`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty, R31 registr a pozdější migrace 0019–0031 používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
+Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0032_building_entrances`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty, R31 registr a pozdější migrace 0019–0032 používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
 
 Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
 
@@ -357,7 +358,7 @@ Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako 
 
 ## F. Ověření instalace
 
-Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy mimo `deploy.sh`; migrace `0031`; stanza `sjv` a WAL archivace úspěšné; lokální příprava, full backup a denní snapshot doložené; N2 OPEN, protože kontrola integrity a obnova chybí. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
+Po `deploy.sh`, `init-backup.sh` a `post-deploy.sh` zůstávají z tohoto repozitáře spuštěné `sjv-traefik`, `sjv-crowdsec` a `sjv-backup`. `init-backup.sh` může jednorázově založit současný vzdálený repozitář a ten kontejner po sobě nenechá. `sjv-postgresql` tento postup nespouští. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy mimo `deploy.sh`; živá migrace tehdy `0031`; stanza `sjv` a WAL archivace úspěšné; lokální příprava, full backup, denní snapshot, N2, `restic check` a `pgbackrest verify` doložené. Obnova celého Restic snapshotu zůstává otevřená. Aktuální head kódu je `0032`; živá migrace na `0032` je NEOVĚŘENO. `sjv-mosquitto` je samostatný krok po Dynsec bootstrapu (viz výše); K3: healthy na interním `1883`; K4: veřejný TLS/Dynsec healthcheck OTESTOVÁNO (ESP/provozní collector/E2E telegramy ne). Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují. Collector v Compose includovaný a nenasazený zůstává.
 
 Kontroly, které projekt sám popisuje:
 

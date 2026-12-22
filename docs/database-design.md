@@ -24,7 +24,7 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 | Denní historie (R39) | `meter_daily_values` + `raw_telegram_daily` + close (`0008`–`0011`) | dešifrované trvale + carry-forward; raw poslední/den 36m; unknown radio **ne** |
 | Audit | `audit_logs`, opravy | kdo změnil projekci |
 
-**Nesoulady / mezery vs R39 / provoz:** schema denní historie a uzávěrky je v migracích `0008`–`0011`; izolované PG IT včetně M3 **prošly 19. 12. 2026** na `sjv` a `sjv_repeat`; writer reading→enqueue chybí; testovací PostgreSQL je podle doložení 20. 12. 2026 running a migrovaná na `0031`, collector ale nenasazený; `raw_telegrams` v SQL dál drží unikáty 24 měsíců (provozní vrstva pro dekódování), denní keeper `raw_telegram_daily` drží poslední platný telegram dne a retenci 36 měsíců (`sjv_retain_raw_telegram_daily`). TX2 `evaluate_item` zapisuje `raw_telegrams`, `telegram_dedup_keys`, `raw_telegram_daily` a `decode_queue`. Dekódovací worker není. Detaily toku: [data-ingestion.md](data-ingestion.md#tok-ingest--raw--decode_queue-implementovaný-stav).
+**Nesoulady / mezery vs R39 / provoz:** aktuální Alembic head kódu je `0032_building_entrances` · **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO** 22. 12. 2026. Řetěz `0001`–`0032` je lineární. Živá testovací PostgreSQL podle doložení 20. 12. 2026 zůstává na `0031`; živá migrace na `0032` je **NEOVĚŘENO**. Schema denní historie a uzávěrky je v migracích `0008`–`0011`; historické izolované PG IT včetně M3 **prošly 19. 12. 2026** na `sjv` a `sjv_repeat`. Writer reading→enqueue chybí. Collector je **IMPLEMENTOVÁNO · NENASAZENO**. `raw_telegrams` v SQL dál drží unikáty 24 měsíců; denní keeper `raw_telegram_daily` drží poslední platný telegram dne a retenci 36 měsíců (`sjv_retain_raw_telegram_daily`). Nesoulad 24m/36m je otevřený implementační problém; schválený R39 kontrakt se tímto zápisem nemění. TX2 `evaluate_item` zapisuje `raw_telegrams`, `telegram_dedup_keys`, `raw_telegram_daily` a `decode_queue`. Dekódovací worker není. Collector nezapisuje `device_boots`. Detaily toku: [data-ingestion.md](data-ingestion.md#tok-ingest--raw--decode_queue-implementovaný-stav).
 
 ## Partitioning a globální unikátnost
 
@@ -61,11 +61,29 @@ Změna backendu nebo webového rozhraní MUST NOT vyžadovat změnu významu his
 
 `id`, `name`, `street`, `city`, `postal_code`, `deleted_at NULL`, `created_at`, `updated_at`
 
+### `building_entrances`
+
+`id`, `entrance_number`, `created_at`, `updated_at`, `deleted_at NULL`, `has_apartment_assignment`
+
+- `UNIQUE (entrance_number)`
+- Migrace `0032_building_entrances` zakládá vchody `1275` a `1276`. Existující byty zůstávají nemapované. Cutover se neprovádí.
+- Přiřazení vchodu po mapování je neměnné. Soft delete přiřazeného vchodu je chráněný.
+- `sjv_api` má `SELECT` a omezené `INSERT`/`UPDATE` sloupců vchodu. Mapování bytů tím není běžná aplikační funkce.
+
 ### `apartments`
 
-`id`, `building_id → buildings`, `unit_number`, `floor`, `note`, `deleted_at NULL`
+`id`, `building_id → buildings`, `entrance_id → building_entrances NULL`, `unit_number`, `floor`, `note`, `deleted_at NULL`
 
 - `UNIQUE (building_id, unit_number)`
+- Částečný unikát `uq_apartments_entrance_unit_partial` na `(entrance_id, unit_number)` jen když `entrance_id IS NOT NULL`.
+- `sjv_api` smí po 0032 `INSERT` sloupců `building_id`, `entrance_id`, `unit_number`, `floor`, `note`, `deleted_at` a `UPDATE` jen `floor`, `note`, `deleted_at`. Identita bytu po vložení se nemění.
+
+### `apartment_entrance_map`
+
+`apartment_id PK → apartments`, `entrance_number → building_entrances.entrance_number`, `mapped_at`, `mapped_by`, `note NULL`
+
+- Mapování provádí funkce `sjv_map_apartment_entrance`. `EXECUTE` není udělené aplikační roli.
+- Aplikační role nemají na tabulku mapování `SELECT` ani zápis. Mapování není hotová funkce správce.
 
 ### `users`
 
@@ -124,7 +142,15 @@ Pravidlo vynucuje repozitářová vrstva backendu jedním společným predikáte
 
 `id`, `manufacturer_code char(3)`, `wmbus_id char(8)`, `wmbus_version smallint`, `wmbus_type smallint`, `meter_key bytea UNIQUE` (M + A pole, 8 B), `driver`, `model` (volitelný text), `medium` (`cold_water`, `hot_water`, `heat`, `heat_cost_allocator`), `primary_register`, `unit`, `aes_key_enc bytea NULL`, `aes_key_fingerprint NULL`, `dedup_window interval NULL`, `max_flow_per_hour numeric NULL`, `status` (`active`, `retired`), `note`
 
-- Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace (import / ruční) ověří vazbu nameplate ↔ W-MBus ID (`manufacturer_code` + `wmbus_id`). **Příjem (2. stupeň, R7):** známá + `active` + otevřená instalace → standardní odečty; **neznámá / nepovolená ID se odmítnou a do DB se neukládají** (žádná evidence unknown radio, žádný reprocess). ESP/přijímač filtruje jen výrobce (1. stupeň). Kód: `meter_ingress_filter` reject před TX1. Výměna nemaže starý řádek `meters`; jen ukončí instalaci a tím i oprávnění k příjmu.
+Identity se nesmí zaměňovat:
+
+- výrobce rádiové identity je `manufacturer_code`;
+- rádiové A-field ID je `wmbus_id`;
+- výrobní číslo z typového štítku je v `meter_external_ids` na streamu `nameplate`, nikoli ve sloupci `meters`;
+- složený `meter_key` je M-field + A-field;
+- AES klíč je `aes_key_enc`.
+
+- Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace a instalace jsou dvě operace. Aplikační registrace **NEIMPLEMENTOVÁNO**. **Příjem (2. stupeň, R7):** implementovaný filtr bere `manufacturer_code` + `wmbus_id`, stav `active` a otevřenou instalaci. **Neznámá / nepovolená ID se odmítnou a do DB se neukládají**. ESP/přijímač filtruje jen výrobce (1. stupeň). Kód: `meter_ingress_filter` reject před TX1. Výměna nemaže starý řádek `meters`, nepřepisuje jeho identitu a nepřenáší jeho AES klíč na nové měřidlo. Historie instalací a výměn zůstává.
 - `aes_key_enc` je obálka AES klíče měřidla, ne odečet. Formát verze `0x01` je jeden bajt verze, 12 bajtů nonce, ciphertext a 16bajtový tag AES-256-GCM z knihovny `cryptography`. AAD je bajt verze. Klíč měřidla má 16 nebo 32 bajtů. Formát se nemění.
 - `aes_key_fingerprint` ve schématu zůstává a aplikace do něj nezapisuje. Obyčejný hash klíče by umožnil slovníkové ověření. HMAC by potřeboval další tajemství, jeho zálohu a pravidlo rotace. Sloupec se proto neplní a schéma se kvůli tomu nemění.
 - Odečty v `meter_readings` ani ostatní provozní sloupce se tímto KEK nešifrují. Zálohu šifruje Restic heslem `restic-key-password`. To je jiné tajemství než `app-kek`. Bez `app-kek` obálku klíče nerozbalí ani obnovená databáze.
@@ -134,7 +160,8 @@ Pravidlo vynucuje repozitářová vrstva backendu jedním společným predikáte
 `id`, `meter_id`, `source_stream_id`, `external_id`
 
 - `UNIQUE (source_stream_id, external_id)`
-- Mapuje identifikátory dodavatele na měřidlo.
+- Mapuje identifikátory dodavatele na měřidlo. Výrobní číslo z typového štítku patří sem, stream `nameplate`.
+- `sjv_api` v migracích nemá grant na `meter_external_ids` ani na `meters`. Default privileges dávají `sjv_readonly` SELECT na nové tabulky `sjv_owner`. Tabulka sama není hotová funkce správce.
 
 ### `meter_installations`
 
@@ -729,9 +756,9 @@ Postup v jedné transakci:
 7. **Spotřeba** = rozdíl stavů na hranicích období, **ne** součet denních stavů. Statistiky ze souvislé denní řady (včetně převzatých dnů).
 8. Web zobrazí poslední známou hodnotu i při nekomunikaci měřidla v daný den.
 
-Detail: [decisions.md](decisions.md) R39. Stav implementace 19. 12. 2026: schema M1–M3 IMPLEMENTOVÁNO; izolované PG IT M3 IZOLOVANĚ OTESTOVÁNO na `sjv` a `sjv_repeat`. Writer reading→enqueue chybí. Provozní close scheduler NASAZENÝ není. Testovací PostgreSQL je podle doložení 20. 12. 2026 running.
+Detail: [decisions.md](decisions.md) R39. Stav implementace 22. 12. 2026: schema M1–M3 IMPLEMENTOVÁNO; historické izolované PG IT M3 19. 12. 2026 na `sjv` a `sjv_repeat`. Writer reading→enqueue chybí. Provozní close scheduler NEIMPLEMENTOVÁNO. Testovací PostgreSQL je podle doložení 20. 12. 2026 running.
 
-### `raw_telegram_daily` (bez partitioningu; retence cílově 36 měsíců — R39 M4)
+### `raw_telegram_daily` (bez partitioningu; keeper má v SQL 36měsíční retenci; scheduler chybí)
 
 **DDL (`0010`):** `PRIMARY KEY (meter_id, day)`; `canonical_frame bytea NOT NULL`; `frame_hash`; `access_number`; `time_source`; `anchor_at`; `first_server_received_at`; soft provenience `source_raw_telegram_id` + `source_partition_month` (bez tvrdého FK na `raw_telegrams`, aby 24m mazání raw neblokovalo keepra); `capture_device_ids`. Jen známé `meter_id` (FK na `meters`).
 
@@ -907,9 +934,9 @@ Před fází 4 se dosadí skutečné hodnoty. Kdyby trvalé uchování všech od
 | --- | --- |
 | `sjv_bootstrap` | superuser z image. Používá jen `deploy.sh` |
 | `sjv_owner` | vlastník schématu. Používá jen Alembic |
-| `sjv_api` | čtení. Zápis kmenových dat, členství, instalací, výměn, metrologické historie, přiřazení zdrojů, externích identifikátorů, schopností, umístění, firmwaru z administrace, koncových bodů, `ingest_sources` pro import, `device_telemetry` přes společný HTTPS ingest, ručních odečtů a oprav. INSERT do auditu a notifikací. U `meter_installations`, `meter_replacement_events` a `meter_verifications` smí `INSERT` a `UPDATE` a `DELETE` nemá. Podrobnosti jsou v odstavci Zákaz DELETE. `endpoint_credentials` smí vkládat a odvolávat. Do `decode_queue` smí jen `INSERT`. `secret_enc` nečte |
-| `sjv_collector` | zápis do ingest tabulek včetně payloadů, fragmentů, kandidátů deduplikace a odmítnutí, `device_telemetry`, `ingest_sources` pro nově ověřené zařízení, `device_boots`, `unknown_meter_sightings`, `device_events`, pozorované schopnosti a firmware z heartbeatu, aktualizace `devices.last_seen_at`. Do `decode_queue` smí jen `INSERT`, a jen ve stejné transakci jako telegram se stavem `pending`. Na `device_external_ids` má jen `SELECT` (žádné `UPDATE`). Cílové R37-O4: `EXECUTE` na `sjv_esp_p4_assert` a `sjv_esp_instance_register_free` (DEFINER, OWNER `sjv_owner`); široké ani sloupcové `UPDATE` na `device_external_ids` kvůli `FOR UPDATE` nedostane. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte |
-| `sjv_worker` | `decode_queue` čte, bere `FOR UPDATE SKIP LOCKED`, aktualizuje sloupce pokusu a zámku a po vyčerpání pokusů řádek smaže. Řádek fronty nevkládá. Timeout fragmentů, INSERT `meter_readings`, `notifications`, agregace. Klíč AES dešifruje jen v paměti. `secret_enc` nečte |
+| `sjv_api` | čtení podle udělených grantů. Zápis budov, bytů v rozsahu 0032, členství, instalací, výměn, metrologické historie, přiřazení zdrojů, alertů, uživatelů a relací podle migrací. INSERT do auditu a notifikací. U `meter_installations`, `meter_replacement_events` a `meter_verifications` smí `INSERT` a `UPDATE` a `DELETE` nemá. Podrobnosti jsou v odstavci Zákaz DELETE. V migracích chybí grant `sjv_api` na `meters` a `meter_external_ids`. Mapování bytů a `EXECUTE` `sjv_map_apartment_entrance` nemá. Do `decode_queue` smí jen `INSERT`. `secret_enc` a `aes_key_enc` nečte. Tabulka sama není hotová funkce správce |
+| `sjv_collector` | zápis do ingest tabulek včetně payloadů, fragmentů, kandidátů deduplikace a odmítnutí, `device_telemetry`, `ingest_sources` pro nově ověřené zařízení, `device_boots`, `unknown_meter_sightings`, `device_events`, pozorované schopnosti a firmware z heartbeatu, aktualizace `devices.last_seen_at`. Grant na `device_boots` není runtime zápis; aktuální collector `device_boots` nezapisuje. Do `decode_queue` smí jen `INSERT`, a jen ve stejné transakci jako telegram se stavem `pending`. Na `device_external_ids` má jen `SELECT` (žádné `UPDATE`). Cílové R37-O4: `EXECUTE` na `sjv_esp_p4_assert` a `sjv_esp_instance_register_free` (DEFINER, OWNER `sjv_owner`); široké ani sloupcové `UPDATE` na `device_external_ids` kvůli `FOR UPDATE` nedostane. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte |
+| `sjv_worker` | `decode_queue` čte, bere `FOR UPDATE SKIP LOCKED`, aktualizuje sloupce pokusu a zámku a po vyčerpání pokusů řádek smaže. Řádek fronty nevkládá. `GRANT SELECT` na `raw_telegrams` v migracích není; runtime decode worker chybí. Timeout fragmentů, INSERT `meter_readings`, `notifications`, agregace jsou cíl role, ne běžící proces. Klíč AES by dešifroval jen v paměti. `secret_enc` nečte |
 | `sjv_maintenance` | partitions, retence, přepočty, INSERT auditu |
 | `sjv_readonly` | jen čtení, pro `restore-test.sh` a `backup-verify.sh`. Na `endpoint_credentials` čte jen `id`, `endpoint_id`, `kind`, `storage`, `created_at` a `revoked_at`. `secret_enc` nečte |
 | `pgbackrest` | lokální přístup pro zálohy |
@@ -920,8 +947,8 @@ Role se zakládají jako v referenci: heslo jde přes `\getenv` a nikdy není v 
 
 - Alembic v `app/backend/alembic/`, jen dopředné migrace. Před každou migrací `deploy.sh` vynutí čerstvou zálohu pgBackRest, takže se místo `downgrade` počítá s obnovou.
 - Konvence pojmenování constraintů v SQLAlchemy `MetaData`. Tabulky, klíče, `CHECK`, exclusion constrainty a částečné indexy vznikají z tohoto metadat, aby je `alembic check` viděl. Měsíční partitions, triggery a granty jsou v SQL migrace.
-- **Aktuální head (pracovní strom):** `0031_ingest_rejections_mqtt_delivery`. Migrace 0031 je **HOTOVO · OVĚŘENO IZOLOVANÝMI TESTY**. Revision ID má 36 znaků, proto 0031 rozšíří `alembic_version.version_num` z `VARCHAR(32)` na `VARCHAR(64)`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`.
-- Migrace obsahuje ingest a referenční tabulky včetně R39: … `meter_readings`, `reading_provenance`, `meter_daily_values`, `meter_daily_recompute_requests`, `raw_telegram_daily`, close/consumer procedury, `device_events`. `device_telemetry` v migracích není (R36/R41 dokumentační cíl).
-- Neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny, metrologii, `meter_source_assignments`, `device_placements`, notifikace, audit ani sessions. Návrh R41 (`alert_*`, `meter_diagnostic_*`, `meter_coverage_expectations`, rozšířené `notifications`) zatím také **není** v migracích — jen dokumentace.
+- **Aktuální head (pracovní strom):** `0032_building_entrances`. Řetěz `0001`–`0032` je lineární. Migrace 0032 je **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO** 22. 12. 2026. Historický výsledek 19. 12. 2026 patřil headu `0031_ingest_rejections_mqtt_delivery`. Revision ID 0031 má 36 znaků, proto 0031 rozšířila `alembic_version.version_num` z `VARCHAR(32)` na `VARCHAR(64)`. `test.sh` databázi nespouští; živý běh je `app/backend/tests/isolated-schema-test.sh`. Živá testovací DB na `0032` je **NEOVĚŘENO**.
+- Migrace obsahuje ingest, referenční tabulky, R39 objekty, R31 registr, RBAC, pozdější 0019–0031 a 0032 vchody. `device_telemetry` je v migraci `0022`.
+- Historický text, že migrace neobsahuje uživatele, RBAC, budovy, byty, členství, instalace, výměny a metrologii, popisuje stav před `0012`–`0024` a není aktuální.
 - `message_ref` unikátní omezení nemá. Skládání fragmentů, spojování podle `group_key` a evidence doručení po `timed_out` implementované nejsou.
 - V existující migraci `sjv_collector` dostává `SELECT` na `devices`, `ingest_endpoints` a `device_external_ids`, `UPDATE (last_seen_at)` na `devices`, `SELECT` a `INSERT` do implementovaných ingest tabulek včetně payloadů, položek payloadů, příjmů, odmítnutí, klíčů, fragmentů, sad, kandidátů, `telegram_dedup_keys`, `raw_telegrams`, `decoded_observations`, `unknown_meter_sightings`, `device_boots`, `device_events`, `device_firmware_history` a `device_capabilities`, sloupcové `UPDATE` jen u sloupců, které schválený postup mění (od `0004` `UPDATE (status)` na `ingest_receipts`; od `0030` také `raw_telegram_id`, `raw_partition_month`, `captured_at_est`, `time_source`, `time_uncertainty_ms`, `time_flags` a `UPDATE (receipt_count, capture_device_ids)` na `raw_telegrams`; `EXECUTE` na `sjv_ensure_raw_telegram_partition` a `sjv_raw_telegram_daily_upsert`), a `SELECT` sloupců `meters` kromě `aes_key_enc` a `aes_key_fingerprint`. `USAGE` a `SELECT` má na sekvenci `raw_telegrams`. Na `decode_queue` má jen `INSERT`. Na `device_external_ids` **nemá** `UPDATE` (ani sloupcové); budoucí R37-O4 zámky P4 a první registraci zajišťují DEFINER funkce, ne grant `UPDATE` collectoru. `endpoint_credentials`, `device_credentials`, `meter_readings` a `reading_provenance` nedostává. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte. `sjv_api` dostává na `decode_queue` jen `INSERT`; cílové oprávnění k `device_telemetry` je součástí R36, nikoli aktuální migrace. `sjv_worker` dostává na `decode_queue` `SELECT`, sloupcový `UPDATE` u `attempts`, `next_attempt_at`, `locked_by`, `locked_at` a `last_error` a `DELETE`. `INSERT` do fronty, `secret_enc`, `meter_readings` a zápis `raw_telegrams.decode_status` nedostává. `sjv_maintenance` smí spouštět `sjv_create_month_partition`, `sjv_retain_ingest_month`, `sjv_retention_record_failure` a `sjv_retention_release_lock`. Do `retention_log` přímo nezapisuje. `sjv_readonly` má na `endpoint_credentials` jen sloupcové `SELECT` metadat řádku a `secret_enc` nečte.

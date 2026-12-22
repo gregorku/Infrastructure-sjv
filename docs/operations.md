@@ -1,6 +1,6 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa B2. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL a Mosquitto jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml` v `include:`), ale `deploy.sh` je nespouští. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` collector nespouští. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Produkční aplikační služby v provozním startu a `restore.sh` zatím nejsou.
+Stav: etapa A na testovacím VPS. Historické označení B2 zůstává v instalačních postupech záloh. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml`, `60-collector.yml` v `include:`), ale `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Aktuální Alembic head kódu je `0032_building_entrances` · IZOLOVANĚ OVĚŘENO 22. 12. 2026. Živá testovací DB podle doložení 20. 12. 2026 zůstává na `0031`. `restore.sh` chybí. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu.
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -309,7 +309,7 @@ Podle doložení z testovacího VPS, tento zápis VPS znovu nekontroloval:
 
 Oficiální image PostgreSQL používá UID/GID 999. pgBackRest vytváří adresáře 0750 a soubory 0640. Kontejner `sjv-backup` běží jako UID 0 s `cap_drop: ALL`, takže bez doplňkové skupiny nemohl číst pgBackRest adresáře. Provozní oprava přidala do `compose/30-backup.yml` `group_add: "999"`. Vlastníci a oprávnění pgBackRest se neměnili. Po nasazení je denní běh ověřený jako `status: ok`.
 
-N2 zůstává OPEN, dokud neproběhne kontrola integrity a skutečná obnova.
+Historický zápis v okamžiku této evidence: N2 zůstával OPEN. Pozdější doložení 20. 12. 2026: N2, `restic check` a `pgbackrest verify`. Obnova celého Restic snapshotu zůstává otevřená. N2 ani kontroly repository tuto obnovu nenahrazují.
 
 ## Záloha a obnova PostgreSQL
 
@@ -336,7 +336,7 @@ Postup ověřený izolovaným testem. Obnova zapisovala do vlastního prázdnéh
 9. Po startu se ověří, že recovery doběhlo, `pg_isready` databázi `sjv` přijímá, verze je PostgreSQL 19.0 a data sedí se zdrojem. V testu byly obnovené řádky `1|alpha`, `2|beta`, `3|gamma` a jejich `md5` `998376a4d170c152ed7f47c9168b3281` stejný jako ve zdroji.
 10. Teprve po těchto kontrolách se rozhoduje, zda obnovený cluster přejde do provozu. Přepnutí na původní datový adresář, zapnutí `archive_mode=on` a další archivace do původní stanza ověřené nejsou.
 
-PITR na zvolený čas, `pgbackrest verify`, obnova ze vzdáleného Restic snapshotu a skript `restore.sh` součástí tohoto testu nebyly.
+PITR na zvolený čas, `pgbackrest verify`, obnova ze vzdáleného Restic snapshotu a skript `restore.sh` součástí tohoto izolovaného testu 20. 11. 2026 nebyly. Pozdější `pgbackrest verify` 20. 12. 2026 je kontrola repository, ne obnova celého Restic snapshotu.
 
 ## Řízený start testovacího PostgreSQL (K1)
 
@@ -344,7 +344,7 @@ Tento oddíl je připravený postup. Audit 20. 12. 2026 PostgreSQL nespouštěl,
 
 Uživatel 20. 12. 2026 schválil pokračování K1 na **testovacím** VPS i při nedokončeném N2. Schválení platí jen pro testovací PostgreSQL a tento řízený postup. Neopravňuje k práci s produkčními daty, k nasazení collectoru, k `backup.sh run` (N2) ani k Alembic migraci.
 
-**Přijaté riziko:** N2 není dokončená. Doložená platná `preparations/current` ani úspěšná Restic záloha s nenulovým počtem souborů neexistují. `stanza-create` zálohu nenahrazuje. Existence adresáře nebo repository pgBackRest obnovitelnost nedokazuje. Start testovací databáze není důkaz úspěšné zálohy.
+**Přijaté riziko v okamžiku schválení K1:** N2 tehdy nebylo dokončené. Tehdy doložená platná `preparations/current` ani úspěšná Restic záloha s nenulovým počtem souborů neexistovaly. `stanza-create` zálohu nenahrazuje. Existence adresáře nebo repository pgBackRest obnovitelnost nedokazuje. Start testovací databáze není důkaz úspěšné zálohy. Pozdější N2, `restic check` a `pgbackrest verify` jsou v evidenci záloh výše a nejsou obnovou celého Restic snapshotu.
 
 `deploy.sh` PostgreSQL nespouští. Pomocné `docker_compose` v `scripts/lib/deploy/docker.sh` umí `up`, ale žádný skript `sjv-postgresql` nespouští. Start je ruční `docker compose` ze stacku, stejně jako u Mosquitta. Holý `docker compose` bez `TRAEFIK_PROXY_ADDRESS` selže, protože projekt includuje `compose/10-traefik.yml`.
 
@@ -456,11 +456,13 @@ Podle doložení z 20. 12. 2026:
 - plná záloha a ověřená obnova: v okamžiku zápisu K1 ještě nedoložené,
 - N2: v okamžiku zápisu K1 OPEN.
 
-Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Pozdější doložení lokální přípravy, full backupu a denního Resticu je v [Provozní evidence záloh 20. 12. 2026](#provozní-evidence-záloh-20-12-2026). N2 zůstává OPEN kvůli chybějící kontrole integrity a obnově. Tento zápis testy, Docker ani VPS nespouštěl. Historický připravený postup výše zůstává záznamem auditu.
+Úspěšné vytvoření stanza a archivace WAL **neznamená**, že existuje plná záloha nebo že je ověřená obnova. Pozdější doložení lokální přípravy, full backupu a denního Resticu je v [Provozní evidence záloh 20. 12. 2026](#provozní-evidence-záloh-20-12-2026). Historický stav v okamžiku K1: N2 OPEN. Pozdější N2 restore, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026 a nejsou obnovou celého Restic snapshotu. Tento zápis testy, Docker ani VPS nespouštěl. Historický připravený postup výše zůstává záznamem auditu.
 
 ### Migrace Alembic na head `0031` (připravený postup auditu; doložené provedení výše)
 
-Migrace **nebyla** součástí původního schválení startu K1. Vyžadovala další výslovné schválení. Izolované testy ji ověřily na dočasné databázi. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Doložení 20. 12. 2026: migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je úspěšně dokončená. Plná záloha před touto migrací **není** doložená. Pozdější lokální příprava a full backup jsou v evidenci záloh výše. N2 zůstává OPEN kvůli integritě a obnově. Následující body zůstávají záznamem připraveného postupu auditu.
+Tento oddíl je historický záznam K1. Aktuální head kódu je `0032_building_entrances`. Provozní migrace živé testovací DB na `0032` doložená není.
+
+Migrace **nebyla** součástí původního schválení startu K1. Vyžadovala další výslovné schválení. Izolované testy ji ověřily na dočasné databázi. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Doložení 20. 12. 2026: migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je úspěšně dokončená. Plná záloha před touto migrací **není** doložená. Pozdější lokální příprava a full backup jsou v evidenci záloh výše. Historický stav v okamžiku toho zápisu: N2 OPEN. Pozdější N2 a kontroly repository nejsou obnova celého Restic snapshotu. Následující body zůstávají záznamem připraveného postupu auditu.
 
 Předpoklady po schválení: K1 start a stanza ověřené; role existují; host nemá publikovaný port 5432, proto Alembic musí běžet v jednorázovém kontejneru na `sjv-internal`. `isolated-schema-test.sh` se na VPS nespouští: zakládá vlastní dočasnou databázi a odmítá `/docker-data`.
 
@@ -486,14 +488,14 @@ Připravený postup auditu (historický záznam; doložené provedení je výše
 | Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
 | Logy plánovače | `docker logs sjv-backup` |
 | Stav zálohy | lokální příprava: `state/backup.json`, `backup-last-success.json`, `backup-last-preparation.json`; denní Restic: `state/sjv-backup-*.json`. `backup-last-restic.json` scheduler neaktualizuje. `sjv-backup-last-restorable.json` potvrzuje kontrolu snapshotu, nikoli obnovitelnost |
-| PostgreSQL / Mosquitto | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, migrace `0031`, stanza `sjv`, WAL archivace. Lokální příprava, full backup a denní Restic jsou doložené v evidenci záloh výše. N2 zůstává OPEN kvůli integritě a obnově |
+| PostgreSQL / Mosquitto / collector | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Collector: include v `compose.yml`, start není doložený. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, stanza `sjv`, WAL archivace. Aktuální head kódu je `0032`. Lokální příprava, full backup, denní Restic, N2, `restic check` a `pgbackrest verify` jsou doložené. Obnova celého Restic snapshotu zůstává otevřená |
 
 Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`.
 
 ## Mimo aktuální provozní rozsah (B2)
 
-- Produkční `restore.sh`, FastAPI/React, wmbusmeters a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly a v provozu není nasazený.
-- Mosquitto a PostgreSQL jsou v Compose, ale nejsou součástí `deploy.sh` start seznamu. Doložení 20. 12. 2026: testovací PostgreSQL běží mimo `deploy.sh`. Collector v provozu nenasazený zůstává.
+- Produkční `restore.sh`, FastAPI/React, wmbusmeters, decode worker a ESP firmware v kódu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly a v provozu není nasazený. `scripts/restore-snapshot-test.sh` v checkoutu je; doložený PASS tohoto běhu v aktuální evidenci není.
+- Mosquitto, PostgreSQL a collector jsou v Compose, ale nejsou součástí `deploy.sh` start seznamu. Doložení 20. 12. 2026: testovací PostgreSQL běží mimo `deploy.sh`. Collector v provozu nenasazený zůstává.
 - Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
 - Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).
 - Obnova po kompromitaci Restic: nový repozitář a nové šifrovací heslo; pojmenované klíče nejsou.

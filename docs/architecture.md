@@ -20,9 +20,9 @@ Související dokumenty:
 
 Schválené architektonické rozhodnutí: [R42](decisions.md). R7, R31, R39, R41, MQTT kontrakt a PostgreSQL jako zdroj pravdy se nemění.
 
-| Prostředí | Účel | Stav 20. 12. 2026 |
+| Prostředí | Účel | Stav 22. 12. 2026 |
 | --- | --- | --- |
-| Testovací VPS `sjv-monitoring` | Etapa A: dokončení a ověření datové části. Po produkčním přechodu etapa D: další vývoj, především webová nadstavba. Produkční sběr a databáze zůstanou oddělené | **aktuální** prostředí; izolované schema a MQTT collector testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. K1: PostgreSQL running a healthy, migrace `0031`, 91 uživatelských tabulek, stanza `sjv`, WAL archivace. Lokální příprava, full backup a denní snapshot doložené 20. 12. 2026. Sběrný řetězec **není** ověřený jako celek. N2 OPEN. Kontrola integrity a ověřená obnova nedoložené |
+| Testovací VPS `sjv-monitoring` | Etapa A: dokončení a ověření datové části. Po produkčním přechodu etapa D: další vývoj, především webová nadstavba. Produkční sběr a databáze zůstanou oddělené | **aktuální** prostředí. Head kódu `0032_building_entrances` je IZOLOVANĚ OVĚŘENO 22. 12. 2026. Historické izolované schema a MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 zůstávají datované. K1: PostgreSQL running a healthy, živá migrace tehdy `0031`. Živá migrace na `0032` je NEOVĚŘENO. N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. Sběrný řetězec **není** ověřený jako celek. Cesta končí `decode_queue`. Obnova celého Restic snapshotu zůstává otevřená |
 | Produkční VPS | Etapa C: jediné aktivní produkční sběrné prostředí po závěrečném ověření a samostatném schválení; nová instalace a prázdná produkční databáze z projektových migrací; vlastní secrets, účty, zálohy a monitoring; DB nezávislá na testovacím VPS | **neexistuje / neidentifikované**; R42 ho nepojmenovává |
 
 Dlouhodobý postup etap A–D je v [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad). Testovací data se do produkce nepřenášejí ([rozhodnutí 20. 12. 2026](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí)). Čistá instalace etapy B, produkční nasazení etapy C a další vývoj etapy D **nejsou** provedené. Úspěšný test na VPS není povolením produkčního spuštění. Po budoucím přechodu testovací VPS slouží k dalšímu vývoji webu a dalších funkcí a nesmí neřízeně pokračovat v produkčním sběru. Historický požadavek R42 §3 na řízený přenos dat zůstává v decisions.md dohledatelný a je nahrazený. Zastavení testovacího collectoru a ošetření MQTT fronty / TX1/TX2 **nejsou** implementované.
@@ -81,7 +81,7 @@ W-MBus RX
   → frame_check (délka / dostupnost údajů z DLL hlavičky; původní bajty beze změny)
   → [1] filtr výrobce (ESP32 / přijímač)  ← konfigurovatelný; výchozí pass-all
   → queue (flash) → MQTT/TLS → VPS
-  → [2] filtr evidence SJV (server)      ← výrobce + výrobní číslo vs registr
+  → [2] filtr evidence SJV (server)      ← manufacturer_code + wmbus_id vs registr
        ├─ známé + povolené → TX1 uložení obálky → TX2 CRC / raw / denní keeper / decode_queue
        └─ neznámé / nepovolené → odmítnout; do DB SJV se neukládají
                                     (ACK unknown_meter jen pro frontu ESP)
@@ -90,7 +90,7 @@ W-MBus RX
 | Stupeň | Kde | Kritérium | Účel |
 | --- | --- | --- | --- |
 | 1 | ESP32 / přijímač | Manufacturer ID v DLL hlavičce W-MBus (M-field → kód EN 13757) | Omezení množství přenášených dat; **ne** per-meter whitelist |
-| 2 | VPS / collector | Výrobce + výrobní číslo vs evidence **všech** měřidel SJV (`meters` + oprávnění k příjmu) | Autoritativní rozhodnutí; cizí rádiový provoz do DB nepatří |
+| 2 | VPS / collector | `manufacturer_code` + `wmbus_id`, stav `active` a otevřená instalace. Výrobní číslo z typového štítku je v `meter_external_ids` / `nameplate` a filtr ho nepoužívá | Autoritativní rozhodnutí; cizí rádiový provoz do DB nepatří |
 
 Zásady:
 
@@ -102,7 +102,7 @@ Zásady:
 - Změna seznamu měřidel SJV nevyžaduje firmware, pokud přijímač výrobce už propouští.
 - Detail: [firmware-design.md](firmware-design.md), [data-ingestion.md](data-ingestion.md). Denní historie a raw 36 měsíců: [decisions.md](decisions.md) R39.
 
-**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker a AES v této etapě nejsou. MQTT collector je ve zdrojovém kódu E2.4.2-B/C. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; v provozu nenasazený. CRC neplatný telegram zůstane `crc_error` bez raw řádku.
+**Kód:** `meter_ingress_filter` (reject před TX1, bez durable unknown) odpovídá schválenému R7. TX2 `evaluate_item` vloží `ingest_receipts` a po CRC uloží původní rámec na ten receipt, kanonický rámec do `raw_telegrams`, poslední platný telegram dne do `raw_telegram_daily` a každý `pending` telegram do `decode_queue`. Stejný přenos zachycený dalším přijímačem uvnitř `dedup_window` dostane vlastní receipt s vlastními časy, připojí se ke stejnému `raw_telegrams`, zvýší `receipt_count` a doplní `capture_device_ids`. Druhá dekódovací úloha nevznikne. Stejný obsah mimo okno se s původním přenosem nesloučí. Denní keeper není zdroj fronty. Dekódovací worker a AES v této etapě nejsou. MQTT collector je ve zdrojovém kódu E2.4.2-B/C. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; v provozu nenasazený. Collector nezapisuje `device_boots`. CRC neplatný telegram zůstane `crc_error` bez raw řádku. Cesta končí `decode_queue`.
 
 ## Služby
 
@@ -112,10 +112,10 @@ Zásady:
 | `sjv-crowdsec` | `crowdsecurity/crowdsec` `v1.8.2` (tag i digest) | `sjv-internal`, `sjv-egress` | žádný | `cscli lapi status` na portu 8080 |
 | `sjv-postgresql` | lokální build z `postgres:19.0` a pgBackRest 2.60.1 | `sjv-internal` | žádný | `pg_isready` |
 | `sjv-mosquitto` | `${MOSQUITTO_IMAGE}` (`eclipse-mosquitto:2.1.2-alpine@sha256:75d6662…`); `compose/50-mosquitto.yml` je v `compose.yml` `include:` | checkout: `sjv-internal`, `sjv-mqtt-admin`, `sjv-mqtt` | checkout: `1883` jen na `10.10.10.20`; na VPS zatím nenasazeno | odběr `$SYS` na 1883 s účtem healthcheck; **bez** přímé závislosti na PostgreSQL; **`deploy.sh` službu nespouští** |
-| `sjv-backend` | lokální build `app/backend` | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` |
-| `sjv-collector` | připravený lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose/60-collector.yml` není v `compose.yml` a `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B, E2.4.2-C a E3 **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
+| `sjv-backend` | plánovaný; HTTP server v `app/backend` není | `sjv-proxy`, `sjv-internal` | žádný | `GET /readyz` plánovaný |
+| `sjv-collector` | lokální build `app/collector/Dockerfile`; kód `app/backend/sjv_collector`; `compose.yml` includuje `compose/60-collector.yml`; include neznamená spuštění; `deploy.sh` službu nespouští | `sjv-internal` | žádný | soubor heartbeat procesu; E2.4.2-B, E2.4.2-C a E3 **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO · NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | `sjv-worker` | plánovaný; stejný image jako collector, jiný entrypoint | `sjv-internal`, `sjv-egress` | žádný | soubor heartbeat procesu |
-| `sjv-web` | lokální build `app/frontend` na `nginx-unprivileged` | `sjv-proxy` | žádný | HTTP na interní port |
+| `sjv-web` | plánovaný; `app/frontend` v repozitáři není. Web se teď neimplementuje | `sjv-proxy` | žádný | HTTP na interní port |
 | `sjv-backup` | lokální build, Restic `0.19.1` | `sjv-egress` | žádný | soubor heartbeat plánovače |
 
 `sjv-backup` je trvalá služba. Restic i plánovač běží ve stejném kontejneru. Jednorázový `docker run` se nepoužívá.
@@ -138,7 +138,7 @@ Rozdíly proti referenci:
 
 Etapa B1b zavedla Traefik, CrowdSec a Compose základ. **B2** k tomu přidává bezpečnou lokální přípravu záloh a trvalý plánovač `sjv-backup`. Níže je současný stav repozitáře, ne historický popis B1b.
 
-V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` (už v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Služby aplikace v Compose ještě nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`; fragment `compose/60-collector.yml` existuje a v `compose.yml` není. `sjv-postgresql` a `sjv-mosquitto` jsou v Compose; `test.sh` ani `deploy.sh` je nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Izolované schema a MQTT testy používají vlastní dočasné kontejnery. Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; start brokeru je samostatný krok (veřejné MQTT TLS ukončuje Traefik). `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `pg_dump` a `restore.sh` v repozitáři nejsou. `scripts/backup.sh` vytváří jen lokální přípravu.
+V repozitáři jsou `compose.yml`, `compose/00-networks.yml`, `compose/10-traefik.yml`, `compose/15-traefik-admin-port.yml`, `compose/20-crowdsec.yml`, `compose/30-backup.yml`, `compose/40-postgresql.yml`, `compose/50-mosquitto.yml` a `compose/60-collector.yml` (vše v `include:`), `backup/`, `postgresql/`, `configs/traefik/dynamic/`, `configs/crowdsec/` a `configs/mosquitto/mosquitto.conf`. Include collectoru neznamená, že je collector spuštěný. Backend, worker a web v Compose provozu nejsou. Collector je ve zdrojovém kódu `app/backend/sjv_collector`. `sjv-postgresql`, `sjv-mosquitto` a collector `test.sh` ani `deploy.sh` nespouštějí (`deploy.sh` volá jen `up -d traefik crowdsec sjv-backup`). Diagnostický checkout `sjv-mqtt` neznamená nasazení collectoru. Izolované schema a MQTT testy používají vlastní dočasné kontejnery. Dynsec JSON zakládá ruční `init-mosquitto-dynsec.sh`; start brokeru je samostatný krok (veřejné MQTT TLS ukončuje Traefik). `sjv-backup` spouští `deploy.sh` jako plánovač `supervise`. Současný vzdálený Restic repozitář zakládá `init-backup.sh` jednorázovým `compose run --build --rm --no-deps sjv-backup init-repository`; to není start trvalé služby ani její restart. Pořadí patiček je `deploy.sh` → `init-backup.sh` → `post-deploy.sh`. `init.sh` a `deploy.sh` kopírují `postgresql/` a `backup/` do stack build contextů. Datový adresář PostgreSQL se tím nemění. Izolovaný test spustil `stanza-create`, `pgbackrest check`, plnou zálohu a obnovu do samostatného clusteru. `scripts/backup.sh` vytváří jen lokální přípravu včetně dumpu. Produkční `restore.sh` v repozitáři není. `scripts/restore-test.sh` je N2 test. `scripts/restore-snapshot-test.sh` v checkoutu je; doložený PASS tohoto běhu v aktuální evidenci není.
 
 - Sítě jsou `external`. Zakládá je `deploy.sh` a označí je `com.infrastructure-sjv.managed=true`. Cizí síť se stejným jménem skript nemění ani nemaže. `sjv-internal` a `sjv-mqtt-admin` vznikají s `--internal`.
 - Pevná adresa Traefiku na `sjv-proxy` je první adresa za branou této sítě. Počítá ji `deploy.sh` při renderu, zapíše do `runtime/traefik-proxy-address` a předá Compose jako `TRAEFIK_PROXY_ADDRESS`. V `.env` tato hodnota **není**. Holý `docker compose` (i jen `up -d sjv-mosquitto`) bez exportu této proměnné selže, protože `compose/10-traefik.yml` má `${TRAEFIK_PROXY_ADDRESS:?}` a Compose interpoluje celý projekt. Obalené volání v `scripts/lib/deploy/docker.sh` soubor načte samo; ruční start Mosquitta musí hodnotu exportovat (viz [operations.md](operations.md)).
@@ -335,7 +335,7 @@ Dvě záložní umístění a stavy ověření: [backup-strategy.md](backup-stra
 - Lokální image se staví při `deploy.sh`. Base image je zafixovaná přes tag a digest, závislosti přes `uv.lock` a `package-lock.json`. Tag lokálního image je `infrastructure-sjv/<služba>:<git-commit>`. Commit se zapíše do `state/deployed-commit`.
 - PostgreSQL je `19.0`. Base image `docker.io/library/postgres:19.0` má v `.env.example` tag i index digest (`POSTGRES_IMAGE`). pgBackRest je `2.60.1` (`PGBACKREST_VERSION`). Restic je zafixovaný na `0.19.1`. Traefik, CrowdSec a bouncer plugin jsou zafixované v `.env.example`: Traefik `v3.7.17`, CrowdSec `v1.8.2`, plugin `v1.8.1`. Řada 3.6 už nemá bezpečnostní podporu. Tag `v3.7.18` k 9. 11. 2026 nebyl vydaný.
 - **Mosquitto:** `MOSQUITTO_IMAGE` v `.env.example` je `docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98`. Služba je v `compose/50-mosquitto.yml` (součást `compose.yml` `include:`); konfig `configs/mosquitto/mosquitto.conf`. `deploy.sh` broker nespouští. wmbusmeters `release-3.0.0` zůstává zmínkou bez pinu.
-- Verze Pythonu, Node a rest-server se ověří a zafixují ve fázi 1. pgBackRest 2.60.1 má shodný formát `pg_control` a WAL s PostgreSQL 19.0. Izolovaný test touto dvojicí dokončil plnou zálohu a obnovu aktuálního clusteru. Doložení 20. 12. 2026 na testovacím VPS: lokální příprava, full backup a denní snapshot. PITR na zvolený čas, kontrola integrity, ověřená obnova a produkční `restore.sh` ověřené nejsou. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
+- Verze Pythonu, Node a rest-server se ověří a zafixují ve fázi 1. pgBackRest 2.60.1 má shodný formát `pg_control` a WAL s PostgreSQL 19.0. Izolovaný test touto dvojicí dokončil plnou zálohu a obnovu aktuálního clusteru. Doložení 20. 12. 2026 na testovacím VPS: lokální příprava, full backup, denní snapshot, N2, `restic check` a `pgbackrest verify`. N2 je obnova z lokálního pgBackRest a logická obnova dumpu, ne obnova celého Restic snapshotu. PITR na zvolený čas, obnova celého Restic snapshotu a produkční `restore.sh` zůstávají otevřené. Postup je v [operations.md](operations.md#záloha-a-obnova-postgresql).
 
 ## Skripty
 
@@ -396,15 +396,14 @@ Infrastructure-sjv/
 ├── README.md  .env.example  .gitignore  compose.yml
 ├── compose/   00-networks.yml 10-traefik.yml 15-traefik-admin-port.yml 20-crowdsec.yml
 │              30-backup.yml 40-postgresql.yml 50-mosquitto.yml (v include:; deploy nespouští)
-│              55-backend.yml (plán) 60-collector.yml (připravený fragment, deploy nespouští) 65-worker.yml (plán) 70-web.yml (plán)
+│              55-backend.yml (plán) 60-collector.yml (v include:; deploy nespouští) 65-worker.yml (plán) 70-web.yml (plán)
 ├── configs/   traefik/ crowdsec/ mosquitto/ postgres/ systemd/
 ├── app/       backend/ (včetně zdrojového `backend/sjv_collector`); collector/Dockerfile je připravený; frontend/ je plánovaný, zatím není
 ├── scripts/   config.sh init.sh update-env.sh check-env.sh deploy.sh init-backup.sh post-deploy.sh
-│              upgrade.sh reload.sh test.sh shellcheck.sh create-dashboard-user.sh
-│              create-admin.sh maintenance.sh
+│              reload.sh test.sh shellcheck.sh create-dashboard-user.sh mqtt-users.sh
 │              (cert-sync.sh nahrazen TLS terminací MQTT v Traefiku)
-│              backup.sh backup-verify.sh backup-remote.sh backup-status.sh
-│              restore.sh restore-test.sh
+│              backup.sh restore-test.sh restore-snapshot-test.sh
+│              upgrade.sh, maintenance.sh, backup-verify.sh a restore.sh v repozitáři nejsou
 │              lib/{logging.sh,common.sh,env/,deploy/,backup/,crowdsec/,tests/}
 └── docs/      architecture.md database-design.md data-ingestion.md security.md
                backup-strategy.md external-changes.md firmware-design.md

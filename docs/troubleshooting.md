@@ -3,6 +3,8 @@
 Evidence problémů a ověřených řešení. Domněnky nejsou potvrzené příčiny.
 Související: [project-state.md](project-state.md) · [operations.md](operations.md) · [backup-strategy.md](backup-strategy.md) · [next-steps.md](next-steps.md)
 
+Aktuální stav 22. 12. 2026: Alembic head kódu `0032_building_entrances` je IZOLOVANĚ OVĚŘENO. Collector je IMPLEMENTOVÁNO · NENASAZENO. Decode worker NEIMPLEMENTOVÁNO. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu. `deploy.sh` collector nespouští. Include v Compose neznamená spuštění.
+
 ---
 
 ## restic-daily-zero-files
@@ -33,7 +35,7 @@ Související: [project-state.md](project-state.md) · [operations.md](operation
 
 Healthy heartbeat ≠ úspěšná záloha. Snapshot ID ≠ restorable data.
 
-**Stav 20. 12. 2026:** výše uvedená příčina z 15. 12. 2026 zůstává historií. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy, stanza `sjv` je vytvořená a kontrola úspěšná, WAL archivace je úspěšná. Lokální příprava `20261220T065832Z-3913888-20855`, full backup `20261220-075833F` a denní snapshot po opravě GID 999 jsou doložené. `last-restorable` potvrzuje základní kontrolu snapshotu, nikoli obnovitelnost. N2 zůstává OPEN. Ověřená obnova doložená není. Stanza a WAL archivace úspěšnou denní zálohu nenahrazují. Snapshot a `last-restorable` ověřenou obnovu nenahrazují.
+**Stav 20. 12. 2026:** výše uvedená příčina z 15. 12. 2026 zůstává historií. Doložení 20. 12. 2026: testovací PostgreSQL je running a healthy, stanza `sjv` je vytvořená a kontrola úspěšná, WAL archivace je úspěšná. Lokální příprava `20261220T065832Z-3913888-20855`, full backup `20261220-075833F` a denní snapshot po opravě GID 999 jsou doložené. `last-restorable` potvrzuje základní kontrolu snapshotu, nikoli obnovitelnost. Pozdější doložení téhož dne: N2 HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS; `restic check` a `pgbackrest verify` PROVOZNĚ OVĚŘENO. Historický mezistav před N2: N2 OPEN. Obnova celého Restic snapshotu zůstává otevřená. Stanza a WAL archivace úspěšnou denní zálohu nenahrazují. Snapshot a `last-restorable` ověřenou obnovu nenahrazují. N2 ani kontroly repository nejsou obnova celého Restic snapshotu.
 
 Pozdější provozní nález 20. 12. 2026: `sjv-backup` s `cap_drop: ALL` bez doplňkové skupiny GID 999 nečetl pgBackRest adresáře. Oprava přidala `group_add: "999"` do `compose/30-backup.yml`. Po nasazení scheduler hlásí denní zálohu `status: ok`. Tento zápis VPS znovu nekontroloval.
 
@@ -70,7 +72,7 @@ Denní běh `ok`, **nenulový** počet zpracovaných souborů, aktualizovaný `s
 
 ### Stav
 
-**PŘÍČINA OVĚŘENA** 15. 12. 2026 · image opraven (skip bez přípravy) · lokální příprava a denní snapshot 20. 12. 2026 doložené · kontrola integrity a ověřená obnova stále **ne** · N2 OPEN
+**PŘÍČINA OVĚŘENA** 15. 12. 2026 · image opraven (skip bez přípravy) · lokální příprava a denní snapshot 20. 12. 2026 doložené · `restic check` a `pgbackrest verify` PROVOZNĚ OVĚŘENO 20. 12. 2026 · N2 HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS 20. 12. 2026 · obnova celého Restic snapshotu zůstává otevřená. Historický stav v době N1: N2 OPEN.
 
 ---
 

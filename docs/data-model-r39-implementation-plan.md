@@ -1,13 +1,13 @@
 # Návrh implementace R39 — S0a / S0b
 
 **Stav dokumentu:** schválený návrhový text (6. revize). Pravidla R39 / Q* se nemění.
-Datum textu: 2026-12-02 (doplnění §3.1b). **Aktuální stav kódu a izolovaných testů: 19. 12. 2026** (tabulka níže). Historický stav kódu 2026-12-03 zůstává v §1.
+Datum textu: 2026-12-02 (doplnění §3.1b). **Aktuální stav kódu a izolovaných testů: 22. 12. 2026** (tabulka níže). Historický stav kódu 2026-12-03 zůstává v §1. Historické izolované výsledky 19. 12. 2026 patřily headu `0031`.
 Závazné zdroje: [data-contract.md](data-contract.md), [decisions.md](decisions.md) (R39), [database-design.md](database-design.md), [data-ingestion.md](data-ingestion.md), [next-steps.md](next-steps.md), [project-state.md](project-state.md).
 
 Tento dokument **nemění** společný datový kontrakt. Implementace probíhá po krocích §9 (M1…).
 Zachována je osa 5./6. revize (trigger ≠ invalidace).
 
-### Stav implementace (aktuální evidence 19. 12. 2026)
+### Stav implementace (aktuální evidence 22. 12. 2026)
 
 | Etapa | Stav |
 | --- | --- |
@@ -16,17 +16,19 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 | M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
 | Q11 COMMIT per meter (A) | **schváleno** |
 | M3 close + consumer (`0011`) | **HOTOVO v kódu**; izolované PG IT 19. 12. 2026 PASS; provozní scheduler ne |
-| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Aktuální head kódu je `0031_ingest_rejections_mqtt_delivery` |
-| Izolované PG IT | **OTESTOVÁNO 19. 12. 2026** na head `0031` (`sjv` + `sjv_repeat`). Historický stav 2026-12-03: NEOVĚŘENO na 0011 |
+| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Historický head 19. 12. 2026: `0031_ingest_rejections_mqtt_delivery`. Aktuální head kódu je `0032_building_entrances` |
+| Izolované PG IT | **IZOLOVANĚ OVĚŘENO 22. 12. 2026** na head `0032` podle doložených výsledků v [project-state.md](project-state.md). Historický PASS 19. 12. 2026 byl na headu `0031`. Historický stav 2026-12-03: NEOVĚŘENO na 0011 |
 | M3 předimplementační revize | **HOTOVO** |
-| Writer reading→enqueue | nezačato (mimo M3) |
-| M4 36m retence keepra | nezačata |
+| Writer reading→enqueue | nezačato (mimo M3). Provozní close scheduler chybí |
+| M4 36m retence keepra | SQL funkce `sjv_retain_raw_telegram_daily` existuje. Provozní scheduler chybí. Unikátní `raw_telegrams` mají v SQL 24měsíční mazání |
 
 §1 níže je **historický snapshot** analýzy (kolem head 0007 / před M1). Kde koliduje s tabulkou výše, platí tabulka a [project-state.md](project-state.md). Návrhová pravidla §3–§14 zůstávají závazná.
 
 ---
 
-## 1. Shrnutí současného stavu (ověřeno v kódu)
+## 1. Shrnutí historického stavu (ověřeno v kódu k 2026-12-03)
+
+Aktuální stav je v tabulce nahoře. TX2 dnes zapisuje `raw_telegrams`. Tento oddíl zůstává historickým snapshotem.
 
 ### 1.1 Alembic
 
@@ -65,7 +67,7 @@ Tabulky vznikají z `app/backend/sjv_db/metadata.py` přes `0001_ingest_schema` 
 ### 1.6 Retence `sjv_retain_ingest_month` (`0003_post.sql`)
 
 - Komentář a cutoff: **výhradně `interval '24 months'`** (UTC month trunc v `sjv_retention_month_ok`).
-- **Neexistuje** samostatná 36měsíční větev v SQL (docs o 36m pro payloady jsou **cíl/návrh**, ne aktuální kód).
+- Historický snapshot §1.6 popisuje stav před `0021`. Aktuální SQL: `0021_post.sql` drží 24měsíční mazání `raw_telegrams` a 36měsíční `sjv_retain_raw_telegram_daily`. Scheduler chybí.
 - Top-level procedura `sjv_retain_ingest_month` / `sjv_retention_record_failure` běží **právy volajícího** (bez `SECURITY DEFINER`, bez `SET`) — nutné kvůli `COMMIT` uvnitř.
 - Mazání / detach / zápis `retention_log` dělají helpery **`SECURITY DEFINER`**, owner `sjv_owner`, `SET search_path = public`.
 - `EXECUTE` na veřejné retenční procedury: jen `sjv_maintenance` (+ vlastník). `PUBLIC` revoked.

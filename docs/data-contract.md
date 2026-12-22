@@ -7,6 +7,8 @@ Související: [data-ingestion.md](data-ingestion.md) · [database-design.md](da
 
 **Změna tohoto kontraktu** vyžaduje výslovné architektonické rozhodnutí a aktualizaci související dokumentace. Bez toho se kontrakt nemění odhadem.
 
+**Aktuální stav kódu (22. 12. 2026):** Alembic head `0032_building_entrances` · IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO. Cesta příjmu končí `raw_telegrams` → `decode_queue`. Decode worker, zápis `meter_readings` a provozní denní uzávěrka jsou NEIMPLEMENTOVÁNO. Schválený kontrakt se tímto zápisem nemění. Stav projektu: [project-state.md](project-state.md).
+
 **R41 a MQTT:** R41 **nemění** MQTT topics ani envelope. Telemetrie přijímače zůstává na `…/telemetry`; identita položky v DB MUST odpovídat `(ingest_source_id, msg_key_namespace, msg_key, item_index)` (R41/M4). Diagnostika měřidel je oddělená (dekód známých měřidel, R7).
 
 ## 0. Nejvyšší zásada: ochrana dat
@@ -211,7 +213,7 @@ Ethernet/LTE MUST NOT měnit `msg_key_namespace` (`mqtt`) ani pořadí/retry kon
 | `…/ack` | server→device | QoS 1 (po COMMIT) |
 | `…/config` | server→device | retained |
 
-Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu. Collector je ve zdrojovém kódu; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; produkční collector **není** v provozu. **R41 tento katalog nemění** (žádný nový topic, žádná změna envelope).
+Trusted parser + `auth_resolve` dnes pokrývají **telegrams**. Ostatní topics jsou ve schváleném katalogu. Collector je ve zdrojovém kódu a dnes odebírá jen `telegrams`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly; collector **není** NASAZENO. **R41 tento katalog nemění** (žádný nový topic, žádná změna envelope).
 
 ### 5.2 PUBACK vs aplikační ACK
 
@@ -269,11 +271,11 @@ Interní `crc_error` se při sestavení Application ACK mapuje na existující w
 | --- | --- | --- |
 | Původní návrh | všechny telegramy **24 měsíců** | **historické** |
 | Platné (R39) | **poslední platný** telegram evidovaného měřidla / den; **36 měsíců**; původní bajty **včetně CRC**, bez dešifrování; důkazní podklad | **aktuálně platné** |
-| SQL | unikáty `raw_telegrams` 24m; keeper `raw_telegram_daily` M2; M4 36m otevřené; CRC/writer mezery | **částečný nesoulad** |
+| SQL | unikáty `raw_telegrams` 24m; keeper `raw_telegram_daily` má 36měsíční `sjv_retain_raw_telegram_daily`; scheduler `maintenance.sh` chybí; decode worker chybí | **otevřený implementační nesoulad** |
 
 ### 7.3 Filtrace neznámých (R7)
 
-Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evidence unknown radio ani reprocess **nejsou** schválený cíl.
+Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evidence unknown radio ani reprocess **nejsou** schválený cíl. Implementovaný filtr bere `manufacturer_code` + `wmbus_id`, stav `active` a otevřenou instalaci. Výrobní číslo z typového štítku je samostatný identifikátor. Schválené znění R7 se tímto zápisem nemění.
 
 ---
 
@@ -282,8 +284,9 @@ Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evi
 | | A — VPS | B — PC server |
 | --- | --- | --- |
 | Umístění | `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR`) | `domaPcServer` + append-only `rest-server` (E5/E6) |
-| Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty. Doložení 20. 12. 2026: lokální příprava, full backup `20261220-075833F`, dump, stanza `sjv` a WAL archivace | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*`; denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` |
-| Neověřeno | přítomnost pgBackRest backupu a WAL ve snapshotu; `restic check`; `pgbackrest verify`; ověřená obnova; N2 OPEN | LAN IP/porty; obnova ze vzdálené kopie |
+| Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty. Doložení 20. 12. 2026: lokální příprava, full backup `20261220-075833F`, dump, stanza `sjv`, WAL archivace, N2, `pgbackrest verify` | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*`; starší snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951`; novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015`; `restic check` PASS |
+| Neověřeno | obnova celého Restic snapshotu; PITR na zvolený čas; produkční restore runbook | LAN IP/porty; obnova ze vzdálené kopie |
+| Doloženo 20. 12. 2026 | lokální příprava, full backup, dump, denní snapshoty, N2, `restic check`, `pgbackrest verify` | N2 ani kontroly repository nejsou obnova celého Restic snapshotu |
 
 Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.md), [operations.md](operations.md).
 
@@ -296,11 +299,13 @@ Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.m
 | Interní `contract.py` typy | HOTOVO (knihovna) |
 | ESP wire parser `wire_esp.py` | HOTOVO (knihovna) |
 | Trusted accept / R37 báze | HOTOVO (knihovna + SQL O4-B); collector runtime ve zdrojovém kódu, izolované MQTT testy 19. 12. 2026 PASS, nenasazeno |
-| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish E3 IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 · NENASAZENO |
+| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish E3 IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 20. 12. 2026 · NENASAZENO |
 | Firmware v repo / produkční fronta | PLÁNOVÁNO (docs); T3S3 CRC publish mimo repo (report) |
 | Denní historie R39 schema M1–M3 | HOTOVO v kódu (`0011`, `d6b219b`); izolované PG IT 19. 12. 2026 PASS; writer enqueue ne |
-| Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ (schváleno 36m; M2 keeper; 36m procedura = M4; SQL unikáty stále 24m) |
+| Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ: schváleno 36m; keeper SQL 36m existuje; scheduler chybí; SQL unikáty `raw_telegrams` stále 24m |
 | Zápis `raw_telegrams` z evaluatoru | TX2 zapisuje `raw_telegrams` / `decode_queue` / keeper; izolované schema testy 19. 12. 2026 PASS |
-| MQTT collector runtime | IMPLEMENTOVÁNO v `app/backend/sjv_collector`; izolované MQTT testy včetně E3 PASS 19.–20. 12. 2026; Compose/`deploy.sh` nespouštějí |
+| MQTT collector runtime | IMPLEMENTOVÁNO v `app/backend/sjv_collector`; izolované MQTT testy včetně E3 PASS 19.–20. 12. 2026; `compose.yml` collector includuje; `deploy.sh` ho nespouští; NASAZENO není |
+| Decode worker a `meter_readings` runtime | NEIMPLEMENTOVÁNO; cesta končí `decode_queue` | |
+| Alembic head kódu | `0032_building_entrances` · IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026 | |
 
 Aktuální provozní stav projektu: [project-state.md](project-state.md).

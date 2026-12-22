@@ -1,12 +1,22 @@
 # Implementační plán
 
-Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skutečných dat je 1. 1. 2027. Schválení dokumentace neznamená souhlas s implementací. Zápis milníku neznamená, že je splněný. Každá fáze končí ověřitelnými kritérii. Změny mimo repozitář (E1–E7 z [external-changes.md](external-changes.md)) se provádějí jen po samostatném schválení.
+Stav: aktuální rámec jsou etapy A–D. Historický úvodní stav fází 1–13 zůstává „čeká na schválení“ jen jako záznam původního plánu. Cílový termín zahájení ostrého sběru skutečných dat je 1. 1. 2027. Schválení dokumentace neznamená souhlas s implementací. Zápis milníku neznamená, že je splněný. Každá fáze končí ověřitelnými kritérii. Změny mimo repozitář (E1–E7 z [external-changes.md](external-changes.md)) se provádějí jen po samostatném schválení.
 
 **Pracovní postup:** ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
 **R42 (19. 12. 2026):** aktuální VPS `sjv-monitoring` je vývojové a testovací prostředí. Sběrná část se nejdřív kompletně implementuje a ověří zde. Produkční VPS se aktivuje až po tomto ověření. R42 nemění R7, R31, R39, R41, MQTT kontrakt ani PostgreSQL jako zdroj pravdy. Produkční připravenost ani splnění termínu 1. 1. 2027 tento zápis **neoznačuje** za hotové. Termín 1. 1. 2027 a znění R33 se nemění. Vztah tohoto termínu k dokončení etap A a B vyžaduje **samostatné rozhodnutí**.
 
-**Dlouhodobé etapy A–D (20. 12. 2026):** etapa A dokončí datovou část na testovacím VPS včetně záloh a ověřené obnovy. Etapa B provede čistou instalaci a závěrečné ověření. Etapa C je produkční nasazení se samostatným schválením. Etapa D vrátí testovací VPS k dalšímu vývoji, především webu. Úspěšný test na VPS není povolením produkčního spuštění. Žádná z těchto etap není tímto zápisem dokončená. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad).
+**Aktuální plán (etapy A–D):**
+
+**Etapa A — dokončení datové části na testovacím VPS:** ověřené schéma, registrace měřidel, decode worker, odečty, denní historie, důvěryhodný čas, údržba a retence, provozní E2E, zálohy a obnova, dokumentace. Schéma `0032_building_entrances` je IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026. Ostatní body etapy A zůstávají otevřené.
+
+**Etapa B — odstranění testovacího projektu a čistá instalace:** odstranění současné testovací instalace, nová instalace z repozitáře, ověření podle dokumentovaného postupu. Neprovedeno.
+
+**Etapa C — samostatný provozní VPS:** samostatné schválení, čistá instalace, žádný přenos testovacích dat, skutečný sběr až po schválení. Neprovedeno.
+
+**Etapa D — webová administrace:** backendové API a UI nad ověřenou datovou částí. UI se implementuje až po etapě C. Web se teď neimplementuje.
+
+Fáze 1–13 níže jsou **historický fázový plán**. Nejsou aktuální plán, pokud jsou v rozporu s etapami A–D. Historické záznamy se nemažou. Úspěšný test na VPS není povolením produkčního spuštění. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad) a [next-steps.md](next-steps.md).
 
 **Testovací data (20. 12. 2026):** data etapy A jsou výhradně testovací a do produkce se nepřenášejí. Produkční databáze vznikne novou instalací a projektovými migracemi. Historický požadavek R42 na přenos testovací databázové historie je nahrazený. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 
@@ -24,7 +34,7 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 | E2, E3, E4 | ostrý provoz (fáze 13) |
 | SMTP (E7) | odesílání notifikací (fáze 9). Do té doby zůstávají ve frontě a v administraci |
 
-## Fáze
+## Fáze (historický plán 1–13; aktuální rámec jsou etapy A–D)
 
 ### 1. Kostra repozitáře a skriptů
 
@@ -40,7 +50,7 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
 
 ### 2. PostgreSQL a lokální zálohy
 
-- Vlastní image z připnutého `postgres:19.0` a pgBackRest 2.60.1, `--data-checksums`, archivace WAL, `expire-auto = n`. Soubory image a `compose/40-postgresql.yml` jsou v repozitáři. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu a obnovu. Doložení 20. 12. 2026 na testovacím VPS: PostgreSQL running a healthy, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná, pgBackRest full backup `20261220-075833F`. PITR na zvolený čas, `pgbackrest verify`, ověřená obnova a `restore.sh` doložené nejsou, takže kritéria hotovo této fáze splněná nejsou. N2 zůstává OPEN.
+- Vlastní image z připnutého `postgres:19.0` a pgBackRest 2.60.1, `--data-checksums`, archivace WAL, `expire-auto = n`. Soubory image a `compose/40-postgresql.yml` jsou v repozitáři. Izolovaný test 20. 11. 2026 dokončil `stanza-create`, `check`, plnou zálohu a obnovu. Doložení 20. 12. 2026 na testovacím VPS: PostgreSQL running a healthy, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná, pgBackRest full backup `20261220-075833F`, `pgbackrest verify` PASS, N2 restore test PASS. PITR na zvolený čas, obnova celého Restic snapshotu a `restore.sh` doložené nejsou. Historický stav před N2: N2 OPEN. Fáze 2 jako historická fáze tím není aktuální plán; aktuální rámec je etapa A.
 - Role DB přes `\getenv`, pořadí deploye „nejdřív DB“.
 - `scripts/backup.sh` vytvoří jen lokální přípravu: pgBackRest backup, PostgreSQL dump a recovery soubory. Denní Restic snapshot vytváří výhradně `sjv-backup`. `backup-verify.sh`, `backup-status.sh`, `restore.sh` (lokální zdroj) a systemd timery se zámky zatím nejsou. Expire a mazání dumpů skript nedělá.
 - Hotovo, když:
@@ -63,12 +73,12 @@ Stav: čeká na schválení. Cílový termín zahájení ostrého sběru skuteč
   - všechny testy projdou,
   - `restore-test.sh` ze vzdáleného zdroje projde,
   - vzdálené RPO je v běžném provozu naměřené do 15 minut. Při obsazeném `restic-job.lock` nebo `repo.lock` se `wal` přeskočí a další pokus je až po `SJV_BACKUP_WAL_RETRY_SECONDS` (výchozí 60 s). Dlouhá denní úloha Resticu může 15minutový interval RPO překročit. Souběžný Restic se nespouští.
-- Doložení 20. 12. 2026: denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a `last-restorable` se `status: ok`. `last-restorable` potvrzuje základní kontrolu snapshotu, nikoli obnovitelnost. Tato fáze zůstává nesplněná, dokud neproběhne kontrola integrity a test obnovy.
+- Doložení 20. 12. 2026: denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a `last-restorable` se `status: ok`. `last-restorable` potvrzuje základní kontrolu snapshotu, nikoli obnovitelnost. Pozdější doložení téhož dne: novější snapshot, `restic check` a `pgbackrest verify`. Historický mezistav před kontrolou integrity zůstává. Fáze 3 jako historická fáze zůstává nesplněná, dokud neproběhne obnova celého Restic snapshotu. N2 ani kontroly repository tuto obnovu nenahrazují. Aktuální rámec je etapa A.
 - **Bez splnění této fáze se do systému nenahrávají skutečná data.**
 
 ### 4. Schéma databáze a migrace
 
-**Stav 20. 12. 2026:** schéma a migrace jsou v kódu až k head `0031_ingest_rejections_mqtt_delivery`. Izolovaný `isolated-schema-test.sh` na VPS 19. 12. 2026 prošel na dvou prázdných databázích `sjv` a `sjv_repeat`. K1 migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je doložená jako dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Fáze 4 **není uzavřená**: chybí `maintenance.sh`, odhad objemu a některé body „Hotovo, když“ vázané na ACRIOS PoC nebo na provoz. Historický text níže popisuje starší dílčí stav. Historický stav 19. 12. 2026 popisoval jen izolované ověření.
+**Stav 22. 12. 2026:** aktuální Alembic head kódu je `0032_building_entrances` · IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO. Historický stav 20. 12. 2026: schéma tehdy končilo `0031_ingest_rejections_mqtt_delivery`; izolovaný test 19. 12. 2026 prošel na `sjv` a `sjv_repeat`; K1 migrace testovací PostgreSQL na `0031` je doložená. Živá migrace na `0032` je NEOVĚŘENO. Chybí `maintenance.sh`, registrace měřidel, decode worker a provozní close. Historický text níže popisuje starší dílčí stav.
 
 Historický dílčí stav: K 20. 11. 2026 byla hotová jen první část: migrace `0001_ingest_schema`, oprávnění přijímajících procesů k `INSERT` do `decode_queue`, spotřeba fronty rolí `sjv_worker` a izolovaný test na prázdné PostgreSQL 19.0. R34 v téže migraci drží roli fragmentu, měsíc `device_events` podle `received_at` a mapování `endpoint_credentials`. K 21. 11. 2026 je v `0003_retention` procedura `sjv_retain_ingest_month` pro ingest starší než 24 měsíců, protokol `retention_log` a izolované testy na PostgreSQL 19.0. Testy pokrývají uvolnění session zámku při zachytitelné chybě, zákaz souběžného běhu, validaci záznamu `failed` a oprávnění rolí. `COMMIT` po získání zámku procedura zachytit neumí; zbytek session odemkne `sjv_retention_release_lock`. Denní `maintenance.sh` a jeho timer hotové nejsou. Fáze 4 tím není uzavřená. Chybí kmenová data, členství, instalace, výměny, metrologie, notifikace, audit, `maintenance.sh` a testy, které na těchto tabulkách stojí. Collector, MQTT a dekodér nejsou součástí této části. `sjv_collector`, `sjv_api` a `sjv_worker` `secret_enc` nečtou. `sjv_readonly` na `endpoint_credentials` čte jen metadata řádku a `secret_enc` ne. Kdo bude DTLS PSK číst, zůstává otevřené do návrhu UDP/DTLS listeneru. Odchozí token platformy v této tabulce není a do Etapy 1 nepatří.
 
@@ -114,7 +124,7 @@ Historický dílčí stav: K 20. 11. 2026 byla hotová jen první část: migrac
 
 K 21. 11. 2026 ukládá `sjv_ingest.accept` podle R35 původní obálku a její položky jednou potvrzenou transakcí jako `sjv_collector`. `content_kind` je `opaque`, dokud formát není známý bez dalšího vyhodnocení. Bajty položky jsou v `ingest_payload_items.original` a bajty obálky nenahrazují. `proof_basis` zůstává prázdná (R37/O4: obecná `accept()` má NULL basis trvale; produkční ESP MQTT bázi nastaví `trusted_esp_accept`, T2). Vstupní `identifier_proven` se uloží a při načtení vrátí, klíč zprávy z něj nevznikne. Platná obálka po tomto kroku příjem nemá a čeká na vyhodnocení. `accepted` se pro neposouzené bajty nezapisuje. Prázdná obálka má nula položek a po druhé transakci jeden příjem `invalid` s `item_index = -1`. `load_envelope` z uloženého payloadu a položek složí původní `Envelope`. Samo nic nezapíše a identitu nerozhoduje.
 
-K 27. 11. 2026 je implementované `evaluate_item`: TX2 advisory lock na TX1 identitu, short-circuit při existujícím receiptu, R20 upsert `ingest_message_keys` (včetně `delivery_count` a zachování `outcome` / `original_receipt_*`) a sloupcový `UPDATE (status)` na `ingest_receipts` pro `sjv_collector` (migrace `0004_receipt_status_update`). Od migrace `0030_ingest_raw_queue` TX2 u `raw_wmbus` s čitelnou DLL identitou ověří R7 a CRC, uloží raw telegram a při `pending` vloží `decode_queue`. `device_events` a `device_telemetry` evaluator dál nezapisuje. R20 / `proof_basis` brána je v library vrstvě implementovaná a testovaná (`_allows_r20`: R20 jen při `proof_basis = esp_queue_v1`, namespace `mqtt` a platné identitě; immutable shoda → `duplicate_delivery`, neshoda → `content_mismatch`). Hop B `manual_ack` je ve zdrojovém kódu `sjv_collector`. Izolované MQTT testy 19. 12. 2026 P1–P10 a R7 PASS. Collector v Compose/`deploy.sh` není nasazený. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026.
+K 27. 11. 2026 je implementované `evaluate_item`: TX2 advisory lock na TX1 identitu, short-circuit při existujícím receiptu, R20 upsert `ingest_message_keys` (včetně `delivery_count` a zachování `outcome` / `original_receipt_*`) a sloupcový `UPDATE (status)` na `ingest_receipts` pro `sjv_collector` (migrace `0004_receipt_status_update`). Od migrace `0030_ingest_raw_queue` TX2 u `raw_wmbus` s čitelnou DLL identitou ověří R7 a CRC, uloží raw telegram a při `pending` vloží `decode_queue`. `device_events` a `device_telemetry` evaluator dál nezapisuje. R20 / `proof_basis` brána je v library vrstvě implementovaná a testovaná (`_allows_r20`: R20 jen při `proof_basis = esp_queue_v1`, namespace `mqtt` a platné identitě; immutable shoda → `duplicate_delivery`, neshoda → `content_mismatch`). Hop B `manual_ack` je ve zdrojovém kódu `sjv_collector`. Izolované MQTT testy 19. 12. 2026 P1–P10 a R7 PASS. `compose.yml` collector includuje; include neznamená spuštění. `deploy.sh` collector nespouští. Collector je NENASAZENO. E3 Application ACK publish je IZOLOVANĚ OVĚŘENO 20. 12. 2026.
 
 K 28. 11. 2026 je schváleno kontraktní [R37](decisions.md) (`esp_queue_v1`): důkaz identity položky ESP fronty, R20 `item_index` = 0 pro tuto bázi, `esp_queue_immutable_v1`, NVS boot rezervace a registrace `esp_instance`. Téhož dne je schváleno [R37-O1](decisions.md) (D1, D2, D4, D6, D7): `content_mismatch`, ACK = `keys.outcome` při S1, S3 ACK `invalid` na unikátní `msg_key`, R20 i při terminálním `invalid`, oddělení MQTT PUBACK a application ACK. Téhož dne je schváleno [R37-O4](decisions.md) (varianta B): `trusted_esp_accept`, `accept()` vždy `proof_basis` NULL, první registrace přes `sjv_esp_instance_register_free`, INVOKER BEFORE INSERT trigger + DEFINER `sjv_esp_p4_assert` (zámky §6 bez `UPDATE` grantu collectoru na `device_external_ids`), P2 jen u collectoru. K 29. 11. 2026 je schváleno [R37-O2](decisions.md) a [R37-O3](decisions.md). **Implementováno (library):** O4-B migrace `0006`, `trusted_esp_accept` (T2), `wire_esp` + `auth_resolve` (T3-B), uint typy `age_ms`/`tx_boot`/`tx_uptime_ms` migrací `0007`, pure orchestrátor T3-C.1, ACK sweep T3-C.2a/2b (`fetch_ack_candidates`, `list_ack_sweep_months`, `sweep_ack_run` + `build_application_ack`; bez MQTT publish). **Ještě ne:** provozní MQTT collector, firmware NVS/LittleFS dle O2/O3, persistence/API admin schválení rotace. Hop B `manual_ack` je ve zdrojovém kódu a izolované MQTT testy 19. 12. 2026 prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO 20. 12. 2026 a v provozu nenasazený. O3 **není** HW-otestované ani produkčně uzavřené. R37/O1/O2/O3/O4 není potvrzením produkční připravenosti.
 
@@ -131,10 +141,12 @@ K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m
 
 - **R7:** neznámá / nepovolená měřidla reject bez uložení (současný `meter_ingress_filter`); doplnit M-field + manufacturer v allowlistu; **nezavádět** unknown radio evidence / reprocess.
 - **R39 dešifrované:** schema close/carry-forward (`meter_daily_values`) je v kódu; izolované PG IT M3 19. 12. 2026 prošly. Writer reading→enqueue, provozní scheduler a web rozlišení `observed` / `carried_forward` / `measured_at` chybí. Spotřeba = rozdíl stavů.
-- **R39 raw (implementováno v TX2; izolované schema testy 19. 12. 2026 prošly):** CRC gate → `raw_telegrams` + `decode_queue` pro každý `pending` telegram; denní keeper `raw_telegram_daily` drží poslední platný telegram dne včetně `original_frame`. Cílová retence keepra 36 měsíců zůstává M4 a není hotová. `raw_telegrams` zůstávají provozní unikáty 24 měsíců a nejsou totéž co denní historie. Heartbeat writer epochy `device_boots` zůstává otevřený. Mapování `crc_error` na Application ACK je od etapy E1 uzavřené: interní receipt i R20 `keys.outcome` zůstávají `crc_error`, Application ACK posílá existující wire literál `invalid`, nový ACK literál nevzniká a MQTT kontrakt ani firmware se nemění.
+- **R39 raw (implementováno v TX2; historické izolované schema testy 19. 12. 2026; aktuální izolované ověření headu 0032 22. 12. 2026):** CRC gate → `raw_telegrams` + `decode_queue` pro každý `pending` telegram; denní keeper `raw_telegram_daily` drží poslední platný telegram dne včetně `original_frame`. Keeper má v SQL 36měsíční `sjv_retain_raw_telegram_daily`. Scheduler chybí. `raw_telegrams` zůstávají provozní unikáty 24 měsíců — otevřený nesoulad s R39. Heartbeat writer epochy `device_boots` zůstává otevřený. Mapování `crc_error` na Application ACK je od etapy E1 uzavřené: interní receipt i R20 `keys.outcome` zůstávají `crc_error`, Application ACK posílá existující wire literál `invalid`, nový ACK literál nevzniká a MQTT kontrakt ani firmware se nemění.
 - Bez nových MQTT topics; nové tabulky jen pokud analysis v [database-design.md](database-design.md) prokáže nutnost (keeper a MDV už existují).
 
 ### 6. Dekódování (PoC na skutečných datech)
+
+Historická fáze. Aktuálně decode worker jako runtime **NEIMPLEMENTOVÁNO**. Cesta končí `decode_queue`.
 
 - Worker s `decode_queue`, volání wmbusmeters, obálkové šifrování klíčů AES.
 - Kontroly věrohodnosti (monotónnost, maximální průtok).
@@ -142,6 +154,8 @@ K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m
 - Hotovo, když vzorky dávají očekávané hodnoty a odečty vznikají přesně jednou na telegram.
 
 ### 7. Backend: autentizace, administrace a přístup
+
+Historická fáze. Patří do etapy D. Web a backend API se teď **NEIMPLEMENTUJÍ**.
 
 - Přihlášení, sezení, CSRF, argon2id, TOTP pro admin, limity pokusů, `create-admin.sh`, anonymizace účtu.
 - CRUD kmenových dat, členství, instalace a výměny měřidel, zařízení (založení, odvolání, rotace přes dynsec), klíče AES, config zařízení.
@@ -160,6 +174,8 @@ K 27. 11. 2026 je také knihovna `sjv_ingest.recovery` a one-shot CLI `python -m
 
 ### 8. Frontend
 
+Historická fáze. UI se implementuje až v etapě D po etapě C.
+
 - Člen: byty, aktuální kumulativní stav měřidla podle schváleného R15 (celkový stav počítadla, ne osobní spotřeba), historie a spotřeba jen za členství, grafy po měsících a letech (ECharts), exporty.
 - Administrátor: správa, přehled zařízení, telegramů, neznámých měřidel a anomálií, přechody zdroje, opravy, audit, historie bytu, výměny a u metrologických záznamů oddělené zobrazení výsledku úkonu a časového pokrytí. Pokud chybí valid_from nebo valid_until, záznam se označí jako undated.
 - Hotovo, když projdou e2e testy hlavních scénářů (Playwright) a ověření, že UI nikdy nedostane data mimo členství.
@@ -172,14 +188,14 @@ Schválený balík [R41](decisions.md) (M1–M18, N1–N5). R7, R31, R36, R37-O2
 | --- | --- | --- |
 | **E0** | Schválení R41 (hotovo dokumentací) | — |
 | **E1** | Enum `telemetry` + migrace `device_telemetry` (plná identita M4) | E0; nezávislé na R39 M4 |
-| **E2** | Collector: heartbeat → `devices`/`device_boots`; zápis `device_events` (katalog N4) | E1 |
+| **E2** | Collector: heartbeat → `devices`/`device_boots`; zápis `device_events` (katalog N4). Aktuální collector `device_boots` nezapisuje | E1 |
 | **E3** | `meter_coverage_expectations` + admin (N1) | E0; meters/devices/buildings |
 | **E4** | `meter_diagnostic_*` + kotvy M17 + stavy M18 (R7/R39; bez neomezeného raw) | E0; dekód známých; E3 pro `meter_silent` |
 | **E5** | `alert_rules` / `alert_instances` (M9–M11, N2); **bez** auto-alertu na ESP frontu | E2; pro silence i E3(+E4) |
 | **E6** | `notifications` + SMTP + povinné `alert_instance_id` + recovery flag | E5 |
 | **E7** | Admin API/UI (jen admin; anomaly→alert) | E5–E6 |
 | **E8** | Retence/maintenance + záloha nových objektů | DDL E1–E6 |
-| **E9** | R39 M4 (36 m denní raw) — **vlastní větev**; E1–E3 na ni nečekají; dlouhodobý M17 UX ano | R39 plán |
+| **E9** | R39 M4 (36 m denní raw) — **vlastní větev**; E1–E3 na ni nečekají; dlouhodobý M17 UX ano. Historický R41 plán; keeper má v SQL 36m funkci, scheduler chybí, unikáty `raw_telegrams` dál 24m | R39 plán |
 
 - Offline detekce přijímače, taxonomie `meter_silent` / `receiver_offline` / `uplink_degraded` / `decode_failed` / baterie (M9), věrohodnost odečtů, přehled záloh v administraci.
 - Automatické alerty na růst ESP fronty se **nezavádějí** (M11). Heartbeat smí frontu reportovat. Návrhové eventy jako `boot_regression` / `clock_skew` jen po zařazení do katalogu N4 a alert rules.
@@ -254,7 +270,7 @@ Zahájení sběru nevyžaduje kompletní dekódování všech měřidel tepla, d
 
 ## Definice dokončení projektu
 
-Dokončení projektu je splnění fází 1–10 a 13, jak je uvedené v odrážkách níže. Termín 1. 1. 2027 je zahájení ostrého sběru a tuto definici nenahrazuje.
+Aktuální dokončení se řídí etapami A–D. Historická definice níže odkazuje na fáze 1–10 a 13 a není aktuální plán. Termín 1. 1. 2027 je zahájení ostrého sběru; jeho vztah k etapám A a B zůstává otevřený.
 
 - Všechny fáze 1–10 a 13 jsou hotové. Fáze 11 je podmínka fáze 12 pro dané zařízení. Fáze 12 se opakuje pro každého dalšího výrobce a na schéma nesahá.
 - Poslední `restore-test.sh` je úspěšný a ne starší než 31 dní.

@@ -626,9 +626,9 @@ Závazné (R39):
 | Tvrzení | Stav |
 | --- | --- |
 | SQL + `retention_tests.py`: unikátní telegramy v `raw_telegrams`, **24 měsíců** kotvy | stále v kódu |
-| Keeper `raw_telegram_daily` (M2, `0010`): PK `(meter_id, day)`, kopie rámce | schema ano; produkční výběr „poslední platný dne“ + CRC gate + zápis z evaluatoru neúplné |
-| R39: poslední za den, **36 měsíců** | závazný cíl; 36m retence keepra = M4 otevřené |
-| Původní bajty **včetně CRC** v keepřu | ověřit při implementaci — DDL keepra dnes nese `canonical_frame` (po normalizaci); důkazní požadavek může vyžadovat uložení originálu s CRC |
+| Keeper `raw_telegram_daily` (M2, `0010`): PK `(meter_id, day)`, kopie rámce | schema ano. TX2 zapisuje keeper. Provozní decode worker a close scheduler chybí |
+| R39: poslední za den, **36 měsíců** | závazný cíl. Keeper má v SQL 36měsíční `sjv_retain_raw_telegram_daily`. Scheduler chybí. Unikátní `raw_telegrams` mají v SQL 24měsíční mazání — otevřený implementační nesoulad |
+| Původní bajty **včetně CRC** v keepřu | `0020` přidalo `original_frame`. TX2 ho plní. Provozní ověření collectoru tím není |
 
 Hlavní reference: [data-contract.md](data-contract.md), [database-design.md](database-design.md).
 
@@ -640,14 +640,15 @@ Projekt rozlišuje dvě oddělená umístění. Samotná existence adresáře ne
 
 - Cesta (framework): `BACKUP_LOCAL_DIR` = `/docker-data/backups/infrastructure-sjv` (`scripts/config.sh`, `.env.example`, validace `check-env.sh`).
 - Obsah dle layoutu: `pgbackrest/`, `preparations/`, `dumps/`, `files/` (příprava publikuje pod `preparations/<id>`; denní Restic čte `pgbackrest` + přípravu, ne kořenové `dumps`/`files` mounty kontejneru).
-- Stav: adresářová struktura a skripty **implementovány**. Doložení 20. 12. 2026: lokální příprava a denní snapshot na testovacím VPS. Kontrola integrity a obnova **neověřené**. N2 OPEN (viz [project-state.md](project-state.md)).
+- Stav: adresářová struktura a skripty **implementovány**. Doložení 20. 12. 2026: lokální příprava a denní snapshot na testovacím VPS. Pozdější doložení téhož dne: N2, `restic check` a `pgbackrest verify`. Historický mezistav: N2 OPEN. Obnova celého Restic snapshotu zůstává otevřená (viz [project-state.md](project-state.md)).
 
 #### B. Samostatný PC server (vzdálená Restic kopie)
 
 - Účel: vzdálená šifrovaná kopie mimo disk VPS (rozhodnutí 3: push na append-only `rest-server` přes WireGuard).
 - Doloženo v dokumentaci / návrhu: cíl `domaPcServer`, DNAT na MikroTiku (E5), služba `rest-server` s `--append-only` / `--private-repos` (E6), klient `sjv-backup` na VPS (`RESTIC_REPOSITORY`, `RESTIC_REST_PASSWORD`, `restic-rest-server.crt`, `restic-key-password`).
 - **Doloženo 20. 12. 2026:** denní snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` z testovací přípravy. To není ověřená obnova ze vzdálené kopie.
-- **K doplnění / neověřeno v tomto checkoutu:** konkrétní LAN IP `domaPcServer`, porty `<P>` / `<P2>`, přítomnost pgBackRest backupu a WAL ve snapshotu, `restic check`, ověřená obnova ze vzdálené kopie.
+- **Doloženo 20. 12. 2026:** novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` obsahuje kompletní složku backupu `20261220-120257F`. `restic check` PASS, 1116/1116, je **PROVOZNĚ OVĚŘENO**. Přítomnost souborů ve snapshotu není obnova celého Restic snapshotu.
+- **K doplnění / NEOVĚŘENO:** konkrétní LAN IP `domaPcServer`, porty `<P>` / `<P2>`, ověřená obnova ze vzdálené kopie, obnova celého Restic snapshotu.
 - Rozhodnutí 4 (další záložní kopie na domácím serveru **mimo** správu Infrastructure-sjv) se nemění: jde o případnou další kopii nad rámec rest-server cíle, ne o popření umístění B.
 
 Rozlišovat vždy: připravená infrastruktura · nakonfigurovaná záloha · úspěšně provedená záloha · ověřená obnova.
@@ -717,7 +718,9 @@ Znění **R7, R31, R39, R41**, stávajícího MQTT envelope, topic names a ACK k
 - Musí být ověřena zálohovací a obnovovací procedura.
 - Testovací data a konfigurace musí být jednoznačně oddělené od produkčních.
 
-**Stav 20. 12. 2026:** izolované schema a MQTT collector testy na testovacím VPS prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO, nenasazené a provozně neověřené. K1 migrace testovací PostgreSQL na Alembic `0031_ingest_rejections_mqtt_delivery` je doložená jako dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola prošla. Archivace WAL je úspěšná. Lokální příprava, full backup a denní snapshot jsou doložené. Kontrola integrity a ověřená obnova doložené nejsou. N2 zůstává OPEN. Sběrná část jako celek **není** dokončená. MQTT collector je ve zdrojovém kódu a v provozu nenasazený. Decode worker, ověřená obnova a provozní E2E zůstávají otevřené podle [project-state.md](project-state.md). Izolovaný test se nezaměňuje za provozní ověření celého sběrového řetězce.
+**Stav 22. 12. 2026:** rozhodnutí R42 se nemění. Aktuální head kódu je `0032_building_entrances` · IZOLOVANĚ OVĚŘENO. Historický stav 20. 12. 2026: K1 migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery`, 91 uživatelských tabulek, PostgreSQL running a healthy. Živá migrace na `0032` je NEOVĚŘENO. Pozdější doložení 20. 12. 2026: N2, `restic check` a `pgbackrest verify`. Obnova celého Restic snapshotu zůstává otevřená. Sběrná část jako celek **není** dokončená. MQTT collector je ve zdrojovém kódu, v Compose includovaný a v provozu nenasazený. Decode worker, zápis odečtů, provozní E2E a registrace měřidel zůstávají otevřené podle [project-state.md](project-state.md). Izolovaný test se nezaměňuje za provozní ověření celého sběrového řetězce.
+
+**Stav 20. 12. 2026 (historický):** izolované schema a MQTT collector testy na testovacím VPS prošly. E3 Application ACK publish je IZOLOVANĚ OTESTOVÁNO, nenasazené a provozně neověřené. K1 migrace testovací PostgreSQL na Alembic `0031_ingest_rejections_mqtt_delivery` je doložená jako dokončená. Databáze `sjv` má 91 uživatelských tabulek. PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola prošla. Archivace WAL je úspěšná. Lokální příprava, full backup a denní snapshot jsou doložené. V okamžiku toho zápisu kontrola integrity a ověřená obnova doložené nebyly a N2 zůstával OPEN. Pozdější výsledky N2 a kontrol repository jsou v [project-state.md](project-state.md).
 
 ### 2. Produkční prostředí — budoucí požadovaný stav
 
@@ -791,9 +794,12 @@ Na testovacím VPS se dokončí a ověří:
 - Zpracování a ukládání původních telegramů.
 - Deduplikace, integrita a evidence chyb.
 - Sběr dat z měřidel prostřednictvím ESP32.
-- Provozní stabilita sběru dat.
+- Registrace měřidel, decode worker, odečty a denní historie.
+- Důvěryhodný čas a zápis `device_boots`.
+- Údržba a retence.
+- Provozní E2E a provozní stabilita sběru dat.
 - Zálohování databáze včetně ověření obnovitelnosti.
-- Potřebná dokumentace provozu a obnovy.
+- Potřebná dokumentace provozu, instalace a obnovy.
 
 Izolované testy se nezaměňují za provozní ověření celého sběrového řetězce.
 
@@ -846,7 +852,9 @@ Po úspěšném přechodu datové části na produkční VPS:
 - Produkční sběr dat a databáze zůstanou oddělené od testovacího prostředí.
 - Vývoj webové nadstavby nesmí ohrozit produkční sběr dat.
 
-**Stav 20. 12. 2026:** etapy A–D jsou potvrzený postup. Etapa A probíhá a není dokončená. Etapy B, C a D nezačaly. Produkční VPS není identifikované. Úspěšný test na testovacím VPS produkční spuštění nepovoluje.
+**Stav 22. 12. 2026:** etapy A–D zůstávají potvrzený postup. Etapa A probíhá a není dokončená. Schéma 0032 je IZOLOVANĚ OVĚŘENO. Registrace měřidel, decode worker, odečty, denní historie, důvěryhodný čas, údržba, provozní E2E a obnova celého Restic snapshotu zůstávají otevřené. Etapy B, C a D nezačaly. Web se v etapě A neimplementuje. Produkční VPS není identifikované. Úspěšný test na testovacím VPS produkční spuštění nepovoluje.
+
+**Stav 20. 12. 2026 (historický):** etapy A–D jsou potvrzený postup. Etapa A probíhala a nebyla dokončená. Etapy B, C a D nezačaly.
 
 ## Doplnění 20. 12. 2026: testovací data se do produkce nepřenášejí
 
