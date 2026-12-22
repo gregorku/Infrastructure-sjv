@@ -75,16 +75,52 @@ buildings = Table(
     Column("updated_at", TZ, nullable=False, server_default=text("now()")),
 )
 
+building_entrances = Table(
+    "building_entrances",
+    metadata,
+    _id(),
+    Column("entrance_number", Text, nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("updated_at", TZ, nullable=False, server_default=text("now()")),
+    Column("deleted_at", TZ),
+    CheckConstraint("btrim(entrance_number) <> ''", name="entrance_number"),
+    Index("uq_building_entrances_number", "entrance_number", unique=True),
+)
+
 apartments = Table(
     "apartments",
     metadata,
     _id(),
     Column("building_id", BigInteger, ForeignKey("buildings.id"), nullable=False),
+    Column("entrance_id", BigInteger, ForeignKey("building_entrances.id")),
     Column("unit_number", Text, nullable=False),
     Column("floor", Integer),
     Column("note", Text),
     Column("deleted_at", TZ),
     Index("uq_apartments_building_unit", "building_id", "unit_number", unique=True),
+    Index(
+        "uq_apartments_entrance_unit_partial",
+        "entrance_id",
+        "unit_number",
+        unique=True,
+        postgresql_where=text("entrance_id IS NOT NULL"),
+    ),
+)
+
+apartment_entrance_map = Table(
+    "apartment_entrance_map",
+    metadata,
+    Column("apartment_id", BigInteger, ForeignKey("apartments.id"), primary_key=True),
+    Column(
+        "entrance_number",
+        Text,
+        ForeignKey("building_entrances.entrance_number"),
+        nullable=False,
+    ),
+    Column("mapped_at", TZ, nullable=False, server_default=text("now()")),
+    Column("mapped_by", Text, nullable=False),
+    Column("note", Text),
+    CheckConstraint("btrim(mapped_by) <> ''", name="mapped_by"),
 )
 
 # Minimal users for R31 FKs (created_by). Full RBAC/membership is later.

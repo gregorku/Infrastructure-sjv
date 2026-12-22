@@ -18,7 +18,7 @@ from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0031_ingest_rejections_mqtt_delivery"
+HEAD = "0032_building_entrances"
 INSTANCE = "9f3c51a07be2d410"
 INSTANCE_B = "1a2b3c4d5e6f7081"
 MANUF = "TST"

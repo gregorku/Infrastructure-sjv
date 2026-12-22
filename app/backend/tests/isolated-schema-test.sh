@@ -1576,6 +1576,17 @@ migrate() {
         exit "${r31_meter_registry_status}"
     fi
     set +e
+    run_in_test_image "${TEST_ROOT}/building-entrances-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/building_entrances_migration_tests.py
+    local building_entrances_status=$?
+    set -e
+    show_log "${TEST_ROOT}/building-entrances-${database}.log"
+    if [[ "${building_entrances_status}" -ne 0 ]]; then
+        exit "${building_entrances_status}"
+    fi
+    set +e
     run_in_test_image "${TEST_ROOT}/meter-ingress-filter-db-${database}.log" \
         --url-file "${urlfile}" \
         -- \

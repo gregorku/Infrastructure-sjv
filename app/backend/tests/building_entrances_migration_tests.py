@@ -1,0 +1,2027 @@
+"""Isolated checks for migration 0032_building_entrances."""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+import uuid
+
+import psycopg
+
+URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+HEAD = "0032_building_entrances"
+FUNCTIONS = (
+    "sjv_apartments_identity_protect",
+    "sjv_apartments_map_match",
+    "sjv_apartment_entrance_map_protect",
+    "sjv_apartment_entrance_map_match",
+    "sjv_building_entrances_protect",
+    "sjv_apartment_child_lock",
+    "sjv_map_apartment_entrance",
+)
+APP_ROLES = (
+    "sjv_readonly",
+    "sjv_api",
+    "sjv_collector",
+    "sjv_worker",
+    "sjv_maintenance",
+)
+JOIN_TIMEOUT_S = 10
+LOCK_WAIT_TIMEOUT_S = 4
+CONNECT_TIMEOUT_S = 5
+LOCK_TIMEOUT = "5s"
+STATEMENT_TIMEOUT = "8s"
+
+
+def fail(message):
+    raise SystemExit(message)
+
+
+def connect_worker():
+    return psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S)
+
+
+def expect_sqlstate(conn, role, statement, sqlstate, params=None):
+    try:
+        with conn.transaction():
+            if role is not None:
+                conn.execute(f"SET LOCAL ROLE {role}")
+            if params is None:
+                conn.execute(statement)
+            else:
+                conn.execute(statement, params)
+    except psycopg.Error as exc:
+        if exc.sqlstate != sqlstate:
+            fail(f"statement as {role} raised {exc.sqlstate}, expected {sqlstate}: {exc}")
+        return
+    fail(f"statement as {role} was allowed")
+
+
+def seed_apartment(conn, unit_number="1"):
+    stamp = uuid.uuid4().hex[:10]
+    building_id = conn.execute(
+        "INSERT INTO buildings (name) VALUES (%s) RETURNING id",
+        (f"Ent-{stamp}",),
+    ).fetchone()[0]
+    apartment_id = conn.execute(
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, %s) RETURNING id",
+        (building_id, unit_number),
+    ).fetchone()[0]
+    return building_id, apartment_id
+
+
+def prepare_worker(conn):
+    conn.execute("SET ROLE sjv_owner")
+    conn.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
+    conn.execute(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
+    conn.execute("SET deadlock_timeout = '200ms'")
+
+
+def join_threads(threads, label):
+    for thread in threads:
+        thread.join(timeout=JOIN_TIMEOUT_S)
+    alive = [thread.name for thread in threads if thread.is_alive()]
+    if alive:
+        fail(f"{label}: threads did not finish within {JOIN_TIMEOUT_S}s: {', '.join(alive)}")
+
+
+def wait_until_pid(pid_box, ready_event, label):
+    if not ready_event.wait(timeout=LOCK_WAIT_TIMEOUT_S):
+        fail(f"{label}: backend pid was not reported")
+    if not pid_box:
+        fail(f"{label}: worker ended before reporting a backend pid")
+    return pid_box[0]
+
+
+def wait_for_event(event, label, message, timeout=JOIN_TIMEOUT_S):
+    if not event.wait(timeout=timeout):
+        fail(f"{label}: {message}")
+
+
+def finish_workers(release_event, threads, label, suppress_errors=False):
+    cleanup_error = None
+    try:
+        if release_event is not None:
+            release_event.set()
+        started = tuple(thread for thread in threads if thread.ident is not None)
+        if started:
+            join_threads(started, label)
+    except BaseException as exc:  # noqa: BLE001
+        cleanup_error = exc
+    if cleanup_error is not None and not suppress_errors:
+        raise cleanup_error
+    return cleanup_error
+
+
+def release_blocker(blocker):
+    try:
+        blocker.rollback()
+    except psycopg.Error:
+        pass
+    blocker.close()
+
+
+def fetch_row_tid(probe, relation, row_id):
+    if relation == "public.apartments":
+        statement = "SELECT ctid::text FROM public.apartments WHERE id = %s"
+    elif relation == "public.building_entrances":
+        statement = "SELECT ctid::text FROM public.building_entrances WHERE id = %s"
+    else:
+        return None
+    row = probe.execute(statement, (row_id,)).fetchone()
+    if row is None:
+        return None
+    return row[0]
+
+
+def parse_tid(tid_text):
+    block, offset = tid_text.strip("()").split(",", 1)
+    return int(block), int(offset)
+
+
+def tuple_wait_matches_row(probe, waiter_pid, relation, row_tid):
+    tuple_waits = probe.execute(
+        """
+        SELECT page, tuple
+          FROM pg_locks
+         WHERE pid = %s
+           AND NOT granted
+           AND locktype = 'tuple'
+           AND relation = %s::regclass
+        """,
+        (waiter_pid, relation),
+    ).fetchall()
+    if not tuple_waits or row_tid is None:
+        return None
+    row_page, row_tuple = parse_tid(row_tid)
+    return any(page == row_page and item == row_tuple for page, item in tuple_waits)
+
+
+def lock_wait_diagnostics(probe, waiter_pid, holder_pid, relation, holder_mode, row_id):
+    waiter = probe.execute(
+        """
+        SELECT pid, state, wait_event_type, wait_event, pg_blocking_pids(pid),
+               backend_xid::text
+          FROM pg_stat_activity
+         WHERE pid = %s
+        """,
+        (waiter_pid,),
+    ).fetchone()
+    holder = probe.execute(
+        """
+        SELECT pid, state, wait_event_type, wait_event, backend_xid::text
+          FROM pg_stat_activity
+         WHERE pid = %s
+        """,
+        (holder_pid,),
+    ).fetchone()
+    waiter_locks = probe.execute(
+        """
+        SELECT locktype, mode, granted, relation::regclass::text,
+               transactionid::text, page, tuple
+          FROM pg_locks
+         WHERE pid = %s
+         ORDER BY granted, locktype, mode
+        """,
+        (waiter_pid,),
+    ).fetchall()
+    holder_locks = probe.execute(
+        """
+        SELECT locktype, mode, granted, relation::regclass::text
+          FROM pg_locks
+         WHERE pid = %s
+           AND relation = %s::regclass
+         ORDER BY granted, locktype, mode
+        """,
+        (holder_pid, relation),
+    ).fetchall()
+    return (
+        f"waiter_pid={waiter_pid} waiter={waiter} waiter_locks={waiter_locks} "
+        f"holder_pid={holder_pid} holder={holder} holder_locks={holder_locks} "
+        f"relation={relation} holder_mode={holder_mode} row_id={row_id}"
+    )
+
+
+def wait_for_blocked_by(
+    label,
+    waiter_pid,
+    holder_pid,
+    relation,
+    holder_mode,
+    row_id=None,
+):
+    if waiter_pid is None or holder_pid is None:
+        fail(f"{label}: missing waiter or holder backend pid")
+    deadline = time.monotonic() + LOCK_WAIT_TIMEOUT_S
+    last = None
+    with psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S) as probe:
+        row_tid = fetch_row_tid(probe, relation, row_id) if row_id is not None else None
+        while time.monotonic() < deadline:
+            last = probe.execute(
+                """
+                SELECT
+                    a.wait_event_type,
+                    a.wait_event,
+                    a.state,
+                    %s = ANY(pg_blocking_pids(a.pid)) AS blocked_by_holder,
+                    EXISTS (
+                        SELECT 1
+                          FROM pg_locks waiting
+                         WHERE waiting.pid = a.pid
+                           AND NOT waiting.granted
+                           AND waiting.locktype = 'transactionid'
+                    ) AS waiter_transactionid_wait,
+                    EXISTS (
+                        SELECT 1
+                          FROM pg_locks waiting
+                         WHERE waiting.pid = a.pid
+                           AND NOT waiting.granted
+                           AND waiting.locktype = 'tuple'
+                    ) AS waiter_tuple_wait,
+                    EXISTS (
+                        SELECT 1
+                          FROM pg_locks held
+                         WHERE held.pid = %s
+                           AND held.granted
+                           AND held.locktype = 'relation'
+                           AND held.relation = %s::regclass
+                           AND held.mode = %s
+                    ) AS holder_has_expected_mode,
+                    (
+                        SELECT waiting.transactionid::text
+                          FROM pg_locks waiting
+                         WHERE waiting.pid = a.pid
+                           AND NOT waiting.granted
+                           AND waiting.locktype = 'transactionid'
+                         LIMIT 1
+                    ) AS waiter_transactionid,
+                    (
+                        SELECT holder.backend_xid::text
+                          FROM pg_stat_activity holder
+                         WHERE holder.pid = %s
+                    ) AS holder_xid
+                  FROM pg_stat_activity a
+                 WHERE a.pid = %s
+                """,
+                (
+                    holder_pid,
+                    holder_pid,
+                    relation,
+                    holder_mode,
+                    holder_pid,
+                    waiter_pid,
+                ),
+            ).fetchone()
+            waiting_transactionid = last is not None and (
+                last[4] is True or last[1] == "transactionid"
+            )
+            waiting_tuple = last is not None and (last[5] is True or last[1] == "tuple")
+            xid_ok = True
+            if waiting_transactionid:
+                xid_ok = (
+                    last[7] is not None
+                    and last[8] is not None
+                    and last[7] == last[8]
+                )
+            tuple_ok = True
+            if waiting_tuple:
+                tuple_ok = (
+                    row_tid is not None
+                    and tuple_wait_matches_row(probe, waiter_pid, relation, row_tid) is True
+                )
+            if (
+                last is not None
+                and last[0] == "Lock"
+                and last[3] is True
+                and last[6] is True
+                and (waiting_transactionid or waiting_tuple)
+                and xid_ok
+                and tuple_ok
+            ):
+                return
+            time.sleep(0.05)
+        diagnostics = lock_wait_diagnostics(
+            probe, waiter_pid, holder_pid, relation, holder_mode, row_id
+        )
+    fail(
+        f"{label}: waiter pid {waiter_pid} was not blocked by holder pid {holder_pid} "
+        f"on {relation} mode {holder_mode} within {LOCK_WAIT_TIMEOUT_S}s; "
+        f"last={last}; {diagnostics}"
+    )
+
+
+def entrance_id(conn, number):
+    row = conn.execute(
+        "SELECT id FROM building_entrances WHERE entrance_number = %s",
+        (number,),
+    ).fetchone()
+    if row is None:
+        fail(f"missing entrance {number}")
+    return row[0]
+
+
+def scenario_structure(conn):
+    version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
+    if version != (HEAD,):
+        fail(f"alembic version is {version}")
+    rows = conn.execute(
+        "SELECT entrance_number FROM building_entrances ORDER BY entrance_number"
+    ).fetchall()
+    if [row[0] for row in rows] != ["1275", "1276"]:
+        fail(f"seeded entrances are {rows}")
+    nullable = conn.execute(
+        """
+        SELECT is_nullable
+          FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'apartments'
+           AND column_name = 'entrance_id'
+        """
+    ).fetchone()
+    if nullable != ("YES",):
+        fail(f"apartments.entrance_id nullable flag is {nullable}")
+    building_col = conn.execute(
+        """
+        SELECT is_nullable
+          FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'apartments'
+           AND column_name = 'building_id'
+        """
+    ).fetchone()
+    if building_col != ("NO",):
+        fail("apartments.building_id must remain NOT NULL")
+    indexes = {
+        row[0]
+        for row in conn.execute(
+            """
+            SELECT c.relname
+              FROM pg_index i
+              JOIN pg_class c ON c.oid = i.indexrelid
+              JOIN pg_class t ON t.oid = i.indrelid
+             WHERE t.relname = 'apartments' AND i.indisunique
+            """
+        )
+    }
+    if "uq_apartments_building_unit" not in indexes:
+        fail("original apartments unique index is missing")
+    if "uq_apartments_entrance_unit_partial" not in indexes:
+        fail("partial entrance unique index is missing")
+    print("PASS structure and prep-phase columns")
+
+
+def scenario_functions(conn):
+    rows = conn.execute(
+        """
+        SELECT p.proname, r.rolname, p.prosecdef, p.proconfig
+          FROM pg_proc p
+          JOIN pg_namespace n ON n.oid = p.pronamespace
+          JOIN pg_roles r ON r.oid = p.proowner
+         WHERE n.nspname = 'public'
+           AND p.proname = ANY(%s)
+        """,
+        (list(FUNCTIONS),),
+    ).fetchall()
+    found = {row[0] for row in rows}
+    missing = [name for name in FUNCTIONS if name not in found]
+    if missing:
+        fail("missing functions: " + ", ".join(missing))
+    for name, owner, prosecdef, proconfig in rows:
+        if owner != "sjv_owner":
+            fail(f"{name} owner is {owner}")
+        if not prosecdef:
+            fail(f"{name} is not SECURITY DEFINER")
+        if not proconfig or "search_path=public, pg_temp" not in proconfig:
+            fail(f"{name} search_path is {proconfig}")
+        public_exec = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                  FROM pg_proc p
+                  JOIN pg_namespace n ON n.oid = p.pronamespace
+                  CROSS JOIN LATERAL aclexplode(
+                      COALESCE(p.proacl, acldefault('f', p.proowner))
+                  ) AS acl
+                 WHERE n.nspname = 'public'
+                   AND p.proname = %s
+                   AND acl.grantee = 0
+                   AND acl.privilege_type = 'EXECUTE'
+            )
+            """,
+            (name,),
+        ).fetchone()[0]
+        if public_exec:
+            fail(f"{name} ACL grants EXECUTE to PUBLIC")
+    map_grantees = {
+        row[0]
+        for row in conn.execute(
+            """
+            SELECT COALESCE(r.rolname, 'PUBLIC')
+              FROM pg_proc p
+              JOIN pg_namespace n ON n.oid = p.pronamespace
+              CROSS JOIN LATERAL aclexplode(
+                  COALESCE(p.proacl, acldefault('f', p.proowner))
+              ) AS acl
+              LEFT JOIN pg_roles r ON r.oid = acl.grantee
+             WHERE n.nspname = 'public'
+               AND p.proname = 'sjv_map_apartment_entrance'
+               AND pg_get_function_identity_arguments(p.oid)
+                   = 'bigint, text, text, text'
+               AND acl.privilege_type = 'EXECUTE'
+            """
+        )
+    }
+    unexpected = sorted(map_grantees - {"sjv_owner"})
+    if unexpected:
+        fail(
+            "sjv_map_apartment_entrance EXECUTE granted to: "
+            + ", ".join(unexpected)
+        )
+    print("PASS SECURITY DEFINER owner, search_path and grants")
+
+
+def scenario_uniques(conn):
+    expect_sqlstate(
+        conn,
+        None,
+        "INSERT INTO building_entrances (entrance_number) VALUES ('1275')",
+        "23505",
+    )
+    building_id, apartment_id = seed_apartment(conn, "01")
+    kept = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if kept != "01":
+        fail(f"unit_number text was not preserved: {kept!r}")
+    conn.execute(
+        "SELECT sjv_map_apartment_entrance(%s, '1275', 'test', 'keep 01')",
+        (apartment_id,),
+    )
+    other_building = conn.execute(
+        "INSERT INTO buildings (name) VALUES (%s) RETURNING id",
+        (f"Ent-other-{uuid.uuid4().hex[:8]}",),
+    ).fetchone()[0]
+    other_id = conn.execute(
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '01') RETURNING id",
+        (other_building,),
+    ).fetchone()[0]
+    conn.execute(
+        "SELECT sjv_map_apartment_entrance(%s, '1276', 'test', NULL)",
+        (other_id,),
+    )
+    same_entrance = conn.execute(
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '02') RETURNING id",
+        (other_building,),
+    ).fetchone()[0]
+    conn.execute(
+        "SELECT sjv_map_apartment_entrance(%s, '1275', 'test', NULL)",
+        (same_entrance,),
+    )
+    first_building = conn.execute(
+        "INSERT INTO buildings (name) VALUES (%s) RETURNING id",
+        (f"Ent-dup-a-{uuid.uuid4().hex[:8]}",),
+    ).fetchone()[0]
+    second_building = conn.execute(
+        "INSERT INTO buildings (name) VALUES (%s) RETURNING id",
+        (f"Ent-dup-b-{uuid.uuid4().hex[:8]}",),
+    ).fetchone()[0]
+    first = conn.execute(
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '07') RETURNING id",
+        (first_building,),
+    ).fetchone()[0]
+    conn.execute("SELECT sjv_map_apartment_entrance(%s, '1275', 'test', NULL)", (first,))
+    second = conn.execute(
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '07') RETURNING id",
+        (second_building,),
+    ).fetchone()[0]
+    expect_sqlstate(
+        conn,
+        None,
+        "SELECT sjv_map_apartment_entrance(%s, '1275', 'test', NULL)",
+        "23505",
+        (second,),
+    )
+    print("PASS entrance uniqueness, text 01 and partial apartment unique")
+
+
+def scenario_prep_model(conn):
+    building_id, apartment_id = seed_apartment(conn, "1")
+    row = conn.execute(
+        "SELECT id, building_id, entrance_id, unit_number FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()
+    if row != (apartment_id, building_id, None, "1"):
+        fail(f"prep-phase apartment changed: {row}")
+    expect_sqlstate(
+        conn,
+        None,
+        "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '1')",
+        "23505",
+        (building_id,),
+    )
+    conn.execute(
+        "UPDATE apartments SET building_id = %s WHERE id = %s",
+        (building_id, apartment_id),
+    )
+    print("PASS original building_id model remains usable")
+
+
+def scenario_mapping(conn):
+    user_id = conn.execute(
+        """
+        INSERT INTO users (email, display_name, password_hash, status)
+        VALUES (%s, 'Map', 'x', 'active')
+        RETURNING id
+        """,
+        (f"map-{uuid.uuid4().hex[:8]}@sjv.test",),
+    ).fetchone()[0]
+    _, apartment_id = seed_apartment(conn, "1")
+    meter_id = conn.execute(
+        """
+        INSERT INTO meters (meter_key, medium, status)
+        VALUES (decode(%s, 'hex'), 'cold_water', 'active')
+        RETURNING id
+        """,
+        (uuid.uuid4().hex[:16],),
+    ).fetchone()[0]
+    conn.execute(
+        """
+        INSERT INTO meter_installations (
+            meter_id, apartment_id, installed_at, initial_value, reason, created_by
+        )
+        VALUES (%s, %s, timestamptz '2026-01-01 00:00:00+01', 0, 'initial', %s)
+        """,
+        (meter_id, apartment_id, user_id),
+    )
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+        "23514",
+        (entrance_id(conn, "1275"), apartment_id),
+    )
+    conn.execute(
+        "SELECT sjv_map_apartment_entrance(%s, '1275', 'auditor', 'historical')",
+        (apartment_id,),
+    )
+    mapped = conn.execute(
+        """
+        SELECT a.id, a.entrance_id, a.unit_number, m.entrance_number, i.apartment_id
+          FROM apartments a
+          JOIN apartment_entrance_map m ON m.apartment_id = a.id
+          JOIN meter_installations i ON i.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (apartment_id,),
+    ).fetchone()
+    if mapped[0] != apartment_id or mapped[2] != "1" or mapped[3] != "1275" or mapped[4] != apartment_id:
+        fail(f"historical mapping changed identity: {mapped}")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+        "23514",
+        (entrance_id(conn, "1276"), apartment_id),
+    )
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET unit_number = '02' WHERE id = %s",
+        "23514",
+        (apartment_id,),
+    )
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET id = id + 100000 WHERE id = %s",
+        "23514",
+        (apartment_id,),
+    )
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartment_entrance_map SET note = 'nope' WHERE apartment_id = %s",
+        "23514",
+        (apartment_id,),
+    )
+    expect_sqlstate(
+        conn,
+        None,
+        "DELETE FROM apartment_entrance_map WHERE apartment_id = %s",
+        "23514",
+        (apartment_id,),
+    )
+    print("PASS audited mapping, identity freeze and append-only map")
+
+
+def scenario_deferred_and_future_insert(conn):
+    building_id, _ = seed_apartment(conn, "11")
+    eid = entrance_id(conn, "1276")
+    try:
+        with conn.transaction():
+            conn.execute(
+                """
+                INSERT INTO apartments (building_id, entrance_id, unit_number)
+                VALUES (%s, %s, '12')
+                """,
+                (building_id, eid),
+            )
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    except psycopg.Error as exc:
+        if exc.sqlstate != "23514":
+            fail(f"deferred map check raised {exc.sqlstate}: {exc}")
+    else:
+        fail("apartment insert with entrance_id and no map was committed")
+
+    with conn.transaction():
+        new_id = conn.execute(
+            """
+            INSERT INTO apartments (building_id, entrance_id, unit_number)
+            VALUES (%s, %s, '13')
+            RETURNING id
+            """,
+            (building_id, eid),
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+            VALUES (%s, '1276', 'future')
+            """,
+            (new_id,),
+        )
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    matched = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (new_id,),
+    ).fetchone()[0]
+    if matched != eid:
+        fail("future cutover insert path did not keep entrance_id")
+    _, lone_id = seed_apartment(conn, "14")
+    try:
+        with conn.transaction():
+            conn.execute(
+                """
+                INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+                VALUES (%s, '1275', 'lone')
+                """,
+                (lone_id,),
+            )
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    except psycopg.Error as exc:
+        if exc.sqlstate != "23514":
+            fail(f"standalone map insert raised {exc.sqlstate}: {exc}")
+    else:
+        fail("standalone map insert without entrance_id was committed")
+
+    _, paired_id = seed_apartment(conn, "15")
+    paired_entrance = entrance_id(conn, "1275")
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+            VALUES (%s, '1275', 'paired')
+            """,
+            (paired_id,),
+        )
+        conn.execute(
+            "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+            (paired_entrance, paired_id),
+        )
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+
+    rollback_unit = "16"
+    try:
+        with conn.transaction():
+            failed_id = conn.execute(
+                """
+                INSERT INTO apartments (building_id, entrance_id, unit_number)
+                VALUES (%s, %s, %s)
+                RETURNING id
+                """,
+                (building_id, eid, rollback_unit),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+                VALUES (%s, '1275', 'rollback')
+                """,
+                (failed_id,),
+            )
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    except psycopg.Error as exc:
+        if exc.sqlstate != "23514":
+            fail(f"mismatched future insert raised {exc.sqlstate}: {exc}")
+    else:
+        fail("mismatched apartment insert and map were committed")
+    leftover = conn.execute(
+        """
+        SELECT count(*) FROM apartments
+         WHERE building_id = %s AND unit_number = %s
+        """,
+        (building_id, rollback_unit),
+    ).fetchone()[0]
+    leftover_map = conn.execute(
+        "SELECT count(*) FROM apartment_entrance_map WHERE mapped_by = 'rollback'"
+    ).fetchone()[0]
+    if leftover or leftover_map:
+        fail("failed future insert left apartment or map rows")
+
+    deleted_entrance = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (f"del-{uuid.uuid4().hex[:8]}",),
+    ).fetchone()[0]
+    deleted_number = conn.execute(
+        "SELECT entrance_number FROM building_entrances WHERE id = %s",
+        (deleted_entrance,),
+    ).fetchone()[0]
+    conn.execute(
+        "UPDATE building_entrances SET deleted_at = now() WHERE id = %s",
+        (deleted_entrance,),
+    )
+    try:
+        with conn.transaction():
+            deleted_apt = conn.execute(
+                """
+                INSERT INTO apartments (building_id, entrance_id, unit_number)
+                VALUES (%s, %s, '17')
+                RETURNING id
+                """,
+                (building_id, deleted_entrance),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+                VALUES (%s, %s, 'deleted-entrance')
+                """,
+                (deleted_apt, deleted_number),
+            )
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    except psycopg.Error as exc:
+        if exc.sqlstate != "23514":
+            fail(f"deleted entrance insert raised {exc.sqlstate}: {exc}")
+    else:
+        fail("apartment insert with deleted entrance and map was committed")
+    leftover_deleted = conn.execute(
+        """
+        SELECT count(*) FROM apartments
+         WHERE building_id = %s AND unit_number = '17'
+        """,
+        (building_id,),
+    ).fetchone()[0]
+    if leftover_deleted:
+        fail("deleted entrance insert left an apartment row")
+    print("PASS deferred map match and future insert mechanism")
+
+
+def scenario_entrance_soft_delete(conn):
+    unused_id = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (f"free-{uuid.uuid4().hex[:8]}",),
+    ).fetchone()[0]
+    conn.execute(
+        "UPDATE building_entrances SET deleted_at = now() WHERE id = %s",
+        (unused_id,),
+    )
+    unused_deleted = conn.execute(
+        "SELECT deleted_at IS NOT NULL FROM building_entrances WHERE id = %s",
+        (unused_id,),
+    ).fetchone()[0]
+    if not unused_deleted:
+        fail("soft delete of an unused entrance was not stored")
+
+    _, apartment_id = seed_apartment(conn, "66")
+    assigned_id = entrance_id(conn, "1275")
+    conn.execute(
+        "SELECT sjv_map_apartment_entrance(%s, '1275', 'soft-delete', NULL)",
+        (apartment_id,),
+    )
+    before = conn.execute(
+        "SELECT deleted_at FROM building_entrances WHERE id = %s",
+        (assigned_id,),
+    ).fetchone()[0]
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE building_entrances SET deleted_at = now() WHERE id = %s",
+        "23514",
+        (assigned_id,),
+    )
+    after = conn.execute(
+        "SELECT deleted_at FROM building_entrances WHERE id = %s",
+        (assigned_id,),
+    ).fetchone()[0]
+    if after != before:
+        fail(f"rejected entrance soft delete changed deleted_at from {before} to {after}")
+    print("PASS entrance soft delete blocked while apartments are assigned")
+
+
+def scenario_direct_entrance_update(conn):
+    _, bare_id = seed_apartment(conn, "61")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+        "23514",
+        (entrance_id(conn, "1275"), bare_id),
+    )
+    bare = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (bare_id,),
+    ).fetchone()[0]
+    if bare is not None:
+        fail("direct UPDATE without map filled entrance_id")
+
+    _, wrong_id = seed_apartment(conn, "62")
+    try:
+        with conn.transaction():
+            conn.execute(
+                """
+                INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+                VALUES (%s, '1275', 'direct')
+                """,
+                (wrong_id,),
+            )
+            conn.execute(
+                "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+                (entrance_id(conn, "1276"), wrong_id),
+            )
+            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    except psycopg.Error as exc:
+        if exc.sqlstate != "23514":
+            fail(f"direct UPDATE to the wrong entrance raised {exc.sqlstate}: {exc}")
+    else:
+        fail("direct UPDATE assigned an entrance other than the map")
+    wrong = conn.execute(
+        """
+        SELECT a.entrance_id, m.apartment_id
+          FROM apartments a
+          LEFT JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (wrong_id,),
+    ).fetchone()
+    if wrong != (None, None):
+        fail(f"failed direct UPDATE left state {wrong}")
+
+    _, ok_id = seed_apartment(conn, "63")
+    correct = entrance_id(conn, "1275")
+    with conn.transaction():
+        conn.execute(
+            """
+            INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+            VALUES (%s, '1275', 'direct-ok')
+            """,
+            (ok_id,),
+        )
+        conn.execute(
+            "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+            (correct, ok_id),
+        )
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    filled = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (ok_id,),
+    ).fetchone()[0]
+    if filled != correct:
+        fail("direct UPDATE with matching map did not fill entrance_id")
+    print("PASS direct UPDATE requires the matching map entrance")
+
+
+def scenario_grants(conn):
+    _, apartment_id = seed_apartment(conn, "21")
+    expect_sqlstate(
+        conn,
+        "sjv_api",
+        "UPDATE apartments SET entrance_id = 1 WHERE id = %s",
+        "42501",
+        (apartment_id,),
+    )
+    expect_sqlstate(
+        conn,
+        "sjv_api",
+        "UPDATE apartments SET unit_number = '22' WHERE id = %s",
+        "42501",
+        (apartment_id,),
+    )
+    expect_sqlstate(
+        conn,
+        "sjv_api",
+        "UPDATE apartments SET building_id = building_id WHERE id = %s",
+        "42501",
+        (apartment_id,),
+    )
+    for role in APP_ROLES:
+        expect_sqlstate(
+            conn,
+            role,
+            "SELECT apartment_id FROM apartment_entrance_map",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            role,
+            "INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by) "
+            "VALUES (%s, '1275', 'role')",
+            "42501",
+            (apartment_id,),
+        )
+    for role in APP_ROLES:
+        role_exec = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                  FROM pg_proc p
+                  JOIN pg_namespace n ON n.oid = p.pronamespace
+                  CROSS JOIN LATERAL aclexplode(
+                      COALESCE(p.proacl, acldefault('f', p.proowner))
+                  ) AS acl
+                  JOIN pg_roles r ON r.oid = acl.grantee
+                 WHERE n.nspname = 'public'
+                   AND p.proname = 'sjv_map_apartment_entrance'
+                   AND pg_get_function_identity_arguments(p.oid)
+                       = 'bigint, text, text, text'
+                   AND acl.privilege_type = 'EXECUTE'
+                   AND r.rolname = %s
+            )
+            """,
+            (role,),
+        ).fetchone()[0]
+        if role_exec:
+            fail(f"sjv_map_apartment_entrance EXECUTE granted to {role}")
+        expect_sqlstate(
+            conn,
+            role,
+            "SELECT sjv_map_apartment_entrance(%s, '1275', 'role', NULL)",
+            "42501",
+            (apartment_id,),
+        )
+    with conn.transaction():
+        conn.execute("SET LOCAL ROLE sjv_owner")
+        conn.execute(
+            "SELECT sjv_map_apartment_entrance(%s, '1275', 'owner', NULL)",
+            (apartment_id,),
+        )
+    with conn.transaction():
+        conn.execute("SET LOCAL ROLE sjv_api")
+        conn.execute(
+            "UPDATE apartments SET note = 'api-ok' WHERE id = %s",
+            (apartment_id,),
+        )
+        conn.execute("SELECT entrance_number FROM building_entrances")
+        conn.execute(
+            "INSERT INTO apartments (building_id, unit_number) VALUES ("
+            "(SELECT building_id FROM apartments WHERE id = %s), '23')",
+            (apartment_id,),
+        )
+    print("PASS role grants")
+
+
+def scenario_concurrent_mapping(conn):
+    _, apartment_id = seed_apartment(conn, "31")
+    conn.commit()
+    results = []
+    errors = []
+    first_done = threading.Event()
+    second_done = threading.Event()
+    done_events = {"1275": first_done, "1276": second_done}
+
+    def worker(entrance):
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                try:
+                    other.execute(
+                        "SELECT sjv_map_apartment_entrance(%s, %s, 'concurrent', NULL)",
+                        (apartment_id, entrance),
+                    )
+                    other.commit()
+                    results.append("ok")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    if exc.sqlstate == "40P01":
+                        errors.append(f"deadlock while mapping entrance {entrance}")
+                    results.append("fail")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"worker {entrance}: {exc}")
+            results.append("fail")
+        finally:
+            done_events[entrance].set()
+
+    first = threading.Thread(target=worker, args=("1275",), name="map-1275")
+    second = threading.Thread(target=worker, args=("1276",), name="map-1276")
+    failed = False
+    try:
+        first.start()
+        second.start()
+        wait_for_event(
+            first_done, "concurrent mapping", "first mapping worker did not finish"
+        )
+        wait_for_event(
+            second_done, "concurrent mapping", "second mapping worker did not finish"
+        )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(None, (first, second), "concurrent mapping", suppress_errors=failed)
+    if errors:
+        fail("concurrent mapping errors: " + "; ".join(errors))
+    if sorted(results) != ["fail", "ok"]:
+        fail(f"concurrent mapping results {results}")
+    count = conn.execute(
+        "SELECT count(*) FROM apartment_entrance_map WHERE apartment_id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    filled = conn.execute(
+        "SELECT entrance_id IS NOT NULL FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if count != 1 or not filled:
+        fail("concurrent mapping left an inconsistent apartment")
+    print("PASS concurrent mapping")
+
+
+def scenario_opposite_apartment_mapping(conn):
+    _, first_id = seed_apartment(conn, "32")
+    _, second_id = seed_apartment(conn, "33")
+    low_id, high_id = sorted((first_id, second_id))
+    conn.commit()
+    first_mapped = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    first_pid = []
+    second_pid = []
+    first_ready = threading.Event()
+    second_ready = threading.Event()
+    errors = []
+    outcomes = {}
+
+    def first_worker():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                first_pid.append(other.info.backend_pid)
+                first_ready.set()
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, '1275', 'opp-a', NULL)",
+                    (low_id,),
+                )
+                first_mapped.set()
+                if not release_first.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append("first mapping transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, '1276', 'opp-a', NULL)",
+                    (high_id,),
+                )
+                other.commit()
+                outcomes["first"] = "ok"
+        except psycopg.Error as exc:
+            errors.append(f"first mapping sqlstate {exc.sqlstate}: {exc}")
+            outcomes["first"] = "fail"
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"first mapping: {exc}")
+            outcomes["first"] = "fail"
+        finally:
+            first_ready.set()
+            first_mapped.set()
+
+    def second_worker():
+        try:
+            if not first_mapped.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append("second mapping never saw the first apartment lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                second_pid.append(other.info.backend_pid)
+                second_ready.set()
+                second_started.set()
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, '1276', 'opp-b', NULL)",
+                    (high_id,),
+                )
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, '1275', 'opp-b', NULL)",
+                    (low_id,),
+                )
+                other.commit()
+                outcomes["second"] = "ok"
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40P01":
+                errors.append("deadlock during opposite-order apartment mapping")
+            outcomes["second"] = f"fail:{exc.sqlstate}"
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"second mapping: {exc}")
+            outcomes["second"] = "fail"
+        finally:
+            second_ready.set()
+            second_started.set()
+
+    first = threading.Thread(target=first_worker, name="map-low-then-high")
+    second = threading.Thread(target=second_worker, name="map-high-then-low")
+    failed = False
+    try:
+        first.start()
+        wait_for_event(
+            first_mapped,
+            "opposite-order mapping",
+            "first mapping did not complete the first apartment",
+        )
+        second.start()
+        wait_for_event(
+            second_started,
+            "opposite-order mapping",
+            "second mapping did not start",
+        )
+        holder_pid = wait_until_pid(first_pid, first_ready, "opposite-order mapping")
+        waiter_pid = wait_until_pid(second_pid, second_ready, "opposite-order mapping")
+        blocked = False
+        deadline = time.monotonic() + LOCK_WAIT_TIMEOUT_S
+        last = None
+        with psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S) as probe:
+            while time.monotonic() < deadline:
+                last = probe.execute(
+                    """
+                    SELECT
+                        a.wait_event_type,
+                        %s = ANY(pg_blocking_pids(a.pid)) AS blocked_by_holder,
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_locks waiting
+                             WHERE waiting.pid = a.pid
+                               AND NOT waiting.granted
+                               AND waiting.locktype = 'advisory'
+                        ) AS waiter_advisory_wait,
+                        EXISTS (
+                            SELECT 1
+                              FROM pg_locks held
+                             WHERE held.pid = %s
+                               AND held.granted
+                               AND held.locktype = 'advisory'
+                        ) AS holder_has_advisory
+                      FROM pg_stat_activity a
+                     WHERE a.pid = %s
+                    """,
+                    (holder_pid, holder_pid, waiter_pid),
+                ).fetchone()
+                if (
+                    last is not None
+                    and last[0] == "Lock"
+                    and last[1] is True
+                    and last[2] is True
+                    and last[3] is True
+                ):
+                    blocked = True
+                    break
+                time.sleep(0.05)
+            if not blocked:
+                fail(
+                    "opposite-order mapping did not serialize on the mapping lock; "
+                    f"waiter_pid={waiter_pid} holder_pid={holder_pid} last={last}"
+                )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_first,
+            (first, second),
+            "opposite-order mapping",
+            suppress_errors=failed,
+        )
+    if errors:
+        fail("opposite-order mapping errors: " + "; ".join(errors))
+    if outcomes.get("first") != "ok":
+        fail(f"first opposite-order mapping ended as {outcomes.get('first')}")
+    if outcomes.get("second") not in ("ok", "fail:23514"):
+        fail(f"second opposite-order mapping ended as {outcomes.get('second')}")
+    rows = conn.execute(
+        """
+        SELECT a.id, e.entrance_number, m.entrance_number
+          FROM apartments a
+          JOIN building_entrances e ON e.id = a.entrance_id
+          JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id IN (%s, %s)
+         ORDER BY a.id
+        """,
+        (low_id, high_id),
+    ).fetchall()
+    if len(rows) != 2:
+        fail(f"opposite-order mapping left incomplete rows {rows}")
+    if rows[0][1] != rows[0][2] or rows[1][1] != rows[1][2]:
+        fail(f"opposite-order mapping mismatched map and entrance {rows}")
+    print("PASS opposite-order apartment mapping")
+
+
+def scenario_lock_order(conn):
+    _, apartment_id = seed_apartment(conn, "41")
+    conn.commit()
+    blocker = psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S)
+    waiter_done = []
+    waiter_pid = []
+    waiter_ready = threading.Event()
+    errors = []
+    thread = None
+
+    def waiter():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                started = time.monotonic()
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, '1275', 'lock', NULL)",
+                    (apartment_id,),
+                )
+                other.commit()
+                waiter_done.append(time.monotonic() - started)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"apartment lock wait: {exc}")
+        finally:
+            waiter_ready.set()
+
+    failed = False
+    try:
+        blocker.execute("BEGIN")
+        blocker.execute(
+            "SELECT id FROM apartments WHERE id = %s FOR UPDATE",
+            (apartment_id,),
+        )
+        thread = threading.Thread(target=waiter, name="map-wait-apartment")
+        thread.start()
+        wait_for_blocked_by(
+            "apartment lock wait",
+            wait_until_pid(waiter_pid, waiter_ready, "apartment lock wait"),
+            blocker.info.backend_pid,
+            "public.apartments",
+            "RowShareLock",
+            apartment_id,
+        )
+        if waiter_done:
+            fail("mapping did not wait for the apartment row lock")
+        blocker.commit()
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        cleanup_error = None
+        try:
+            release_blocker(blocker)
+        except BaseException as exc:  # noqa: BLE001
+            cleanup_error = exc
+        if thread is not None:
+            join_error = finish_workers(
+                None, (thread,), "apartment lock wait", suppress_errors=True
+            )
+            if cleanup_error is None:
+                cleanup_error = join_error
+        if cleanup_error is not None and not failed:
+            raise cleanup_error
+    if errors:
+        fail("apartment lock wait errors: " + "; ".join(errors))
+    if not waiter_done:
+        fail("mapping did not finish after the apartment lock was released")
+    print("PASS mapping waits on apartments FOR UPDATE")
+
+
+def scenario_entrance_lock_order(conn):
+    _, apartment_id = seed_apartment(conn, "51")
+    conn.commit()
+    blocker = psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S)
+    waiter_done = []
+    waiter_pid = []
+    waiter_ready = threading.Event()
+    errors = []
+    thread = None
+    locked_entrance_id = entrance_id(conn, "1276")
+
+    def waiter():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                started = time.monotonic()
+                other.execute(
+                    "SELECT sjv_map_apartment_entrance(%s, '1276', 'lock-entrance', NULL)",
+                    (apartment_id,),
+                )
+                other.commit()
+                waiter_done.append(time.monotonic() - started)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"entrance lock wait: {exc}")
+        finally:
+            waiter_ready.set()
+
+    failed = False
+    try:
+        blocker.execute("BEGIN")
+        blocker.execute(
+            "SELECT id FROM building_entrances WHERE entrance_number = '1276' FOR UPDATE"
+        )
+        thread = threading.Thread(target=waiter, name="map-wait-entrance")
+        thread.start()
+        wait_for_blocked_by(
+            "entrance lock wait",
+            wait_until_pid(waiter_pid, waiter_ready, "entrance lock wait"),
+            blocker.info.backend_pid,
+            "public.building_entrances",
+            "RowShareLock",
+            locked_entrance_id,
+        )
+        if waiter_done:
+            fail("mapping did not wait for the entrance row lock")
+        blocker.commit()
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        cleanup_error = None
+        try:
+            release_blocker(blocker)
+        except BaseException as exc:  # noqa: BLE001
+            cleanup_error = exc
+        if thread is not None:
+            join_error = finish_workers(
+                None, (thread,), "entrance lock wait", suppress_errors=True
+            )
+            if cleanup_error is None:
+                cleanup_error = join_error
+        if cleanup_error is not None and not failed:
+            raise cleanup_error
+    if errors:
+        fail("entrance lock wait errors: " + "; ".join(errors))
+    if not waiter_done:
+        fail("mapping did not finish after the entrance lock was released")
+    mapped = conn.execute(
+        """
+        SELECT e.entrance_number
+          FROM apartments a
+          JOIN building_entrances e ON e.id = a.entrance_id
+          JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (apartment_id,),
+    ).fetchone()
+    if mapped != ("1276",):
+        fail(f"mapping after entrance lock used {mapped}")
+    print("PASS mapping waits on building_entrances FOR SHARE")
+
+
+def insert_installation(conn, meter_id, apartment_id, user_id):
+    conn.execute(
+        """
+        INSERT INTO meter_installations (
+            meter_id, apartment_id, installed_at, initial_value, reason, created_by
+        )
+        VALUES (%s, %s, timestamptz '2026-01-01 00:00:00+01', 0, 'initial', %s)
+        """,
+        (meter_id, apartment_id, user_id),
+    )
+
+
+def insert_member(conn, apartment_id, user_id):
+    conn.execute(
+        """
+        INSERT INTO apartment_members (
+            apartment_id, user_id, relation, valid_from, created_by
+        )
+        VALUES (%s, %s, 'owner', date '2026-01-01', %s)
+        """,
+        (apartment_id, user_id, user_id),
+    )
+
+
+def seed_unit_freeze_base(conn, unit_number):
+    user_id = conn.execute(
+        """
+        INSERT INTO users (email, display_name, password_hash, status)
+        VALUES (%s, 'Unit', 'x', 'active')
+        RETURNING id
+        """,
+        (f"unit-{uuid.uuid4().hex[:8]}@sjv.test",),
+    ).fetchone()[0]
+    _, apartment_id = seed_apartment(conn, unit_number)
+    meter_id = conn.execute(
+        """
+        INSERT INTO meters (meter_key, medium, status)
+        VALUES (decode(%s, 'hex'), 'cold_water', 'active')
+        RETURNING id
+        """,
+        (uuid.uuid4().hex[:16],),
+    ).fetchone()[0]
+    conn.commit()
+    return user_id, apartment_id, meter_id
+
+
+def run_child_first_then_unit_update(conn, label, apartment_id, inserter):
+    child_locked = threading.Event()
+    release_child = threading.Event()
+    update_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    errors = []
+    update_state = []
+    holder_pid = []
+    waiter_pid = []
+
+    def child_worker():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                inserter(other)
+                child_locked.set()
+                if not release_child.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: child transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} child worker: {exc}")
+        finally:
+            holder_ready.set()
+            child_locked.set()
+
+    def updater():
+        try:
+            if not child_locked.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: unit_number update never saw the child lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                update_started.set()
+                try:
+                    other.execute(
+                        "UPDATE apartments SET unit_number = '99' WHERE id = %s",
+                        (apartment_id,),
+                    )
+                    other.commit()
+                    update_state.append("updated")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    update_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} unit_number worker: {exc}")
+        finally:
+            waiter_ready.set()
+            update_started.set()
+
+    child_thread = threading.Thread(target=child_worker, name=f"{label}-child")
+    update_thread = threading.Thread(target=updater, name=f"{label}-update")
+    failed = False
+    try:
+        child_thread.start()
+        wait_for_event(child_locked, label, "child insert did not acquire the apartment lock")
+        update_thread.start()
+        wait_for_event(update_started, label, "unit_number update did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.apartments",
+            "RowShareLock",
+            apartment_id,
+        )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_child,
+            (child_thread, update_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if update_state != ["23514"]:
+        fail(f"{label}: unit_number update after child insert ended as {update_state}")
+
+
+def run_unit_update_first_then_child(conn, label, apartment_id, new_unit, inserter):
+    update_locked = threading.Event()
+    release_update = threading.Event()
+    child_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    errors = []
+    child_state = []
+    holder_pid = []
+    waiter_pid = []
+
+    def updater():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                other.execute(
+                    "UPDATE apartments SET unit_number = %s WHERE id = %s",
+                    (new_unit, apartment_id),
+                )
+                update_locked.set()
+                if not release_update.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: unit_number transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} unit_number worker: {exc}")
+        finally:
+            holder_ready.set()
+            update_locked.set()
+
+    def child_worker():
+        try:
+            if not update_locked.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: child insert never saw the unit_number lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                child_started.set()
+                try:
+                    inserter(other)
+                    other.commit()
+                    child_state.append("inserted")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    child_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} child worker: {exc}")
+        finally:
+            waiter_ready.set()
+            child_started.set()
+
+    update_thread = threading.Thread(target=updater, name=f"{label}-update")
+    child_thread = threading.Thread(target=child_worker, name=f"{label}-child")
+    failed = False
+    try:
+        update_thread.start()
+        wait_for_event(
+            update_locked, label, "unit_number update did not acquire the apartment lock"
+        )
+        child_thread.start()
+        wait_for_event(child_started, label, "child insert did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.apartments",
+            "RowExclusiveLock",
+            apartment_id,
+        )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_update,
+            (update_thread, child_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if child_state != ["inserted"]:
+        fail(f"{label}: child insert after unit_number change ended as {child_state}")
+
+
+def scenario_unit_number_concurrency(conn):
+    user_id, apartment_id, meter_id = seed_unit_freeze_base(conn, "71")
+    run_child_first_then_unit_update(
+        conn,
+        "installation-then-unit",
+        apartment_id,
+        lambda other: insert_installation(other, meter_id, apartment_id, user_id),
+    )
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    installed = conn.execute(
+        "SELECT count(*) FROM meter_installations WHERE apartment_id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if current != "71" or installed != 1:
+        fail(f"installation-then-unit left unit_number={current!r} installations={installed}")
+
+    user_id, apartment_id, meter_id = seed_unit_freeze_base(conn, "73")
+    run_unit_update_first_then_child(
+        conn,
+        "unit-then-installation",
+        apartment_id,
+        "74",
+        lambda other: insert_installation(other, meter_id, apartment_id, user_id),
+    )
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    installed = conn.execute(
+        "SELECT count(*) FROM meter_installations WHERE apartment_id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if current != "74" or installed != 1:
+        fail(f"unit-then-installation left unit_number={current!r} installations={installed}")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET unit_number = '75' WHERE id = %s",
+        "23514",
+        (apartment_id,),
+    )
+
+    user_id, apartment_id, _ = seed_unit_freeze_base(conn, "81")
+    run_child_first_then_unit_update(
+        conn,
+        "member-then-unit",
+        apartment_id,
+        lambda other: insert_member(other, apartment_id, user_id),
+    )
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    members = conn.execute(
+        "SELECT count(*) FROM apartment_members WHERE apartment_id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if current != "81" or members != 1:
+        fail(f"member-then-unit left unit_number={current!r} members={members}")
+
+    user_id, apartment_id, _ = seed_unit_freeze_base(conn, "83")
+    run_unit_update_first_then_child(
+        conn,
+        "unit-then-member",
+        apartment_id,
+        "84",
+        lambda other: insert_member(other, apartment_id, user_id),
+    )
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    members = conn.execute(
+        "SELECT count(*) FROM apartment_members WHERE apartment_id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if current != "84" or members != 1:
+        fail(f"unit-then-member left unit_number={current!r} members={members}")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET unit_number = '85' WHERE id = %s",
+        "23514",
+        (apartment_id,),
+    )
+    print("PASS unit_number freeze against concurrent installations and members")
+
+
+def move_installation(conn, installation_id, apartment_id):
+    conn.execute(
+        "UPDATE meter_installations SET apartment_id = %s WHERE id = %s",
+        (apartment_id, installation_id),
+    )
+
+
+def move_member(conn, member_id, apartment_id):
+    conn.execute(
+        "UPDATE apartment_members SET apartment_id = %s WHERE id = %s",
+        (apartment_id, member_id),
+    )
+
+
+def run_move_first_then_unit_update(label, target_id, mover):
+    move_locked = threading.Event()
+    release_move = threading.Event()
+    update_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    errors = []
+    update_state = []
+    holder_pid = []
+    waiter_pid = []
+
+    def mover_worker():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                mover(other)
+                move_locked.set()
+                if not release_move.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: move transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} move worker: {exc}")
+        finally:
+            holder_ready.set()
+            move_locked.set()
+
+    def updater():
+        try:
+            if not move_locked.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: unit_number update never saw the move lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                update_started.set()
+                try:
+                    other.execute(
+                        "UPDATE apartments SET unit_number = '99' WHERE id = %s",
+                        (target_id,),
+                    )
+                    other.commit()
+                    update_state.append("updated")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    update_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} unit_number worker: {exc}")
+        finally:
+            waiter_ready.set()
+            update_started.set()
+
+    move_thread = threading.Thread(target=mover_worker, name=f"{label}-move")
+    update_thread = threading.Thread(target=updater, name=f"{label}-update")
+    failed = False
+    try:
+        move_thread.start()
+        wait_for_event(move_locked, label, "move did not acquire apartment locks")
+        update_thread.start()
+        wait_for_event(update_started, label, "unit_number update did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.apartments",
+            "RowShareLock",
+            target_id,
+        )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_move,
+            (move_thread, update_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if update_state != ["23514"]:
+        fail(f"{label}: unit_number update after move ended as {update_state}")
+
+
+def run_unit_update_first_then_move(label, target_id, new_unit, mover):
+    update_locked = threading.Event()
+    release_update = threading.Event()
+    move_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    errors = []
+    move_state = []
+    holder_pid = []
+    waiter_pid = []
+
+    def updater():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                other.execute(
+                    "UPDATE apartments SET unit_number = %s WHERE id = %s",
+                    (new_unit, target_id),
+                )
+                update_locked.set()
+                if not release_update.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: unit_number transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} unit_number worker: {exc}")
+        finally:
+            holder_ready.set()
+            update_locked.set()
+
+    def mover_worker():
+        try:
+            if not update_locked.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: move never saw the unit_number lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                move_started.set()
+                try:
+                    mover(other)
+                    other.commit()
+                    move_state.append("moved")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    move_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} move worker: {exc}")
+        finally:
+            waiter_ready.set()
+            move_started.set()
+
+    update_thread = threading.Thread(target=updater, name=f"{label}-update")
+    move_thread = threading.Thread(target=mover_worker, name=f"{label}-move")
+    failed = False
+    try:
+        update_thread.start()
+        wait_for_event(
+            update_locked, label, "unit_number update did not acquire the apartment lock"
+        )
+        move_thread.start()
+        wait_for_event(move_started, label, "move did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.apartments",
+            "RowExclusiveLock",
+            target_id,
+        )
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_update,
+            (update_thread, move_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if move_state != ["moved"]:
+        fail(f"{label}: move after unit_number change ended as {move_state}")
+
+
+def scenario_apartment_move_concurrency(conn):
+    user_id, source_id, meter_id = seed_unit_freeze_base(conn, "91")
+    _, target_id = seed_apartment(conn, "92")
+    insert_installation(conn, meter_id, source_id, user_id)
+    installation_id = conn.execute(
+        "SELECT id FROM meter_installations WHERE meter_id = %s",
+        (meter_id,),
+    ).fetchone()[0]
+    conn.commit()
+    run_move_first_then_unit_update(
+        "installation-move-then-unit",
+        target_id,
+        lambda other: move_installation(other, installation_id, target_id),
+    )
+    moved = conn.execute(
+        "SELECT apartment_id FROM meter_installations WHERE id = %s",
+        (installation_id,),
+    ).fetchone()[0]
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (target_id,),
+    ).fetchone()[0]
+    if moved != target_id or current != "92":
+        fail(f"installation-move-then-unit left apartment_id={moved} unit_number={current!r}")
+
+    user_id, source_id, meter_id = seed_unit_freeze_base(conn, "93")
+    _, target_id = seed_apartment(conn, "94")
+    insert_installation(conn, meter_id, source_id, user_id)
+    installation_id = conn.execute(
+        "SELECT id FROM meter_installations WHERE meter_id = %s",
+        (meter_id,),
+    ).fetchone()[0]
+    conn.commit()
+    run_unit_update_first_then_move(
+        "unit-then-installation-move",
+        target_id,
+        "95",
+        lambda other: move_installation(other, installation_id, target_id),
+    )
+    moved = conn.execute(
+        "SELECT apartment_id FROM meter_installations WHERE id = %s",
+        (installation_id,),
+    ).fetchone()[0]
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (target_id,),
+    ).fetchone()[0]
+    if moved != target_id or current != "95":
+        fail(f"unit-then-installation-move left apartment_id={moved} unit_number={current!r}")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET unit_number = '96' WHERE id = %s",
+        "23514",
+        (target_id,),
+    )
+
+    user_id, source_id, _ = seed_unit_freeze_base(conn, "97")
+    _, target_id = seed_apartment(conn, "98")
+    insert_member(conn, source_id, user_id)
+    member_id = conn.execute(
+        "SELECT id FROM apartment_members WHERE apartment_id = %s AND user_id = %s",
+        (source_id, user_id),
+    ).fetchone()[0]
+    conn.commit()
+    run_move_first_then_unit_update(
+        "member-move-then-unit",
+        target_id,
+        lambda other: move_member(other, member_id, target_id),
+    )
+    moved = conn.execute(
+        "SELECT apartment_id FROM apartment_members WHERE id = %s",
+        (member_id,),
+    ).fetchone()[0]
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (target_id,),
+    ).fetchone()[0]
+    if moved != target_id or current != "98":
+        fail(f"member-move-then-unit left apartment_id={moved} unit_number={current!r}")
+
+    user_id, source_id, _ = seed_unit_freeze_base(conn, "81")
+    _, target_id = seed_apartment(conn, "82")
+    insert_member(conn, source_id, user_id)
+    member_id = conn.execute(
+        "SELECT id FROM apartment_members WHERE apartment_id = %s AND user_id = %s",
+        (source_id, user_id),
+    ).fetchone()[0]
+    conn.commit()
+    run_unit_update_first_then_move(
+        "unit-then-member-move",
+        target_id,
+        "83",
+        lambda other: move_member(other, member_id, target_id),
+    )
+    moved = conn.execute(
+        "SELECT apartment_id FROM apartment_members WHERE id = %s",
+        (member_id,),
+    ).fetchone()[0]
+    current = conn.execute(
+        "SELECT unit_number FROM apartments WHERE id = %s",
+        (target_id,),
+    ).fetchone()[0]
+    if moved != target_id or current != "83":
+        fail(f"unit-then-member-move left apartment_id={moved} unit_number={current!r}")
+    expect_sqlstate(
+        conn,
+        None,
+        "UPDATE apartments SET unit_number = '84' WHERE id = %s",
+        "23514",
+        (target_id,),
+    )
+    print("PASS apartment_id moves serialize with unit_number changes")
+
+
+def main():
+    with psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S) as conn:
+        scenario_structure(conn)
+        scenario_functions(conn)
+        scenario_uniques(conn)
+        scenario_prep_model(conn)
+        scenario_mapping(conn)
+        scenario_deferred_and_future_insert(conn)
+        scenario_entrance_soft_delete(conn)
+        scenario_direct_entrance_update(conn)
+        scenario_grants(conn)
+        conn.commit()
+        scenario_concurrent_mapping(conn)
+        scenario_opposite_apartment_mapping(conn)
+        scenario_lock_order(conn)
+        scenario_entrance_lock_order(conn)
+        scenario_unit_number_concurrency(conn)
+        scenario_apartment_move_concurrency(conn)
+        print("PASS building_entrances_migration_tests")
+
+
+if __name__ == "__main__":
+    main()

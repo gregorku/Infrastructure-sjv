@@ -21,7 +21,7 @@ from sjv_db.sql_script import sql_statements
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HERE = Path(__file__).resolve().parent
 MIGRATION_SQL = HERE.parent.joinpath("alembic", "versions", "0031_post.sql")
-HEAD = "0031_ingest_rejections_mqtt_delivery"
+HEAD = "0032_building_entrances"
 TARGET_INDEX = "uq_ingest_rejections_mqtt_delivery_sha256"
 VALID_HASH = "a" * 64
 OTHER_HASH = "b" * 64
@@ -202,7 +202,7 @@ def scenario_head(conn):
     version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
     if version != (HEAD,):
         fail(f"alembic version is {version}")
-    print("PASS alembic head 0031_ingest_rejections_mqtt_delivery")
+    print("PASS alembic head 0032_building_entrances")
 
 
 def scenario_index_created(conn):

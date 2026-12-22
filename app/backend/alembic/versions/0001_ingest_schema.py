@@ -44,7 +44,9 @@ def upgrade() -> None:
             "raw_telegram_daily",
             # R31 kmenová data — revisions 0012+
             "buildings",
+            "building_entrances",
             "apartments",
+            "apartment_entrance_map",
             "users",
             "meter_installations",
             "meter_replacement_events",
