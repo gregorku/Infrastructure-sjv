@@ -123,34 +123,39 @@ BEGIN
                 USING ERRCODE = 'check_violation';
         END IF;
 
+        -- Map rows are append-only, and this apartment is already locked.
+        -- A concurrent map insert for the same apartment waits on that lock,
+        -- so the map can be read without FOR SHARE. Lock order stays
+        -- apartment, then entrance.
         SELECT m.entrance_number
           INTO map_entrance
           FROM public.apartment_entrance_map AS m
-         WHERE m.apartment_id = NEW.id
-         FOR SHARE OF m;
-        IF map_entrance IS NULL THEN
-            RAISE EXCEPTION 'apartments.entrance_id requires a map row'
-                USING ERRCODE = 'check_violation';
+         WHERE m.apartment_id = NEW.id;
+        IF map_entrance IS NOT NULL THEN
+            SELECT e.id
+              INTO map_entrance_id
+              FROM public.building_entrances AS e
+             WHERE e.entrance_number = map_entrance;
+            IF map_entrance_id IS NULL THEN
+                RAISE EXCEPTION 'apartments.entrance_id map entrance is invalid'
+                    USING ERRCODE = 'foreign_key_violation';
+            END IF;
+            -- Known assignment: reject a mismatched map before any further
+            -- entrance lock. Do not lock a second entrance.
+            IF map_entrance_id IS DISTINCT FROM NEW.entrance_id THEN
+                RAISE EXCEPTION 'apartments.entrance_id does not match map'
+                    USING ERRCODE = 'check_violation';
+            END IF;
         END IF;
 
-        SELECT e.id
-          INTO map_entrance_id
-          FROM public.building_entrances AS e
-         WHERE e.entrance_number = map_entrance;
-        IF map_entrance_id IS NULL THEN
-            RAISE EXCEPTION 'apartments.entrance_id map entrance is invalid'
-                USING ERRCODE = 'foreign_key_violation';
-        END IF;
-
-        PERFORM public.sjv_lock_building_entrances(
-            ARRAY[NEW.entrance_id, map_entrance_id]
-        );
+        PERFORM public.sjv_lock_building_entrances(ARRAY[NEW.entrance_id]);
 
         SELECT e.entrance_number, e.deleted_at
           INTO entrance_number, entrance_deleted
           FROM public.building_entrances AS e
          WHERE e.id = NEW.entrance_id;
-        IF entrance_number IS DISTINCT FROM map_entrance THEN
+        IF map_entrance IS NOT NULL
+           AND entrance_number IS DISTINCT FROM map_entrance THEN
             RAISE EXCEPTION 'apartments.entrance_id does not match map'
                 USING ERRCODE = 'check_violation';
         END IF;
@@ -201,37 +206,33 @@ BEGIN
         RETURN NULL;
     END IF;
 
+    -- Same apartment lock as identity_protect. Append-only map rows do not
+    -- need FOR SHARE, which would reverse the rename path entrance -> map.
     SELECT m.entrance_number
       INTO map_entrance
       FROM public.apartment_entrance_map AS m
-     WHERE m.apartment_id = NEW.id
-     FOR SHARE OF m;
-    IF map_entrance IS NULL THEN
-        RAISE EXCEPTION 'apartments.entrance_id requires a matching map row'
-            USING ERRCODE = 'check_violation';
+     WHERE m.apartment_id = NEW.id;
+    IF map_entrance IS NOT NULL THEN
+        SELECT e.id
+          INTO map_entrance_id
+          FROM public.building_entrances AS e
+         WHERE e.entrance_number = map_entrance;
+        IF map_entrance_id IS NULL THEN
+            RAISE EXCEPTION 'apartments.entrance_id map entrance is invalid'
+                USING ERRCODE = 'foreign_key_violation';
+        END IF;
+        IF map_entrance_id IS DISTINCT FROM current_entrance_id THEN
+            RAISE EXCEPTION 'apartments.entrance_id does not match map'
+                USING ERRCODE = 'check_violation';
+        END IF;
     END IF;
 
-    SELECT e.id
-      INTO map_entrance_id
-      FROM public.building_entrances AS e
-     WHERE e.entrance_number = map_entrance;
-    IF map_entrance_id IS NULL THEN
-        RAISE EXCEPTION 'apartments.entrance_id map entrance is invalid'
-            USING ERRCODE = 'foreign_key_violation';
-    END IF;
+    PERFORM public.sjv_lock_building_entrances(ARRAY[current_entrance_id]);
 
-    PERFORM public.sjv_lock_building_entrances(
-        ARRAY[current_entrance_id, map_entrance_id]
-    );
-
-    SELECT e.entrance_number, e.deleted_at
-      INTO entrance_number, entrance_deleted
+    SELECT e.deleted_at
+      INTO entrance_deleted
       FROM public.building_entrances AS e
      WHERE e.id = current_entrance_id;
-    IF entrance_number IS DISTINCT FROM map_entrance THEN
-        RAISE EXCEPTION 'apartments.entrance_id does not match map'
-            USING ERRCODE = 'check_violation';
-    END IF;
     IF entrance_deleted IS NOT NULL THEN
         RAISE EXCEPTION 'apartments.entrance_id refers to a deleted entrance'
             USING ERRCODE = 'check_violation';
@@ -278,14 +279,17 @@ BEGIN
             USING ERRCODE = 'foreign_key_violation';
     END IF;
 
-    -- When entrance_id is still NULL, the later entrance_id write locks every
-    -- needed entrance in ascending id order. Lock now only when both ids are
-    -- already known in this statement.
-    IF apt_entrance_id IS NOT NULL THEN
-        PERFORM public.sjv_lock_building_entrances(
-            ARRAY[found_entrance_id, apt_entrance_id]
-        );
+    -- Known assignment: compare entrance ids before taking another entrance
+    -- lock. A mismatched map must not lock a second entrance.
+    IF apt_entrance_id IS NOT NULL
+       AND found_entrance_id IS DISTINCT FROM apt_entrance_id THEN
+        RAISE EXCEPTION 'apartment_entrance_map does not match apartments.entrance_id'
+            USING ERRCODE = 'check_violation';
     END IF;
+
+    PERFORM public.sjv_lock_building_entrances(
+        ARRAY[COALESCE(apt_entrance_id, found_entrance_id)]
+    );
 
     SELECT e.deleted_at, e.entrance_number
       INTO entrance_deleted, current_number
@@ -298,26 +302,6 @@ BEGIN
     IF entrance_deleted IS NOT NULL THEN
         RAISE EXCEPTION 'apartment_entrance_map entrance is deleted'
             USING ERRCODE = 'check_violation';
-    END IF;
-
-    IF apt_entrance_id IS NOT NULL THEN
-        SELECT e.entrance_number
-          INTO current_number
-          FROM public.building_entrances AS e
-         WHERE e.id = apt_entrance_id;
-        IF current_number IS DISTINCT FROM NEW.entrance_number THEN
-            RAISE EXCEPTION 'apartment_entrance_map does not match apartments.entrance_id'
-                USING ERRCODE = 'check_violation';
-        END IF;
-
-        UPDATE public.building_entrances
-           SET has_apartment_assignment = true
-         WHERE id = apt_entrance_id
-           AND deleted_at IS NULL;
-        IF NOT FOUND THEN
-            RAISE EXCEPTION 'apartment_entrance_map entrance is deleted'
-                USING ERRCODE = 'check_violation';
-        END IF;
     END IF;
 
     RETURN NEW;
@@ -358,10 +342,12 @@ BEGIN
         RAISE EXCEPTION 'apartment_entrance_map entrance_number is invalid'
             USING ERRCODE = 'foreign_key_violation';
     END IF;
+    IF map_entrance_id IS DISTINCT FROM apt_entrance_id THEN
+        RAISE EXCEPTION 'apartment_entrance_map does not match apartments.entrance_id'
+            USING ERRCODE = 'check_violation';
+    END IF;
 
-    PERFORM public.sjv_lock_building_entrances(
-        ARRAY[apt_entrance_id, map_entrance_id]
-    );
+    PERFORM public.sjv_lock_building_entrances(ARRAY[apt_entrance_id]);
 
     SELECT e.entrance_number, e.deleted_at
       INTO current_number, entrance_deleted
@@ -408,14 +394,10 @@ BEGIN
     END IF;
 
     IF NEW.entrance_number IS DISTINCT FROM OLD.entrance_number THEN
-        -- The UPDATE already holds the entrance row. Do not lock apartments
-        -- here: mapping, direct UPDATE and deferred checks lock apartment
-        -- first, then entrance. Map FK also blocks renaming a referenced
-        -- entrance_number.
-        PERFORM 1
-           FROM public.apartment_entrance_map
-          WHERE entrance_number = OLD.entrance_number
-          FOR SHARE;
+        -- The UPDATE already holds the entrance row. Map insert locks that
+        -- same entrance before writing the map row, so a plain read sees a
+        -- committed reference after the wait. Do not lock map or apartments
+        -- here: assignment locks apartment first, then entrance.
         IF EXISTS (
             SELECT 1 FROM public.apartments WHERE entrance_id = OLD.id
         ) OR EXISTS (

@@ -557,13 +557,6 @@ def scenario_mapping(conn):
         """,
         (meter_id, apartment_id, user_id),
     )
-    expect_sqlstate(
-        conn,
-        None,
-        "UPDATE apartments SET entrance_id = %s WHERE id = %s",
-        "23514",
-        (entrance_id(conn, "1275"), apartment_id),
-    )
     conn.execute(
         "SELECT sjv_map_apartment_entrance(%s, '1275', 'auditor', 'historical')",
         (apartment_id,),
@@ -619,23 +612,37 @@ def scenario_mapping(conn):
 
 
 def scenario_deferred_and_future_insert(conn):
-    building_id, _ = seed_apartment(conn, "11")
+    building_id, bare_id = seed_apartment(conn, "11")
+    bare = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (bare_id,),
+    ).fetchone()[0]
+    if bare is not None:
+        fail("apartment insert without entrance_id filled entrance_id")
+
     eid = entrance_id(conn, "1276")
-    try:
-        with conn.transaction():
-            conn.execute(
-                """
-                INSERT INTO apartments (building_id, entrance_id, unit_number)
-                VALUES (%s, %s, '12')
-                """,
-                (building_id, eid),
-            )
-            conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
-    except psycopg.Error as exc:
-        if exc.sqlstate != "23514":
-            fail(f"deferred map check raised {exc.sqlstate}: {exc}")
-    else:
-        fail("apartment insert with entrance_id and no map was committed")
+    with conn.transaction():
+        assigned_without_map = conn.execute(
+            """
+            INSERT INTO apartments (building_id, entrance_id, unit_number)
+            VALUES (%s, %s, '12')
+            RETURNING id
+            """,
+            (building_id, eid),
+        ).fetchone()[0]
+        conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    assigned_row = conn.execute(
+        """
+        SELECT a.entrance_id, m.apartment_id, e.has_apartment_assignment
+          FROM apartments a
+          JOIN building_entrances e ON e.id = a.entrance_id
+          LEFT JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (assigned_without_map,),
+    ).fetchone()
+    if assigned_row != (eid, None, True):
+        fail(f"apartment insert with entrance_id and no map left {assigned_row}")
 
     with conn.transaction():
         new_id = conn.execute(
@@ -655,11 +662,16 @@ def scenario_deferred_and_future_insert(conn):
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
     matched = conn.execute(
-        "SELECT entrance_id FROM apartments WHERE id = %s",
+        """
+        SELECT a.entrance_id, m.entrance_number
+          FROM apartments a
+          JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
         (new_id,),
-    ).fetchone()[0]
-    if matched != eid:
-        fail("future cutover insert path did not keep entrance_id")
+    ).fetchone()
+    if matched != (eid, "1276"):
+        fail(f"insert with entrance_id and matching map left {matched}")
 
     insert_number = f"ins-{uuid.uuid4().hex[:8]}"
     insert_entrance = conn.execute(
@@ -699,6 +711,77 @@ def scenario_deferred_and_future_insert(conn):
     ).fetchone()[0]
     if not insert_flag:
         fail("apartment insert with a valid entrance did not publish has_apartment_assignment")
+
+    later_number = f"lat-{uuid.uuid4().hex[:8]}"
+    later_entrance = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (later_number,),
+    ).fetchone()[0]
+    later_id = conn.execute(
+        """
+        INSERT INTO apartments (building_id, entrance_id, unit_number)
+        VALUES (%s, %s, '13c')
+        RETURNING id
+        """,
+        (building_id, later_entrance),
+    ).fetchone()[0]
+    conn.execute(
+        """
+        INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+        VALUES (%s, %s, 'later-match')
+        """,
+        (later_id, later_number),
+    )
+    later_state = conn.execute(
+        """
+        SELECT a.entrance_id, m.entrance_number
+          FROM apartments a
+          JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (later_id,),
+    ).fetchone()
+    if later_state != (later_entrance, later_number):
+        fail(f"later matching map left {later_state}")
+    later_flag = conn.execute(
+        "SELECT has_apartment_assignment FROM building_entrances WHERE id = %s",
+        (later_entrance,),
+    ).fetchone()[0]
+    if not later_flag:
+        fail("later matching map left has_apartment_assignment false")
+
+    mismatch_id = conn.execute(
+        """
+        INSERT INTO apartments (building_id, entrance_id, unit_number)
+        VALUES (%s, %s, '13d')
+        RETURNING id
+        """,
+        (building_id, later_entrance),
+    ).fetchone()[0]
+    expect_sqlstate(
+        conn,
+        None,
+        """
+        INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+        VALUES (%s, '1275', 'later-mismatch')
+        """,
+        "23514",
+        (mismatch_id,),
+    )
+    mismatch_map = conn.execute(
+        "SELECT count(*) FROM apartment_entrance_map WHERE apartment_id = %s",
+        (mismatch_id,),
+    ).fetchone()[0]
+    mismatch_entrance = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (mismatch_id,),
+    ).fetchone()[0]
+    if mismatch_map or mismatch_entrance != later_entrance:
+        fail("mismatched later map changed apartment assignment or left a map row")
     _, lone_id = seed_apartment(conn, "14")
     try:
         with conn.transaction():
@@ -731,6 +814,17 @@ def scenario_deferred_and_future_insert(conn):
             (paired_entrance, paired_id),
         )
         conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
+    paired = conn.execute(
+        """
+        SELECT a.entrance_id, m.entrance_number
+          FROM apartments a
+          JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (paired_id,),
+    ).fetchone()
+    if paired != (paired_entrance, "1275"):
+        fail(f"historical map-then-assign left {paired}")
 
     rollback_number = f"rb-{uuid.uuid4().hex[:8]}"
     rollback_entrance = conn.execute(
@@ -1203,19 +1297,23 @@ def scenario_entrance_soft_delete_concurrency(conn):
 
 def scenario_direct_entrance_update(conn):
     _, bare_id = seed_apartment(conn, "61")
-    expect_sqlstate(
-        conn,
-        None,
+    bare_entrance = entrance_id(conn, "1275")
+    conn.execute(
         "UPDATE apartments SET entrance_id = %s WHERE id = %s",
-        "23514",
-        (entrance_id(conn, "1275"), bare_id),
+        (bare_entrance, bare_id),
     )
     bare = conn.execute(
-        "SELECT entrance_id FROM apartments WHERE id = %s",
+        """
+        SELECT a.entrance_id, m.apartment_id, e.has_apartment_assignment
+          FROM apartments a
+          JOIN building_entrances e ON e.id = a.entrance_id
+          LEFT JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
         (bare_id,),
-    ).fetchone()[0]
-    if bare is not None:
-        fail("direct UPDATE without map filled entrance_id")
+    ).fetchone()
+    if bare != (bare_entrance, None, True):
+        fail(f"direct UPDATE without map left {bare}")
 
     _, wrong_id = seed_apartment(conn, "62")
     try:
@@ -1290,7 +1388,7 @@ def scenario_direct_entrance_update(conn):
         fail("direct UPDATE with matching map did not fill entrance_id")
     if not update_flag:
         fail("direct UPDATE with matching map did not publish has_apartment_assignment")
-    print("PASS direct UPDATE requires the matching map entrance")
+    print("PASS direct UPDATE accepts an optional matching map")
 
 
 def scenario_grants(conn):
@@ -1751,6 +1849,286 @@ def scenario_opposite_entrance_lock_order(conn):
     if flags != [(min(first_entrance, second_entrance), False), (max(first_entrance, second_entrance), False)]:
         fail(f"opposite entrance order left assignment flags {flags}")
     print("PASS opposite-order entrance locks")
+
+
+def seed_historical_mapping_race(conn, unit_number):
+    entrance_number = f"rn-{uuid.uuid4().hex[:8]}"
+    renamed_number = f"rr-{uuid.uuid4().hex[:8]}"
+    entrance_row_id = conn.execute(
+        """
+        INSERT INTO building_entrances (entrance_number)
+        VALUES (%s)
+        RETURNING id
+        """,
+        (entrance_number,),
+    ).fetchone()[0]
+    _, apartment_id = seed_apartment(conn, unit_number)
+    bare = conn.execute(
+        "SELECT entrance_id FROM apartments WHERE id = %s",
+        (apartment_id,),
+    ).fetchone()[0]
+    if bare is not None:
+        fail("historical mapping race apartment already had entrance_id")
+    conn.commit()
+    return entrance_row_id, entrance_number, renamed_number, apartment_id
+
+
+def historical_mapping_state(conn, apartment_id, entrance_row_id):
+    return conn.execute(
+        """
+        SELECT a.entrance_id, m.entrance_number, e.entrance_number,
+               e.has_apartment_assignment, e.deleted_at
+          FROM apartments a
+          JOIN building_entrances e ON e.id = %s
+          LEFT JOIN apartment_entrance_map m ON m.apartment_id = a.id
+         WHERE a.id = %s
+        """,
+        (entrance_row_id, apartment_id),
+    ).fetchone()
+
+
+def run_assign_first_then_rename(conn):
+    label = "assign-then-rename"
+    entrance_row_id, entrance_number, renamed_number, apartment_id = (
+        seed_historical_mapping_race(conn, "75")
+    )
+    mapped = threading.Event()
+    release_assign = threading.Event()
+    rename_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    holder_pid = []
+    waiter_pid = []
+    errors = []
+    assign_state = []
+    rename_state = []
+
+    def assigner():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                other.execute(
+                    """
+                    INSERT INTO apartment_entrance_map (
+                        apartment_id, entrance_number, mapped_by
+                    )
+                    VALUES (%s, %s, 'race-assign')
+                    """,
+                    (apartment_id, entrance_number),
+                )
+                mapped.set()
+                if not release_assign.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: assign transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.execute(
+                    "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+                    (entrance_row_id, apartment_id),
+                )
+                other.commit()
+                assign_state.append("ok")
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40P01":
+                errors.append(f"{label}: assign deadlock 40P01")
+            assign_state.append(exc.sqlstate)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{label} assign worker: {exc}")
+        finally:
+            holder_ready.set()
+            mapped.set()
+
+    def renamer():
+        try:
+            if not mapped.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: rename never saw the mapping lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                rename_started.set()
+                try:
+                    other.execute(
+                        "UPDATE building_entrances SET entrance_number = %s WHERE id = %s",
+                        (renamed_number, entrance_row_id),
+                    )
+                    other.commit()
+                    rename_state.append("ok")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    if exc.sqlstate == "40P01":
+                        errors.append(f"{label}: rename deadlock 40P01")
+                    rename_state.append(exc.sqlstate)
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"{label} rename worker: {extra}")
+        finally:
+            waiter_ready.set()
+            rename_started.set()
+
+    assign_thread = threading.Thread(target=assigner, name=f"{label}-assign")
+    rename_thread = threading.Thread(target=renamer, name=f"{label}-rename")
+    failed = False
+    try:
+        assign_thread.start()
+        wait_for_event(mapped, label, "historical map insert did not acquire entrance locks")
+        rename_thread.start()
+        wait_for_event(rename_started, label, "entrance rename did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.building_entrances",
+            "RowShareLock",
+            entrance_row_id,
+        )
+        if rename_state:
+            fail(f"{label}: rename finished while assignment still held the entrance lock")
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_assign,
+            (assign_thread, rename_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if assign_state != ["ok"]:
+        fail(f"{label}: assignment ended as {assign_state}")
+    if rename_state not in (["23514"], ["23503"]):
+        fail(f"{label}: rename after assignment ended as {rename_state}")
+    state = historical_mapping_state(conn, apartment_id, entrance_row_id)
+    if state != (entrance_row_id, entrance_number, entrance_number, True, None):
+        fail(f"{label} left {state}")
+
+
+def run_rename_first_then_assign(conn):
+    label = "rename-then-assign"
+    entrance_row_id, entrance_number, renamed_number, apartment_id = (
+        seed_historical_mapping_race(conn, "76")
+    )
+    renamed = threading.Event()
+    release_rename = threading.Event()
+    assign_started = threading.Event()
+    holder_ready = threading.Event()
+    waiter_ready = threading.Event()
+    holder_pid = []
+    waiter_pid = []
+    errors = []
+    assign_state = []
+    rename_state = []
+
+    def renamer():
+        try:
+            with connect_worker() as other:
+                prepare_worker(other)
+                holder_pid.append(other.info.backend_pid)
+                holder_ready.set()
+                other.execute(
+                    "UPDATE building_entrances SET entrance_number = %s WHERE id = %s",
+                    (renamed_number, entrance_row_id),
+                )
+                renamed.set()
+                if not release_rename.wait(timeout=JOIN_TIMEOUT_S):
+                    errors.append(f"{label}: rename transaction timed out waiting for release")
+                    other.rollback()
+                    return
+                other.commit()
+                rename_state.append("ok")
+        except psycopg.Error as exc:
+            if exc.sqlstate == "40P01":
+                errors.append(f"{label}: rename deadlock 40P01")
+            rename_state.append(exc.sqlstate)
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"{label} rename worker: {extra}")
+        finally:
+            holder_ready.set()
+            renamed.set()
+
+    def assigner():
+        try:
+            if not renamed.wait(timeout=JOIN_TIMEOUT_S):
+                errors.append(f"{label}: assignment never saw the rename lock")
+                return
+            with connect_worker() as other:
+                prepare_worker(other)
+                waiter_pid.append(other.info.backend_pid)
+                waiter_ready.set()
+                assign_started.set()
+                try:
+                    other.execute(
+                        """
+                        INSERT INTO apartment_entrance_map (
+                            apartment_id, entrance_number, mapped_by
+                        )
+                        VALUES (%s, %s, 'race-rename')
+                        """,
+                        (apartment_id, entrance_number),
+                    )
+                    other.execute(
+                        "UPDATE apartments SET entrance_id = %s WHERE id = %s",
+                        (entrance_row_id, apartment_id),
+                    )
+                    other.commit()
+                    assign_state.append("ok")
+                except psycopg.Error as exc:
+                    other.rollback()
+                    if exc.sqlstate == "40P01":
+                        errors.append(f"{label}: assign deadlock 40P01")
+                    assign_state.append(exc.sqlstate)
+        except Exception as extra:  # noqa: BLE001
+            errors.append(f"{label} assign worker: {extra}")
+        finally:
+            waiter_ready.set()
+            assign_started.set()
+
+    rename_thread = threading.Thread(target=renamer, name=f"{label}-rename")
+    assign_thread = threading.Thread(target=assigner, name=f"{label}-assign")
+    failed = False
+    try:
+        rename_thread.start()
+        wait_for_event(renamed, label, "entrance rename did not acquire the entrance lock")
+        assign_thread.start()
+        wait_for_event(assign_started, label, "historical assignment did not start")
+        wait_for_blocked_by(
+            label,
+            wait_until_pid(waiter_pid, waiter_ready, label),
+            wait_until_pid(holder_pid, holder_ready, label),
+            "public.building_entrances",
+            "RowExclusiveLock",
+            entrance_row_id,
+        )
+        if assign_state:
+            fail(f"{label}: assignment finished while rename still held the entrance lock")
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        finish_workers(
+            release_rename,
+            (rename_thread, assign_thread),
+            label,
+            suppress_errors=failed,
+        )
+    if errors:
+        fail(f"{label} errors: " + "; ".join(errors))
+    if rename_state != ["ok"]:
+        fail(f"{label}: rename ended as {rename_state}")
+    if assign_state not in (["23514"], ["23503"]):
+        fail(f"{label}: assignment after rename ended as {assign_state}")
+    state = historical_mapping_state(conn, apartment_id, entrance_row_id)
+    if state != (None, None, renamed_number, False, None):
+        fail(f"{label} left {state}")
+
+
+def scenario_apartment_identity_vs_entrance_rename(conn):
+    run_assign_first_then_rename(conn)
+    run_rename_first_then_assign(conn)
+    print("PASS apartment identity serializes with entrance rename")
 
 
 def scenario_lock_order(conn):
@@ -2546,6 +2924,7 @@ def main():
         scenario_concurrent_mapping(conn)
         scenario_opposite_apartment_mapping(conn)
         scenario_opposite_entrance_lock_order(conn)
+        scenario_apartment_identity_vs_entrance_rename(conn)
         scenario_lock_order(conn)
         scenario_entrance_lock_order(conn)
         scenario_entrance_soft_delete_concurrency(conn)
