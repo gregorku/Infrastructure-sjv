@@ -168,9 +168,12 @@ bajty uložené v payloadu. Při chybě VPS vytvoří výsledek `crc_error` (neb
 Nový formát CRC ani nové pole se nepřidávají.
 
 Z rámce se podle pravidel v [data-ingestion.md](data-ingestion.md#deduplikace-raw-telegramů)
-určí M a A pole, případně další identifikační údaje potřebné pro canonical
-`meter_key`. `frame_hash` a serverové deduplikační okno vznikají až na VPS.
-Firmware pouze zachovává data potřebná pro server.
+určí M-field a A-field ID. Canonical `meter_key` má přesně 6 bajtů:
+normalizované M-field (2 B little-endian po smazání bitu 15) + A-field ID
+(4 B v pořadí rámce `frame[4:8]`). Verze a typ do klíče nevstupují.
+`frame_hash` a serverové deduplikační okno vznikají až na VPS.
+Firmware pouze zachovává data potřebná pro server. Původní bajty rámce
+se nemění.
 
 Firmware vytváří transportní `msg_key` dle [R37](decisions.md) /
 [R37-O2](decisions.md):
@@ -202,8 +205,9 @@ Rámec mimo allowlist výrobce (v režimu allowlist):
   kontraktu).
 
 Firmware nesmí vytvářet záznam měřidla ani měnit serverový katalog. Převod
-rámce na canonical `meter_key` (M+A) na serveru zůstává deterministický a
-verzovaný; ESP původní bajty nemění.
+rámce na canonical `meter_key` (normalizované M-field 2 B + A-field ID 4 B,
+celkem 6 B) na serveru zůstává deterministický a verzovaný; ESP původní
+bajty nemění.
 
 ## 10. Lokální persistentní fronta
 

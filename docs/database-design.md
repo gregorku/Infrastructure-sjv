@@ -140,15 +140,22 @@ Pravidlo vynucuje repozitářová vrstva backendu jedním společným predikáte
 
 ### `meters`
 
-`id`, `manufacturer_code char(3)`, `wmbus_id char(8)`, `wmbus_version smallint`, `wmbus_type smallint`, `meter_key bytea UNIQUE` (M + A pole, 8 B), `driver`, `model` (volitelný text), `medium` (`cold_water`, `hot_water`, `heat`, `heat_cost_allocator`), `primary_register`, `unit`, `aes_key_enc bytea NULL`, `aes_key_fingerprint NULL`, `dedup_window interval NULL`, `max_flow_per_hour numeric NULL`, `status` (`active`, `retired`), `note`
+`id`, `manufacturer_code char(3)`, `wmbus_id char(8)`, `wmbus_version smallint`, `wmbus_type smallint`, `meter_key bytea UNIQUE` (normalizované M-field 2 B + A-field ID 4 B, celkem 6 B), `driver`, `model` (volitelný text), `medium` (`cold_water`, `hot_water`, `heat`, `heat_cost_allocator`), `primary_register`, `unit`, `aes_key_enc bytea NULL`, `aes_key_fingerprint NULL`, `dedup_window interval NULL`, `max_flow_per_hour numeric NULL`, `status` (`active`, `retired`), `note`
 
 Identity se nesmí zaměňovat:
 
 - výrobce rádiové identity je `manufacturer_code`;
-- rádiové A-field ID je `wmbus_id`;
+- rádiové A-field ID je textový identifikátor `wmbus_id char(8)`: osm hex znaků čtyř bajtů A-field v pořadí rámce `frame[4:8]`;
 - výrobní číslo z typového štítku je v `meter_external_ids` na streamu `nameplate`, nikoli ve sloupci `meters`;
-- složený `meter_key` je M-field + A-field;
+- složený `meter_key bytea` má přesně 6 bajtů: normalizované M-field (2 B, little-endian) + A-field ID (4 B v pořadí rámce `frame[4:8]`);
+- `wmbus_version` a `wmbus_type` jsou samostatná metadata a do `meter_key` nevstupují;
 - AES klíč je `aes_key_enc`.
+
+Bajtové pořadí `meter_key`:
+
+- M-field je ve Wireless M-Bus rámci na `frame[2:4]` jako little-endian 16bitová hodnota. Normalizace smaže bit 15 maskou `0x7FFF` a výsledek zapíše znovu jako 2 bajty little-endian. Soft-address a hard-address M-field stejného výrobce proto dávají stejné 2 bajty identity. Původní bajty telegramu se nemění.
+- A-field ID jsou 4 bajty `frame[4:8]` v tomtéž pořadí, v jakém leží v rámci. `meter_key` tyto bajty neotáčí.
+- Text `wmbus_id` je hex zápis těch čtyř bajtů. Binární `meter_key` je jiný sloupec a jiný typ.
 
 - Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace a instalace jsou dvě operace. Aplikační registrace **NEIMPLEMENTOVÁNO**. **Příjem (2. stupeň, R7):** implementovaný filtr bere `manufacturer_code` + `wmbus_id`, stav `active` a otevřenou instalaci. **Neznámá / nepovolená ID se odmítnou a do DB se neukládají**. ESP/přijímač filtruje jen výrobce (1. stupeň). Kód: `meter_ingress_filter` reject před TX1. Výměna nemaže starý řádek `meters`, nepřepisuje jeho identitu a nepřenáší jeho AES klíč na nové měřidlo. Historie instalací a výměn zůstává.
 - `aes_key_enc` je obálka AES klíče měřidla, ne odečet. Formát verze `0x01` je jeden bajt verze, 12 bajtů nonce, ciphertext a 16bajtový tag AES-256-GCM z knihovny `cryptography`. AAD je bajt verze. Klíč měřidla má 16 nebo 32 bajtů. Formát se nemění.
@@ -538,7 +545,7 @@ EXCLUDE USING gist (
 ```sql
 CREATE TABLE telegram_dedup_keys (
     id                   bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    meter_key            bytea       NOT NULL,  -- M (2 B) + A (6 B)
+    meter_key            bytea       NOT NULL,  -- M (2 B) + A (4 B), celkem 6 B
     access_number        smallint    NOT NULL,  -- -1, pokud rámec ACC nemá
     frame_hash           bytea       NOT NULL,  -- sha256 kanonického rámce
     anchor_at            timestamptz NOT NULL,  -- odhad času zachycení prvního příjmu
@@ -563,7 +570,7 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 
 ### `raw_telegrams` (měsíční partitions; návrh retence 24 měsíců — viz R39)
 
-`id` (sekvence `raw_telegrams_id_seq`, hodnota se alokuje před vložením), `partition_month`, `meter_key`, `meter_id NULL`, `access_number`, `ci_field`, `encryption_mode`, `canonical_frame bytea`, `frame_hash`, `normalizer_version`, `anchor_at`, `time_source`, `first_server_received_at`, `receipt_count`, `capture_device_ids bigint[]`, `decode_status` (`pending`, `decoded`, `failed`, `no_key`, `suspect_replay`, `needs_review`, `ambiguous`), `decode_error NULL`, `decoder_version NULL`
+`id` (sekvence `raw_telegrams_id_seq`, hodnota se alokuje před vložením), `partition_month`, `meter_key` (stejných 6 B jako `meters.meter_key`: normalizované M-field 2 B + A-field ID 4 B), `meter_id NULL`, `access_number`, `ci_field`, `encryption_mode`, `canonical_frame bytea`, `frame_hash`, `normalizer_version`, `anchor_at`, `time_source`, `first_server_received_at`, `receipt_count`, `capture_device_ids bigint[]`, `decode_status` (`pending`, `decoded`, `failed`, `no_key`, `suspect_replay`, `needs_review`, `ambiguous`), `decode_error NULL`, `decoder_version NULL`
 
 **Historie:** původní návrh = všechny telegramy / 24 měsíců. **Platné R39:** poslední telegram měřidla za kalendářní den / retence **36 měsíců**; původní binární payload + metadata.
 **Současný návrh/SQL:** unikátní telegramy (dedup v okně) v měsíčních partitions s retencí **24 měsíců** kotvy; denní výběr / 36 měsíců **není**. To je **nesoulad** — kód se nemění ([decisions.md](decisions.md) R39, [data-contract.md](data-contract.md)).
@@ -653,7 +660,7 @@ CREATE INDEX ON telegram_dedup_keys (meter_key, access_number, frame_hash);
 
 ### `unknown_meter_sightings` (bez partitioningu)
 
-`meter_key`, `first_seen_at`, `last_seen_at`, `sighting_count`, `last_device_id`, `last_rssi`
+`meter_key` (stejných 6 B: normalizované M-field 2 B + A-field ID 4 B), `first_seen_at`, `last_seen_at`, `sighting_count`, `last_device_id`, `last_rssi`
 
 - `PRIMARY KEY (meter_key)`
 - **R7 (schváleno):** radio neznámá měřidla se **neukládají** — ani sem, ani do raw/ingest. Tabulka zůstává ve schématu (legacy granty/retence 90 dní), dokud nebude samostatně zrušena; **nové plnění z radio ingressu se nezavádí.** Reprocess neznámých není cíl.

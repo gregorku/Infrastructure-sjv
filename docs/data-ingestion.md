@@ -502,7 +502,7 @@ Platí, i když konkrétní datagram, topic nebo JSON ACRIOS ještě nejsou zná
 
 1. Hex se převede na bajty. Podle `fmt` a `crc` se ověří a odstraní CRC bloky formátu A nebo B. Při chybném CRC dostane příjem stav `crc_error` a telegram nevznikne.
 2. Rámec se převede na kanonickou podobu bez CRC s přepočítaným L-polem.
-3. Načte se M a A pole (výrobce, ID, verze, typ), z nich `meter_key`, a CI pole. Z krátké nebo dlouhé hlavičky transportní vrstvy se vezme ACC a uloží se do sloupce `access_number`. Režim šifrování se uloží vedle něj.
+3. Načte se M-field a A-field ID. Z nich vznikne `meter_key` o přesně 6 bajtech: normalizované M-field (2 B little-endian po smazání bitu 15 maskou `0x7FFF`) + A-field ID (4 B v pořadí rámce `frame[4:8]`). Verze a typ z A-field zůstávají metadata a do `meter_key` nevstupují. Textový `wmbus_id` je hex zápis těch čtyř bajtů A-field. Původní bajty telegramu se nemění. Načte se také CI pole. Z krátké nebo dlouhé hlavičky transportní vrstvy se vezme ACC a uloží se do sloupce `access_number`. Režim šifrování se uloží vedle něj.
 4. `frame_hash = sha256(kanonický rámec)`. Šifrovaný telegram se porovnává podle šifrovaného obsahu. Retransmise stejného telegramu je bitově shodná.
 5. Rámce s extended link layer nebo značkami opakovače se zpracují podle pravidel ověřených na skutečných telegramech. U neznámé struktury se použije hash celého rámce. To může zanechat duplicitní telegram, ale nikdy nesloučí dva různé.
 

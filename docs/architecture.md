@@ -96,6 +96,7 @@ Zásady:
 
 - Filtr výrobce na přijímači je **konfigurovatelný** a rozšiřitelný (Apator/Sontex nejsou pevný strop).
 - Výrobce z **M-field**, ne z prefixu výrobního čísla. Server v `meter_ingress_filter` čte M-field i A-field `wmbus_id`.
+- Rádiová identita `meter_key` má přesně 6 bajtů: normalizované M-field (2 B little-endian po smazání bitu 15) + A-field ID (4 B v pořadí rámce `frame[4:8]`). Textový `wmbus_id char(8)` je hex zápis těch čtyř bajtů. `wmbus_version` a `wmbus_type` do klíče nevstupují. Ingress filtr páruje `manufacturer_code` + `wmbus_id`.
 - Výchozí režim ESP: `pass_all`, po ověření allowlist; diagnostické počty dle výrobce.
 - Filtr na ESP **nesmí** měnit původní telegram, `msg_key`, CRC ani `fmt`/`crc`.
 - **Neznámá měřidla se odmítnou a neukládají.** Evidence neznámých rádiových měřidel ani jejich pozdější reprocess **nejsou** schválený cíl (R7). Dřívější dokumentační náčrt „uchovat unknown“ je zrušen.

@@ -277,6 +277,14 @@ Interní `crc_error` se při sestavení Application ACK mapuje na existující w
 
 Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evidence unknown radio ani reprocess **nejsou** schválený cíl. Implementovaný filtr bere `manufacturer_code` + `wmbus_id`, stav `active` a otevřenou instalaci. Výrobní číslo z typového štítku je samostatný identifikátor. Schválené znění R7 se tímto zápisem nemění.
 
+Rádiová identita telegramu a měřidla:
+
+- `wmbus_id char(8)` je textový identifikátor: osm hex znaků A-field ID v pořadí rámce `frame[4:8]`.
+- `meter_key bytea` má přesně 6 bajtů: normalizované M-field (2 B little-endian) + tytéž 4 bajty A-field ID.
+- M-field se čte z `frame[2:4]`. Normalizace smaže bit 15 maskou `0x7FFF` a výsledek uloží znovu little-endian. Původní bajty telegramu se nemění.
+- `wmbus_version` a `wmbus_type` jsou samostatná metadata a do `meter_key` nevstupují.
+- Ingress filtr porovnává `manufacturer_code` + `wmbus_id`. Deduplikace telegramu používá binární `meter_key`.
+
 ---
 
 ## 8. Zálohování (dvě umístění)
