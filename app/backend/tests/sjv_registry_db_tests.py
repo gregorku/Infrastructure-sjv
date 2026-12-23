@@ -148,6 +148,9 @@ def main():
             base = seed(conn)
             conn.commit()
             kek = str(kek_path)
+            # 8 hex chars from the seed suffix so this meter does not reuse
+            # leftover wmbus_id values from earlier isolated tests.
+            meter_a_wmbus_id = f"{int(base['suffix']):x}"[-8:].rjust(8, "0")
 
             expect_registry(
                 "invalid_manufacturer_code",
@@ -181,7 +184,7 @@ def main():
             meter_a = register_meter(
                 conn,
                 manufacturer_code="kam",
-                wmbus_id="A1B2C3D4",
+                wmbus_id=meter_a_wmbus_id.upper(),
                 nameplate_serial=f"SN-A-{base['suffix']}",
                 medium="cold_water",
                 model="V200",
@@ -203,7 +206,7 @@ def main():
                 """,
                 (meter_a,),
             ).fetchone()
-            if stored[0].strip() != "KAM" or stored[1].strip() != "a1b2c3d4":
+            if stored[0].strip() != "KAM" or stored[1].strip() != meter_a_wmbus_id:
                 fail("registered radio identity mismatch")
             if stored[2] != "V200" or stored[3] != "cold_water":
                 fail("registered metadata mismatch")
@@ -258,7 +261,7 @@ def main():
                 register_meter,
                 conn,
                 manufacturer_code="KAM",
-                wmbus_id="a1b2c3d4",
+                wmbus_id=meter_a_wmbus_id,
                 nameplate_serial=f"SN-DUPID-{base['suffix']}",
                 medium="cold_water",
                 request_id=f"reg-dup-id-{base['suffix']}",
