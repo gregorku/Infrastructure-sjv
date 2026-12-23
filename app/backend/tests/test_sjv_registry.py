@@ -28,9 +28,88 @@ from sjv_registry.identity import (
 )
 from sjv_registry.ops import _require_numeric, _wrap_aes
 
-REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))
+
+
+def _test_file():
+    return pathlib.Path(__file__).resolve()
+
+
+def _backend_dir():
+    """Directory that holds sjv_registry next to this tests/ folder."""
+    backend = _test_file().parent.parent
+    registry = backend / "sjv_registry"
+    if not registry.is_dir():
+        raise RuntimeError(
+            "Cannot locate sjv_registry next to the registry unit test: "
+            f"expected directory {registry}"
+        )
+    return backend
+
+
+def _repo_root():
+    """Return the checkout root, or the flattened backend root in Dockerfile.test.
+
+    Checkout and the isolated bind-mount keep the repository layout
+    ``<root>/app/backend/sjv_registry``.
+    The test image copies backend sources to ``/app``, so the test file is
+    ``/app/tests/test_sjv_registry.py`` and has no repository parents above
+    ``/app``.
+    """
+    backend = _backend_dir()
+    if backend.name == "backend" and backend.parent.name == "app":
+        root = backend.parent.parent
+        registry = root / "app" / "backend" / "sjv_registry"
+        if registry.is_dir():
+            return root
+        raise RuntimeError(
+            "Checkout layout is incomplete: expected "
+            f"{registry}"
+        )
+    if (backend / "tests").is_dir() and (backend / "sjv_registry").is_dir():
+        return backend
+    raise RuntimeError(
+        "Cannot locate repository or backend root from "
+        f"{_test_file()}"
+    )
+
+
+def _registry_source_dir():
+    checkout = REPO_ROOT / "app" / "backend" / "sjv_registry"
+    if checkout.is_dir():
+        return checkout
+    flattened = REPO_ROOT / "sjv_registry"
+    if flattened.is_dir():
+        return flattened
+    raise RuntimeError(
+        "Cannot locate sjv_registry sources under "
+        f"{REPO_ROOT}"
+    )
+
+
+def _collector_dockerfile():
+    """Return the collector Dockerfile for the current layout.
+
+    Checkout keeps the file at ``<repo>/app/collector/Dockerfile``.
+    The isolated test image mounts that host file read-only at
+    ``/app/collector-dockerfile``. There is no fallback between the two
+    locations.
+    """
+    backend = _backend_dir()
+    if backend.name == "backend" and backend.parent.name == "app":
+        dockerfile = REPO_ROOT / "app" / "collector" / "Dockerfile"
+    else:
+        dockerfile = pathlib.Path("/app/collector-dockerfile")
+    if dockerfile.is_symlink() or not dockerfile.is_file():
+        raise RuntimeError(
+            "Cannot locate collector Dockerfile: expected regular file "
+            f"{dockerfile}"
+        )
+    return dockerfile
+
+
+REPO_ROOT = _repo_root()
 
 
 def _format_b_frame(manufacturer_code, wmbus_id, *, soft=False):
@@ -220,13 +299,13 @@ class AesWrapTest(unittest.TestCase):
     def test_registry_sources_do_not_embed_kek_or_decrypt_by_default(self):
         sources = "\n".join(
             path.read_text(encoding="utf-8")
-            for path in (REPO_ROOT / "app/backend/sjv_registry").glob("*.py")
+            for path in _registry_source_dir().glob("*.py")
         )
         self.assertNotIn("decrypt_meter_key", sources)
         self.assertNotIn("/docker-data/infrastructure-sjv/secrets/app-kek", sources)
         self.assertIn("load_kek", sources)
         self.assertIn("encrypt_meter_key", sources)
-        collector = (REPO_ROOT / "app/collector/Dockerfile").read_text(encoding="utf-8")
+        collector = _collector_dockerfile().read_text(encoding="utf-8")
         self.assertNotIn("sjv_keys", collector)
         self.assertNotIn("sjv_registry", collector)
 

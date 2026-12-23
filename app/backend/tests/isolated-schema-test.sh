@@ -1128,10 +1128,73 @@ PY
 # Run a command inside the owned test image on the isolated --internal network.
 # Optional: --url-file PATH mounts the URL file and sets SJV_DATABASE_URL inside
 # the container (avoids putting the password on the docker CLI / Config.Env).
+# Optional: --ro-file PATH mounts one extra host file read-only at the fixed
+# container path /app/collector-dockerfile. The host path must be a regular
+# file, must not be a symlink, and no path component from / to the file may
+# be a symlink. The canonical path must be the collector Dockerfile.
+COLLECTOR_DOCKERFILE_MOUNT="/app/collector-dockerfile"
+assert_ro_source_file() {
+    local path="$1"
+    local expected="${REPO_ROOT}/app/collector/Dockerfile"
+    if [[ ! -f "${path}" || -L "${path}" ]]; then
+        printf '%s\n' "run_in_test_image: read-only source file missing or is a symlink." >&2
+        return 1
+    fi
+    if ! python3 -c '
+import os
+import stat
+import sys
+
+path = sys.argv[1]
+expected = sys.argv[2]
+
+def fail(message):
+    sys.stderr.write(message + "\n")
+    sys.exit(1)
+
+def walk_no_symlink(candidate, label):
+    if not os.path.isabs(candidate):
+        fail("%s is not an absolute path: %s" % (label, candidate))
+    current = "/"
+    for part in candidate.split("/"):
+        if part == "":
+            continue
+        if part in (".", ".."):
+            fail("%s contains an unsafe path component: %s" % (label, candidate))
+        current = "/" + part if current == "/" else current + "/" + part
+        try:
+            info = os.lstat(current)
+        except OSError as exc:
+            fail("%s component missing: %s (%s)" % (label, current, exc))
+        if stat.S_ISLNK(info.st_mode):
+            fail("%s path component is a symlink: %s" % (label, current))
+    return current
+
+walked = walk_no_symlink(path, "read-only source file")
+walk_no_symlink(expected, "expected collector Dockerfile")
+try:
+    info = os.lstat(walked)
+except OSError as exc:
+    fail("read-only source file missing: %s (%s)" % (walked, exc))
+if not stat.S_ISREG(info.st_mode):
+    fail("read-only source file is not a regular file: %s" % walked)
+canonical = os.path.realpath(path)
+expected_real = os.path.realpath(expected)
+if canonical != expected_real or canonical != expected:
+    fail(
+        "read-only source canonical path %s does not match expected file %s"
+        % (canonical, expected)
+    )
+' "${path}" "${expected}"; then
+        return 1
+    fi
+    return 0
+}
 run_in_test_image() {
     local logfile="$1"
     shift
     local url_file=""
+    local ro_file=""
     local -a mount_args=()
     local -a run_cmd=()
     local status=0
@@ -1147,6 +1210,14 @@ run_in_test_image() {
                     exit 1
                 fi
                 url_file="$2"
+                shift 2
+                ;;
+            --ro-file)
+                if [[ $# -lt 2 ]]; then
+                    printf '%s\n' "run_in_test_image: --ro-file requires a path." >&2
+                    exit 1
+                fi
+                ro_file="$2"
                 shift 2
                 ;;
             --)
@@ -1184,6 +1255,12 @@ run_in_test_image() {
     # PostgreSQL must remain solely on the isolated test network.
     if ! assert_container_only_on_network "${CONTAINER}" "${NETWORK}"; then
         exit 1
+    fi
+    if [[ -n "${ro_file}" ]]; then
+        if ! assert_ro_source_file "${ro_file}"; then
+            exit 1
+        fi
+        mount_args+=(-v "${ro_file}:${COLLECTOR_DOCKERFILE_MOUNT}:ro")
     fi
     if [[ -n "${url_file}" ]]; then
         if [[ ! -f "${url_file}" || -L "${url_file}" ]]; then
@@ -1289,7 +1366,11 @@ run_unit_tests() {
     for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
-        run_in_test_image "${logfile}" python "tests/${name}"
+        if [[ "${name}" == "test_sjv_registry.py" ]]; then
+            run_in_test_image "${logfile}" --ro-file "${REPO_ROOT}/app/collector/Dockerfile" python "tests/${name}"
+        else
+            run_in_test_image "${logfile}" python "tests/${name}"
+        fi
         status=$?
         set -e
         show_log "${logfile}"
