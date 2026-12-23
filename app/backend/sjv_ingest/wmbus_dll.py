@@ -8,6 +8,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+METER_KEY_LENGTH = 6
+_M_FIELD_LENGTH = 2
+_A_FIELD_ID_LENGTH = 4
+_SOFT_ADDRESS_MASK = 0x7FFF
+
 
 @dataclass(frozen=True)
 class WmbusDllIdentity:
@@ -59,6 +64,66 @@ def decode_manufacturer_field(m_bytes: bytes) -> str | None:
         return None
     man_id = m_bytes[0] | (m_bytes[1] << 8)
     return decode_manufacturer_id(man_id)
+
+
+def normalize_m_field(m_bytes: bytes | bytearray | None) -> bytes | None:
+    """Return the hard-address 2-byte M-field used by radio identity.
+
+    EN 13757 bit 15 marks soft addressing. Manufacturer decoding already
+    ignores that bit (``man_id & 0x7FFF``). The stored M-field of
+    ``meter_key`` uses the same 15-bit FLAG ID, little-endian.
+    """
+
+    if not isinstance(m_bytes, (bytes, bytearray)) or len(m_bytes) != _M_FIELD_LENGTH:
+        return None
+    if decode_manufacturer_field(m_bytes) is None:
+        return None
+    man_id = (m_bytes[0] | (m_bytes[1] << 8)) & _SOFT_ADDRESS_MASK
+    return bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+
+
+def build_meter_key(
+    m_field: bytes | bytearray | None,
+    a_field_id: bytes | bytearray | None,
+) -> bytes | None:
+    """Return ``normalized M-field (2 B) + A-field ID (4 B)``, or None."""
+
+    normalized = normalize_m_field(m_field)
+    if normalized is None:
+        return None
+    if (
+        not isinstance(a_field_id, (bytes, bytearray))
+        or len(a_field_id) != _A_FIELD_ID_LENGTH
+    ):
+        return None
+    key = normalized + bytes(a_field_id)
+    if len(key) != METER_KEY_LENGTH:
+        return None
+    return key
+
+
+def meter_key_from_manufacturer(manufacturer_code: str, wmbus_id: str) -> bytes:
+    """Build the 6-byte radio identity from a manufacturer code and A-field ID."""
+
+    manufacturer = encode_manufacturer_code(manufacturer_code)
+    if not isinstance(wmbus_id, str) or len(wmbus_id) != 8:
+        raise ValueError("wmbus id must be exactly 8 hex characters")
+    try:
+        ident = bytes.fromhex(wmbus_id)
+    except ValueError:
+        raise ValueError("wmbus id must be exactly 8 hex characters") from None
+    key = build_meter_key(manufacturer, ident)
+    if key is None:
+        raise ValueError("radio identity is not usable")
+    return key
+
+
+def meter_key_from_frame(frame: bytes | None) -> bytes | None:
+    """Build the 6-byte radio identity from a DLL header, or None."""
+
+    if frame is None or len(frame) < 8:
+        return None
+    return build_meter_key(frame[2:4], frame[4:8])
 
 
 def extract_wmbus_dll_identity(frame: bytes | None) -> WmbusDllIdentity | None:

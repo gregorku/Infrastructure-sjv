@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import re
 
-from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from sjv_ingest.wmbus_dll import (
+    METER_KEY_LENGTH,
+    encode_manufacturer_code,
+    meter_key_from_manufacturer,
+)
 from sjv_registry.errors import RegistryError
 
 MEDIA = frozenset({"cold_water", "hot_water", "heat", "heat_cost_allocator"})
 STATUSES = frozenset({"active", "retired"})
 _WMBUS_ID = re.compile(r"^[0-9a-fA-F]{8}$")
-_METER_KEY_LENGTH = 8
+_METER_KEY_LENGTH = METER_KEY_LENGTH
 
 
 def normalize_manufacturer_code(value):
@@ -68,13 +72,18 @@ def normalize_uint8(value, code):
     return value
 
 
-def derive_meter_key(manufacturer_code, wmbus_id, wmbus_version, wmbus_type):
-    """Return the 8-byte M-field + A-field key used by meters.meter_key."""
-    if wmbus_version is None or wmbus_type is None:
-        raise RegistryError("meter_key_required")
-    manufacturer = encode_manufacturer_code(manufacturer_code)
-    ident = bytes.fromhex(wmbus_id)
-    return manufacturer + ident + bytes((wmbus_version, wmbus_type))
+def derive_meter_key(manufacturer_code, wmbus_id, wmbus_version=None, wmbus_type=None):
+    """Return the 6-byte radio identity used by meters.meter_key.
+
+    Version and type stay separate metadata and are not part of the key.
+    """
+    del wmbus_version, wmbus_type
+    manufacturer = normalize_manufacturer_code(manufacturer_code)
+    ident = normalize_wmbus_id(wmbus_id)
+    try:
+        return meter_key_from_manufacturer(manufacturer, ident)
+    except ValueError:
+        raise RegistryError("invalid_meter_key") from None
 
 
 def normalize_meter_key(value):
@@ -93,13 +102,9 @@ def resolve_meter_key(
     meter_key,
 ):
     supplied = normalize_meter_key(meter_key)
-    if wmbus_version is not None and wmbus_type is not None:
-        derived = derive_meter_key(
-            manufacturer_code, wmbus_id, wmbus_version, wmbus_type
-        )
-        if supplied is not None and supplied != derived:
-            raise RegistryError("meter_key_mismatch")
-        return derived
-    if supplied is None:
-        raise RegistryError("meter_key_required")
-    return supplied
+    derived = derive_meter_key(
+        manufacturer_code, wmbus_id, wmbus_version, wmbus_type
+    )
+    if supplied is not None and supplied != derived:
+        raise RegistryError("meter_key_mismatch")
+    return derived

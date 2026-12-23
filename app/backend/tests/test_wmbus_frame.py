@@ -4,12 +4,22 @@ import hashlib
 import unittest
 
 from sjv_ingest.wmbus_crc import crc16_en13757
-from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_manufacturer
 from sjv_ingest.wmbus_frame import canonicalize_crc_valid_frame
 
 
-def format_b_frame(*, acc=0x11, payload=b"\x00\x00", wmbus_id=b"\xa1\xb2\xc3\xd4"):
-    manufacturer = encode_manufacturer_code("TST")
+def format_b_frame(
+    *,
+    acc=0x11,
+    payload=b"\x00\x00",
+    wmbus_id=b"\xa1\xb2\xc3\xd4",
+    manufacturer_code="TST",
+    soft=False,
+):
+    manufacturer = encode_manufacturer_code(manufacturer_code)
+    if soft:
+        man_id = manufacturer[0] | (manufacturer[1] << 8) | 0x8000
+        manufacturer = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
     after_l = bytes([0x44]) + manufacturer + wmbus_id + bytes([0x01, 0x07, 0x78, acc]) + payload
     length = len(after_l) + 2
     data = bytes([length]) + after_l
@@ -42,6 +52,8 @@ class WmbusFrameTests(unittest.TestCase):
         self.assertEqual(parsed.frame_hash, hashlib.sha256(parsed.canonical_frame).digest())
         self.assertEqual(parsed.access_number, 0x11)
         self.assertEqual(parsed.manufacturer_code, "TST")
+        self.assertEqual(parsed.meter_key, encode_manufacturer_code("TST") + b"\xa1\xb2\xc3\xd4")
+        self.assertEqual(len(parsed.meter_key), 6)
 
     def test_format_a_strips_block_crc(self):
         original = format_a_frame()
@@ -52,6 +64,30 @@ class WmbusFrameTests(unittest.TestCase):
         self.assertEqual(parsed.original_frame, original)
         self.assertNotEqual(parsed.canonical_frame, original)
         self.assertEqual(parsed.access_number, 0x11)
+
+    def test_soft_address_meter_key_matches_hard_registration_identity(self):
+        hard = canonicalize_crc_valid_frame(
+            format_b_frame(manufacturer_code="APA", wmbus_id=bytes.fromhex("04786833")),
+            frame_format="B",
+            crc_included=True,
+        )
+        soft = canonicalize_crc_valid_frame(
+            format_b_frame(
+                manufacturer_code="APA",
+                wmbus_id=bytes.fromhex("04786833"),
+                soft=True,
+            ),
+            frame_format="B",
+            crc_included=True,
+        )
+        expected = meter_key_from_manufacturer("APA", "04786833")
+        self.assertIsNotNone(hard)
+        self.assertIsNotNone(soft)
+        assert hard is not None and soft is not None
+        self.assertEqual(hard.meter_key, expected)
+        self.assertEqual(soft.meter_key, expected)
+        self.assertEqual(len(soft.meter_key), 6)
+        self.assertNotEqual(soft.original_frame[2:4], hard.original_frame[2:4])
 
     def test_bad_crc_returns_none(self):
         frame = bytearray(format_b_frame())

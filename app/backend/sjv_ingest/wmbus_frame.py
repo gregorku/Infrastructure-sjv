@@ -10,7 +10,7 @@ import hashlib
 from dataclasses import dataclass
 
 from sjv_ingest.wmbus_crc import may_create_raw_telegram
-from sjv_ingest.wmbus_dll import extract_wmbus_dll_identity
+from sjv_ingest.wmbus_dll import extract_wmbus_dll_identity, meter_key_from_frame
 
 NORMALIZER_VERSION = "wmbus-canonical-v1"
 _LONG_HEADER_CI = frozenset({0x72, 0x5B, 0x7C})
@@ -53,7 +53,12 @@ def canonicalize_crc_valid_frame(
         return None
     ci_field = canonical[10] if len(canonical) > 10 else None
     access_number = _access_number(canonical, ci_field)
-    resolved_key = meter_key if meter_key else canonical[2:8]
+    if meter_key:
+        resolved_key = meter_key
+    else:
+        resolved_key = meter_key_from_frame(canonical)
+        if resolved_key is None:
+            return None
     return CanonicalTelegram(
         original_frame=frame,
         canonical_frame=canonical,

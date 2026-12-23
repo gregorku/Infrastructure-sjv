@@ -3,10 +3,15 @@
 import unittest
 
 from sjv_ingest.wmbus_dll import (
+    METER_KEY_LENGTH,
+    build_meter_key,
     decode_manufacturer_field,
     decode_manufacturer_id,
     encode_manufacturer_code,
     extract_wmbus_dll_identity,
+    meter_key_from_frame,
+    meter_key_from_manufacturer,
+    normalize_m_field,
 )
 
 
@@ -97,6 +102,45 @@ class WmbusDllTests(unittest.TestCase):
     def test_legacy_2d2c_decodes_to_kam(self):
         # Historical test header used M = 2D 2C (LE word 0x2C2D) → KAM.
         self.assertEqual(decode_manufacturer_field(bytes([0x2D, 0x2C])), "KAM")
+
+    def test_hard_and_soft_m_field_normalize_to_the_same_bytes(self):
+        hard = encode_manufacturer_code("SON")
+        soft = _soft_m_field("SON")
+        self.assertNotEqual(hard, soft)
+        self.assertEqual(normalize_m_field(hard), hard)
+        self.assertEqual(normalize_m_field(soft), hard)
+        self.assertEqual(normalize_m_field(bytes.fromhex("AE0C")), bytes.fromhex("AE0C"))
+        self.assertEqual(normalize_m_field(bytes.fromhex("AE8C")), bytes.fromhex("AE0C"))
+
+    def test_sontex_and_apator_meter_key_is_six_bytes(self):
+        sontex = meter_key_from_manufacturer("SON", "21771940")
+        apator = meter_key_from_manufacturer("APA", "04786833")
+        self.assertEqual(sontex, encode_manufacturer_code("SON") + bytes.fromhex("21771940"))
+        self.assertEqual(apator, encode_manufacturer_code("APA") + bytes.fromhex("04786833"))
+        self.assertEqual(len(sontex), METER_KEY_LENGTH)
+        self.assertEqual(len(apator), METER_KEY_LENGTH)
+
+    def test_meter_key_from_soft_address_frame_matches_hard_identity(self):
+        wid = bytes.fromhex("21771940")
+        hard_frame = bytes([0x0F, 0x44]) + encode_manufacturer_code("SON") + wid
+        soft_frame = bytes([0x0F, 0x44]) + _soft_m_field("SON") + wid
+        hard_key = meter_key_from_frame(hard_frame)
+        soft_key = meter_key_from_frame(soft_frame)
+        self.assertEqual(hard_key, meter_key_from_manufacturer("SON", "21771940"))
+        self.assertEqual(soft_key, hard_key)
+        self.assertEqual(len(soft_key), 6)
+        # Canonical identity keeps the original A-field bytes.
+        self.assertEqual(soft_frame[4:8], wid)
+
+    def test_invalid_meter_key_parts_are_rejected(self):
+        self.assertIsNone(normalize_m_field(b"\xae"))
+        self.assertIsNone(normalize_m_field(bytes.fromhex("0000")))
+        self.assertIsNone(build_meter_key(encode_manufacturer_code("APA"), b"\x01\x02"))
+        self.assertIsNone(meter_key_from_frame(b"\x01\x02"))
+        with self.assertRaises(ValueError):
+            meter_key_from_manufacturer("APA", "0478683")
+        with self.assertRaises(ValueError):
+            meter_key_from_manufacturer("AP", "04786833")
 
 
 if __name__ == "__main__":

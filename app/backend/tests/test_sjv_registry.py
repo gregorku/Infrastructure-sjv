@@ -9,7 +9,9 @@ import pathlib
 import tempfile
 import unittest
 
-from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from sjv_ingest.wmbus_crc import crc16_en13757
+from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_frame
+from sjv_ingest.wmbus_frame import canonicalize_crc_valid_frame
 from sjv_keys.meter_key import decrypt_meter_key, load_kek
 from sjv_registry.audit import json_ready
 from sjv_registry.errors import RegistryError
@@ -29,6 +31,18 @@ from sjv_registry.ops import _require_numeric, _wrap_aes
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))
+
+
+def _format_b_frame(manufacturer_code, wmbus_id, *, soft=False):
+    manufacturer = encode_manufacturer_code(manufacturer_code)
+    if soft:
+        man_id = manufacturer[0] | (manufacturer[1] << 8) | 0x8000
+        manufacturer = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+    ident = bytes.fromhex(wmbus_id)
+    after_l = bytes([0x44]) + manufacturer + ident + bytes([0x01, 0x07, 0x78, 0x11])
+    data = bytes([len(after_l) + 2]) + after_l
+    crc = crc16_en13757(data[1:])
+    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
 
 
 def _code(function, *args, **kwargs):
@@ -56,19 +70,61 @@ class IdentityTest(unittest.TestCase):
 
     def test_meter_key_is_m_field_plus_a_field(self):
         key = derive_meter_key("KAM", "01020304", 0x1A, 0x07)
-        self.assertEqual(key, encode_manufacturer_code("KAM") + bytes.fromhex("01020304") + b"\x1a\x07")
-        self.assertEqual(len(key), 8)
+        self.assertEqual(key, encode_manufacturer_code("KAM") + bytes.fromhex("01020304"))
+        self.assertEqual(len(key), 6)
         self.assertEqual(
             resolve_meter_key("KAM", "01020304", 0x1A, 0x07, key),
             key,
         )
         self.assertEqual(
-            _code(resolve_meter_key, "KAM", "01020304", 0x1A, 0x07, b"\x00" * 8),
+            _code(resolve_meter_key, "KAM", "01020304", 0x1A, 0x07, b"\x00" * 6),
             "meter_key_mismatch",
         )
         self.assertEqual(
-            _code(resolve_meter_key, "KAM", "01020304", None, None, None),
-            "meter_key_required",
+            resolve_meter_key("KAM", "01020304", None, None, None),
+            key,
+        )
+
+    def test_sontex_and_apator_radio_identity(self):
+        sontex = derive_meter_key("SON", "21771940")
+        apator = derive_meter_key("APA", "04786833")
+        self.assertEqual(sontex, encode_manufacturer_code("SON") + bytes.fromhex("21771940"))
+        self.assertEqual(apator, encode_manufacturer_code("APA") + bytes.fromhex("04786833"))
+        self.assertEqual(len(sontex), 6)
+        self.assertEqual(len(apator), 6)
+        self.assertNotEqual(sontex, apator)
+
+    def test_version_and_type_do_not_change_meter_key(self):
+        first = derive_meter_key("SON", "21771940", 0x01, 0x08)
+        second = derive_meter_key("SON", "21771940", 0x1A, 0x07)
+        missing = derive_meter_key("SON", "21771940")
+        self.assertEqual(first, second)
+        self.assertEqual(first, missing)
+        self.assertEqual(len(first), 6)
+
+    def test_registration_and_ingest_share_meter_key(self):
+        registered = derive_meter_key("APA", "04786833", 0x10, 0x16)
+        frame = _format_b_frame("APA", "04786833")
+        ingested = canonicalize_crc_valid_frame(
+            frame, frame_format="B", crc_included=True
+        )
+        self.assertIsNotNone(ingested)
+        assert ingested is not None
+        self.assertEqual(ingested.meter_key, registered)
+        self.assertEqual(meter_key_from_frame(frame), registered)
+        self.assertEqual(len(ingested.meter_key), 6)
+
+    def test_invalid_meter_key_inputs_are_rejected(self):
+        self.assertEqual(_code(derive_meter_key, "SO", "21771940"), "invalid_manufacturer_code")
+        self.assertEqual(_code(derive_meter_key, "SON", "2177194"), "invalid_wmbus_id")
+        self.assertEqual(_code(derive_meter_key, "SON", "zzzzzzzz"), "invalid_wmbus_id")
+        self.assertEqual(
+            _code(resolve_meter_key, "SON", "21771940", 1, 8, b"\x00" * 8),
+            "invalid_meter_key",
+        )
+        self.assertEqual(
+            _code(resolve_meter_key, "SON", "21771940", 1, 8, b"\x00" * 5),
+            "invalid_meter_key",
         )
 
     def test_medium_and_status_reject_wrong_types(self):

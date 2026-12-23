@@ -213,6 +213,8 @@ def main():
                 fail("aes_key_fingerprint was written")
             if decrypt_meter_key(load_kek(kek_path), stored[4]) != AES_KEY:
                 fail("wrapped AES did not round-trip")
+            if stored[6] is None or len(bytes(stored[6])) != 6:
+                fail("registered meter_key is not 6 bytes")
             serial = conn.execute(
                 """
                 SELECT e.external_id
