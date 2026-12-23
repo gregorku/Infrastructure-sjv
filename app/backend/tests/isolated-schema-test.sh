@@ -687,6 +687,214 @@ remove_owned_image() {
     return 1
 }
 
+# Keep diagnostic logs after a failed run only when secrets can be removed
+# and every remaining log can be checked against the captured secret values.
+preserve_failed_run_logs() {
+    if [[ -z "${TEST_ROOT}" || -z "${OWNED_TEST_ROOT}" ]]; then
+        printf '%s\n' "Diagnostic logs were not preserved: TEST_ROOT is unavailable." >&2
+        return 1
+    fi
+    if [[ "${TEST_ROOT}" != "${OWNED_TEST_ROOT}" ]]; then
+        printf '%s\n' "Diagnostic logs were not preserved: TEST_ROOT does not match OWNED_TEST_ROOT." >&2
+        CLEANUP_FAILED=1
+        return 1
+    fi
+    case "${OWNED_TEST_ROOT}" in
+        */sjv-alembic-itest.*)
+            ;;
+        *)
+            printf '%s\n' "Diagnostic logs were not preserved: unexpected TEST_ROOT='${OWNED_TEST_ROOT}'." >&2
+            CLEANUP_FAILED=1
+            return 1
+            ;;
+    esac
+    if [[ -L "${OWNED_TEST_ROOT}" || ! -d "${OWNED_TEST_ROOT}" ]]; then
+        printf '%s\n' "Diagnostic logs were not preserved: TEST_ROOT is missing or is a symbolic link." >&2
+        CLEANUP_FAILED=1
+        return 1
+    fi
+
+    # Scan while secret files are still readable, then delete those files
+    # before any log directory is left on disk.
+    if ! python3 -c '
+import os
+import stat
+import sys
+
+root = sys.argv[1]
+secrets = []
+seen = set()
+
+# Exact env.file layout written by this script. Password lines have no
+# fixed value; other lines must match the generated text.
+ENV_LAYOUT = (
+    ("POSTGRES_USER", "sjv_bootstrap"),
+    ("POSTGRES_PASSWORD", None),
+    ("POSTGRES_DB", "sjv"),
+    ("POSTGRES_SJV_OWNER_PASSWORD", None),
+    ("POSTGRES_SJV_API_PASSWORD", None),
+    ("POSTGRES_SJV_COLLECTOR_PASSWORD", None),
+    ("POSTGRES_SJV_WORKER_PASSWORD", None),
+    ("POSTGRES_SJV_MAINTENANCE_PASSWORD", None),
+    ("POSTGRES_SJV_READONLY_PASSWORD", None),
+)
+
+def fail(message):
+    sys.stderr.write(message + "\n")
+    sys.exit(1)
+
+def add_secret(value):
+    if not value or value in seen:
+        return
+    seen.add(value)
+    secrets.append(value)
+
+def add_secret_variants(raw):
+    # Keep the original file bytes/text, then also the value without trailing
+    # CR/LF so a log match still works when the secret appears alone.
+    add_secret(raw)
+    add_secret(raw.rstrip("\r\n"))
+    if "\n" in raw or "\r" in raw:
+        for line in raw.splitlines():
+            if line:
+                add_secret(line)
+                add_secret(line.rstrip("\r\n"))
+
+def read_regular(path):
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        fail("Cannot stat %s: %s" % (path, exc))
+    if stat.S_ISLNK(info.st_mode):
+        fail("Refusing to preserve logs: symbolic link %s" % path)
+    if not stat.S_ISREG(info.st_mode):
+        fail("Refusing to preserve logs: not a regular file %s" % path)
+    try:
+        with open(path, "r", encoding="utf-8", newline="") as handle:
+            return handle.read()
+    except UnicodeDecodeError:
+        fail("Cannot safely decode %s as UTF-8" % path)
+    except OSError as exc:
+        fail("Cannot read %s: %s" % (path, exc))
+
+def is_secret_carrier(path):
+    name = os.path.basename(path)
+    return os.path.dirname(path) == root and (
+        name.startswith("secret-") or name.startswith("url-") or name == "env.file"
+    )
+
+def parse_env_file(text, path):
+    # This script always ends env.file with a newline after the last value.
+    if not text.endswith("\n"):
+        fail("Refusing to preserve logs: env.file format is unexpected in %s" % path)
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines = lines[:-1]
+    if len(lines) != len(ENV_LAYOUT):
+        fail("Refusing to preserve logs: env.file format is unexpected in %s" % path)
+    for line, (key, expected) in zip(lines, ENV_LAYOUT):
+        if "\r" in line:
+            fail("Refusing to preserve logs: env.file format is unexpected in %s" % path)
+        prefix = key + "="
+        if not line.startswith(prefix):
+            fail("Refusing to preserve logs: env.file format is unexpected in %s" % path)
+        value = line[len(prefix):]
+        if expected is not None:
+            if value != expected:
+                fail("Refusing to preserve logs: env.file format is unexpected in %s" % path)
+            continue
+        if not value:
+            fail("Refusing to preserve logs: env.file password value is empty in %s" % path)
+        add_secret(value)
+        add_secret(value.rstrip("\r\n"))
+
+try:
+    names = os.listdir(root)
+except OSError as exc:
+    fail("Cannot list TEST_ROOT for secret capture: %s" % exc)
+
+for name in names:
+    path = os.path.join(root, name)
+    if name.startswith("secret-") or name.startswith("url-"):
+        add_secret_variants(read_regular(path))
+    elif name == "env.file":
+        parse_env_file(read_regular(path), path)
+
+def walk_error(exc):
+    path = getattr(exc, "filename", None) or root
+    fail("Cannot walk directory %s: %s" % (path, exc))
+
+def assert_real_directory(path):
+    try:
+        info = os.lstat(path)
+    except OSError as exc:
+        fail("Cannot stat directory %s: %s" % (path, exc))
+    if stat.S_ISLNK(info.st_mode):
+        fail("Refusing to preserve logs: directory is a symbolic link: %s" % path)
+    if not stat.S_ISDIR(info.st_mode):
+        fail("Refusing to preserve logs: path is not a directory: %s" % path)
+
+for dirpath, dirnames, filenames in os.walk(root, followlinks=False, onerror=walk_error):
+    assert_real_directory(dirpath)
+    for dirname in list(dirnames):
+        assert_real_directory(os.path.join(dirpath, dirname))
+    for filename in filenames:
+        path = os.path.join(dirpath, filename)
+        try:
+            info = os.lstat(path)
+        except OSError as exc:
+            fail("Cannot stat file %s: %s" % (path, exc))
+        if stat.S_ISLNK(info.st_mode):
+            fail("Refusing to preserve logs: file is a symbolic link: %s" % path)
+        if not stat.S_ISREG(info.st_mode):
+            fail("Refusing to preserve logs: file cannot be checked safely: %s" % path)
+        if is_secret_carrier(path):
+            continue
+        text = read_regular(path)
+        for secret in secrets:
+            if secret and secret in text:
+                fail("Refusing to preserve logs: a secret value appeared in %s" % path)
+' "${OWNED_TEST_ROOT}"; then
+        printf '%s\n' "Diagnostic logs were not preserved: log secret scan failed or found a secret." >&2
+        CLEANUP_FAILED=1
+        if ! remove_secret_files_from_test_root; then
+            printf '%s\n' "Secret cleanup failed while refusing to preserve diagnostic logs." >&2
+        fi
+        remove_test_root || true
+        return 1
+    fi
+
+    if ! remove_secret_files_from_test_root; then
+        printf '%s\n' "Diagnostic logs were not preserved: secret cleanup failed." >&2
+        remove_test_root || true
+        return 1
+    fi
+
+    if ! python3 -c '
+import os
+import sys
+
+root = sys.argv[1]
+try:
+    names = os.listdir(root)
+except OSError as exc:
+    sys.stderr.write("Cannot list TEST_ROOT after secret cleanup: %s\n" % exc)
+    sys.exit(1)
+for name in names:
+    if name.startswith("secret-") or name.startswith("url-") or name == "env.file":
+        sys.stderr.write("Secret file remained after cleanup: %s\n" % os.path.join(root, name))
+        sys.exit(1)
+' "${OWNED_TEST_ROOT}"; then
+        printf '%s\n' "Diagnostic logs were not preserved: secret files remained after cleanup." >&2
+        CLEANUP_FAILED=1
+        remove_test_root || true
+        return 1
+    fi
+
+    printf '%s\n' "Diagnostic logs preserved at: ${OWNED_TEST_ROOT}" >&2
+    return 0
+}
+
 remove_test_root() {
     if [[ -z "${TEST_ROOT}" || -z "${OWNED_TEST_ROOT}" ]]; then
         return 0
@@ -822,14 +1030,15 @@ cleanup() {
         CLEANUP_FAILED=1
     fi
 
-    if [[ "${status}" -ne 0 && -n "${TEST_ROOT}" && -f "${TEST_ROOT}/postgres.log" ]]; then
-        show_log "${TEST_ROOT}/postgres.log"
-    fi
-    if ! remove_secret_files_from_test_root; then
-        :
-    fi
     if [[ "${status}" -eq 0 ]]; then
+        if ! remove_secret_files_from_test_root; then
+            :
+        fi
         remove_test_root || true
+    else
+        if ! preserve_failed_run_logs; then
+            printf '%s\n' "Failed-run diagnostic logs were not kept." >&2
+        fi
     fi
 
     if [[ "${CLEANUP_FAILED}" -ne 0 && "${status}" -eq 0 ]]; then
