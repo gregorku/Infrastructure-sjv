@@ -86,6 +86,41 @@ def retain(conn, month):
     conn.execute("CALL sjv_retain_ingest_month(%s)", (month,))
 
 
+def ensure_retention_catalog(conn):
+    """Create the catalog rows this suite needs on an isolated empty clone."""
+
+    device = conn.execute(
+        "SELECT id FROM devices WHERE code = 'ESP-SJV-001'"
+    ).fetchone()
+    if device is None:
+        conn.execute(
+            "INSERT INTO devices (code, kind, status) VALUES ('ESP-SJV-001', 'esp32', 'active')"
+        )
+        device = conn.execute(
+            "SELECT id FROM devices WHERE code = 'ESP-SJV-001'"
+        ).fetchone()
+    if device is None:
+        fail("retention catalog device ESP-SJV-001 is missing")
+    device_id = device[0]
+    source = conn.execute(
+        "SELECT id FROM ingest_sources WHERE code = 'esp-sjv-001'"
+    ).fetchone()
+    if source is None:
+        conn.execute(
+            """
+            INSERT INTO ingest_sources (code, kind, device_id)
+            VALUES ('esp-sjv-001', 'device', %s)
+            """,
+            (device_id,),
+        )
+        source = conn.execute(
+            "SELECT id FROM ingest_sources WHERE code = 'esp-sjv-001'"
+        ).fetchone()
+    if source is None:
+        fail("retention catalog source esp-sjv-001 is missing")
+    return source[0], device_id
+
+
 def session():
     return psycopg.connect(URL, autocommit=True, cursor_factory=ClientCursor)
 
@@ -149,12 +184,7 @@ def main():
             fail(f"retention privileges are {privileges}")
         print("PASS receipt foreign key is absent and maintenance cannot write the log")
 
-        source_id = conn.execute(
-            "SELECT id FROM ingest_sources WHERE code = 'esp-sjv-001'"
-        ).fetchone()[0]
-        device_id = conn.execute(
-            "SELECT id FROM devices WHERE code = 'ESP-SJV-001'"
-        ).fetchone()[0]
+        source_id, device_id = ensure_retention_catalog(conn)
 
         current = datetime.now(timezone.utc).date().replace(day=1)
         conn.execute("SET ROLE sjv_maintenance")

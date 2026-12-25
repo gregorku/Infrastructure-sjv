@@ -41,7 +41,60 @@ from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 HEAD = "0032_building_entrances"
 ISOLATED_HOST_PREFIX = "sjv-alembic-pg-"
-ISOLATED_DATABASES = frozenset({"sjv", "sjv_repeat"})
+ISOLATED_DATABASES = frozenset(
+    {
+        "sjv_t_schema",
+        "sjv_t_preflight",
+        "sjv_t_rej_mig",
+        "sjv_t_accept",
+        "sjv_t_retention",
+        "sjv_t_recovery",
+        "sjv_t_ack_loader",
+        "sjv_t_o4b",
+        "sjv_t_trusted_esp",
+        "sjv_t_auth_resolve",
+        "sjv_t_ack_sweep",
+        "sjv_t_src_time",
+        "sjv_t_md_values",
+        "sjv_t_md_recompute",
+        "sjv_t_raw_daily",
+        "sjv_t_raw_queue",
+        "sjv_t_md_close",
+        "sjv_t_r31",
+        "sjv_t_registry",
+        "sjv_t_entrances",
+        "sjv_t_ing_filter",
+        "sjv_t_ing_conc",
+        "sjv_t_ing_ack",
+        "sjv_t_mqtt_rej",
+        "sjv_t_target",
+        "sjv_t_schema_r",
+        "sjv_t_preflight_r",
+        "sjv_t_rej_mig_r",
+        "sjv_t_accept_r",
+        "sjv_t_retention_r",
+        "sjv_t_recovery_r",
+        "sjv_t_ack_loader_r",
+        "sjv_t_o4b_r",
+        "sjv_t_trusted_esp_r",
+        "sjv_t_auth_resolve_r",
+        "sjv_t_ack_sweep_r",
+        "sjv_t_src_time_r",
+        "sjv_t_md_values_r",
+        "sjv_t_md_recompute_r",
+        "sjv_t_raw_daily_r",
+        "sjv_t_raw_queue_r",
+        "sjv_t_md_close_r",
+        "sjv_t_r31_r",
+        "sjv_t_registry_r",
+        "sjv_t_entrances_r",
+        "sjv_t_ing_filter_r",
+        "sjv_t_ing_conc_r",
+        "sjv_t_ing_ack_r",
+        "sjv_t_mqtt_rej_r",
+        "sjv_t_target_r",
+    }
+)
 SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
 SQLSTATE_SEQUENCE_LIMIT = "2200H"
 SQLSTATE_RAISE_EXCEPTION = "P0001"
@@ -78,7 +131,7 @@ def isolated_database_url():
     if user != "sjv_bootstrap":
         fail(f"refusing database user {user!r}; isolated tests require sjv_bootstrap")
     if database not in ISOLATED_DATABASES:
-        fail(f"refusing database {database!r}; expected sjv or sjv_repeat")
+        fail(f"refusing database {database!r}; expected an isolated integration clone")
     if not host.startswith(ISOLATED_HOST_PREFIX) or host == ISOLATED_HOST_PREFIX:
         fail(
             "refusing database host "

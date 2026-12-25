@@ -21,6 +21,60 @@ URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresq
 HERE = Path(__file__).resolve().parent
 PREFLIGHT = HERE.joinpath("ingest_rejections_preflight.sql")
 HEAD = "0032_building_entrances"
+ISOLATED_DATABASES = frozenset(
+    {
+        "sjv_t_schema",
+        "sjv_t_preflight",
+        "sjv_t_rej_mig",
+        "sjv_t_accept",
+        "sjv_t_retention",
+        "sjv_t_recovery",
+        "sjv_t_ack_loader",
+        "sjv_t_o4b",
+        "sjv_t_trusted_esp",
+        "sjv_t_auth_resolve",
+        "sjv_t_ack_sweep",
+        "sjv_t_src_time",
+        "sjv_t_md_values",
+        "sjv_t_md_recompute",
+        "sjv_t_raw_daily",
+        "sjv_t_raw_queue",
+        "sjv_t_md_close",
+        "sjv_t_r31",
+        "sjv_t_registry",
+        "sjv_t_entrances",
+        "sjv_t_ing_filter",
+        "sjv_t_ing_conc",
+        "sjv_t_ing_ack",
+        "sjv_t_mqtt_rej",
+        "sjv_t_target",
+        "sjv_t_schema_r",
+        "sjv_t_preflight_r",
+        "sjv_t_rej_mig_r",
+        "sjv_t_accept_r",
+        "sjv_t_retention_r",
+        "sjv_t_recovery_r",
+        "sjv_t_ack_loader_r",
+        "sjv_t_o4b_r",
+        "sjv_t_trusted_esp_r",
+        "sjv_t_auth_resolve_r",
+        "sjv_t_ack_sweep_r",
+        "sjv_t_src_time_r",
+        "sjv_t_md_values_r",
+        "sjv_t_md_recompute_r",
+        "sjv_t_raw_daily_r",
+        "sjv_t_raw_queue_r",
+        "sjv_t_md_close_r",
+        "sjv_t_r31_r",
+        "sjv_t_registry_r",
+        "sjv_t_entrances_r",
+        "sjv_t_ing_filter_r",
+        "sjv_t_ing_conc_r",
+        "sjv_t_ing_ack_r",
+        "sjv_t_mqtt_rej_r",
+        "sjv_t_target_r",
+    }
+)
 TARGET_INDEX = "uq_ingest_rejections_mqtt_delivery_sha256"
 VALID_HASH = "a" * 64
 OTHER_HASH = "b" * 64
@@ -264,7 +318,7 @@ def scenario_select_only(statements):
 
 def scenario_isolation(conn):
     database = conn.execute("SELECT current_database()").fetchone()[0]
-    if database not in {"sjv", "sjv_repeat"}:
+    if database not in ISOLATED_DATABASES:
         fail(f"unexpected database {database}")
     version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
     if version != (HEAD,):

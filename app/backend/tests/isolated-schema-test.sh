@@ -31,6 +31,7 @@ BUILT_TEST_IMAGE=0
 PY_RUN_CONTAINER=""
 TEST_ROOT=""
 OWNED_TEST_ROOT=""
+CREATED_DATABASES=()
 CLEANUP_FAILED=0
 CLEANUP_DONE=0
 LOCK_RELEASED=0
@@ -1030,6 +1031,11 @@ cleanup() {
         CLEANUP_FAILED=1
     fi
 
+    if [[ "${status}" -ne 0 && "${#CREATED_DATABASES[@]}" -gt 0 ]]; then
+        printf '%s\n' "Isolated databases created in this run's owned container: ${CREATED_DATABASES[*]}" >&2
+        printf '%s\n' "Database cleanup is limited to removal of the owned PostgreSQL container." >&2
+    fi
+
     if [[ "${status}" -eq 0 ]]; then
         if ! remove_secret_files_from_test_root; then
             :
@@ -1238,6 +1244,112 @@ if ! network_owned_by_this_run "${NETWORK}"; then
 fi
 assert_container_only_on_network "${CONTAINER}" "${NETWORK}"
 
+assert_safe_db_name() {
+    local database="$1"
+    if [[ ! "${database}" =~ ^[a-z][a-z0-9_]*$ ]]; then
+        printf '%s\n' "Refusing unsafe database name '${database}'." >&2
+        exit 1
+    fi
+}
+
+remember_created_database() {
+    local database="$1"
+    local existing
+    for existing in "${CREATED_DATABASES[@]+"${CREATED_DATABASES[@]}"}"; do
+        if [[ "${existing}" == "${database}" ]]; then
+            return 0
+        fi
+    done
+    CREATED_DATABASES+=("${database}")
+}
+
+require_owned_postgres() {
+    if ! require_local_docker; then
+        printf '%s\n' "Refusing database operation: Docker daemon check failed." >&2
+        exit 1
+    fi
+    if [[ -z "${CONTAINER}" ]] || ! container_owned_by_this_run "${CONTAINER}"; then
+        printf '%s\n' "Refusing database operation: PostgreSQL container is not owned by this run." >&2
+        exit 1
+    fi
+    if ! assert_container_only_on_network "${CONTAINER}" "${NETWORK}"; then
+        exit 1
+    fi
+}
+
+grant_isolated_database() {
+    local database="$1"
+    assert_safe_db_name "${database}"
+    require_owned_postgres
+    docker exec "${CONTAINER}" psql -U sjv_bootstrap -d "${database}" -v ON_ERROR_STOP=1 \
+        -c "REVOKE ALL ON DATABASE ${database} FROM PUBLIC" \
+        -c "GRANT CONNECT ON DATABASE ${database} TO sjv_owner, sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest" \
+        -c "REVOKE ALL ON SCHEMA public FROM PUBLIC" \
+        -c "GRANT USAGE, CREATE ON SCHEMA public TO sjv_owner" \
+        -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest" >/dev/null
+}
+
+create_empty_owned_database() {
+    local database="$1"
+    assert_safe_db_name "${database}"
+    if [[ "${database}" != "sjv_repeat" && "${database}" != "sjv_tpl" ]]; then
+        printf '%s\n' "Refusing to create unexpected empty database '${database}'." >&2
+        exit 1
+    fi
+    require_owned_postgres
+    docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 \
+        -c "CREATE DATABASE ${database} OWNER sjv_owner" >/dev/null
+    remember_created_database "${database}"
+    grant_isolated_database "${database}"
+}
+
+assert_template_idle() {
+    local sessions
+    require_owned_postgres
+    sessions="$(
+        docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 -tAc \
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = 'sjv_tpl' AND pid <> pg_backend_pid()"
+    )"
+    sessions="$(printf '%s' "${sessions}" | tr -d '[:space:]')"
+    if [[ "${sessions}" != "0" ]]; then
+        printf '%s\n' "Refusing to clone sjv_tpl: template has ${sessions:-unknown} active session(s)." >&2
+        exit 1
+    fi
+}
+
+is_allowed_integration_database() {
+    case "$1" in
+        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_entrances|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_entrances_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+clone_template_database() {
+    local database="$1"
+    assert_safe_db_name "${database}"
+    if ! is_allowed_integration_database "${database}"; then
+        printf '%s\n' "Refusing to clone unexpected integration database '${database}'." >&2
+        exit 1
+    fi
+    assert_template_idle
+    docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 \
+        -c "CREATE DATABASE ${database} OWNER sjv_owner TEMPLATE sjv_tpl" >/dev/null
+    remember_created_database "${database}"
+    grant_isolated_database "${database}"
+}
+
+remove_url_file() {
+    local urlfile="$1"
+    if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then
+        chmod 600 "${urlfile}"
+    fi
+    rm -f "${urlfile}"
+}
+
 ready=0
 for attempt in $(seq 1 90); do
     if docker exec "${CONTAINER}" pg_isready -U sjv_bootstrap -d sjv >/dev/null 2>&1; then
@@ -1250,10 +1362,12 @@ if [[ "${ready}" -ne 1 ]]; then
     printf '%s\n' "PostgreSQL did not become ready after ${attempt} attempts." >&2
     exit 1
 fi
+remember_created_database "sjv"
 
 write_url() {
     local database="$1"
     local target="$2"
+    assert_safe_db_name "${database}"
     # Connect via the isolated Docker network hostname, not a host-published port.
     DB_NAME="${database}" PGHOST="${CONTAINER}" SECRET_FILE="${TEST_ROOT}/secret-bootstrap" URL_FILE="${target}" \
         python3 - <<'PY'
@@ -1589,8 +1703,12 @@ run_unit_tests() {
     done
 }
 
-migrate() {
+migrate_schema() {
     local database="$1"
+    if [[ "${database}" != "sjv" && "${database}" != "sjv_repeat" ]]; then
+        printf '%s\n' "Refusing migration verification on '${database}'." >&2
+        exit 1
+    fi
     local urlfile="${TEST_ROOT}/url-${database}"
     write_url "${database}" "${urlfile}"
     local upgrade_log="${TEST_ROOT}/upgrade-${database}.log"
@@ -1664,306 +1782,209 @@ migrate() {
         show_log "${downgrade_log}"
         exit 1
     fi
+    remove_url_file "${urlfile}"
+    printf '%s\n' "PASS migration verification on database ${database}"
+}
+
+prepare_template_database() {
+    local urlfile="${TEST_ROOT}/url-sjv_tpl"
+    local upgrade_log="${TEST_ROOT}/upgrade-sjv_tpl.log"
+    local version
+    local fixture_count
+    create_empty_owned_database "sjv_tpl"
+    write_url "sjv_tpl" "${urlfile}"
     set +e
-    run_in_test_image "${TEST_ROOT}/schema-${database}.log" \
+    run_in_test_image "${upgrade_log}" \
         --url-file "${urlfile}" \
         -- \
+        alembic -c alembic.ini upgrade head
+    local upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${upgrade_log}"
+        exit "${upgrade_status}"
+    fi
+    require_owned_postgres
+    version="$(
+        docker exec "${CONTAINER}" psql -U sjv_bootstrap -d sjv_tpl -v ON_ERROR_STOP=1 -tAc \
+            "SELECT version_num FROM alembic_version"
+    )"
+    version="$(printf '%s' "${version}" | tr -d '[:space:]')"
+    if [[ "${version}" != "0032_building_entrances" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0032_building_entrances (got '${version}')." >&2
+        exit 1
+    fi
+    fixture_count="$(
+        docker exec "${CONTAINER}" psql -U sjv_bootstrap -d sjv_tpl -v ON_ERROR_STOP=1 -tAc \
+            "SELECT
+                (SELECT count(*) FROM source_streams WHERE code <> 'nameplate')
+              + (SELECT CASE WHEN count(*) = 1 THEN 0 ELSE 1 END FROM source_streams)
+              + (SELECT count(*) FROM roles WHERE code NOT IN ('admin', 'member', 'board', 'technician'))
+              + (SELECT CASE WHEN count(*) = 4 THEN 0 ELSE 1 END FROM roles)
+              + (SELECT count(*) FROM building_entrances WHERE entrance_number NOT IN ('1275', '1276'))
+              + (SELECT CASE WHEN count(*) = 2 THEN 0 ELSE 1 END FROM building_entrances)
+              + (SELECT count(*) FROM permissions)
+              + (SELECT count(*) FROM role_permissions)
+              + (SELECT count(*) FROM buildings)
+              + (SELECT count(*) FROM apartments)
+              + (SELECT count(*) FROM apartment_entrance_map)
+              + (SELECT count(*) FROM users)
+              + (SELECT count(*) FROM meters)
+              + (SELECT count(*) FROM meter_external_ids)
+              + (SELECT count(*) FROM meter_installations)
+              + (SELECT count(*) FROM meter_replacement_events)
+              + (SELECT count(*) FROM meter_verifications)
+              + (SELECT count(*) FROM devices)
+              + (SELECT count(*) FROM device_external_ids)
+              + (SELECT count(*) FROM device_firmware_history)
+              + (SELECT count(*) FROM device_capabilities)
+              + (SELECT count(*) FROM device_credentials)
+              + (SELECT count(*) FROM device_boots)
+              + (SELECT count(*) FROM ingest_endpoints)
+              + (SELECT count(*) FROM endpoint_credentials)
+              + (SELECT count(*) FROM ingest_sources)
+              + (SELECT count(*) FROM ingest_payloads)
+              + (SELECT count(*) FROM ingest_payload_items)
+              + (SELECT count(*) FROM ingest_receipts)
+              + (SELECT count(*) FROM ingest_message_keys)
+              + (SELECT count(*) FROM raw_telegrams)
+              + (SELECT count(*) FROM telegram_dedup_keys)
+              + (SELECT count(*) FROM ingest_dedup_candidates)
+              + (SELECT count(*) FROM ingest_fragment_sets)
+              + (SELECT count(*) FROM ingest_fragments)
+              + (SELECT count(*) FROM ingest_rejections)
+              + (SELECT count(*) FROM unknown_meter_sightings)
+              + (SELECT count(*) FROM decoded_observations)
+              + (SELECT count(*) FROM decode_queue)
+              + (SELECT count(*) FROM meter_readings)
+              + (SELECT count(*) FROM meter_daily_values)
+              + (SELECT count(*) FROM raw_telegram_daily)
+              + (SELECT count(*) FROM meter_daily_recompute_requests)
+              + (SELECT count(*) FROM reading_provenance)
+              + (SELECT count(*) FROM device_events)
+              + (SELECT count(*) FROM retention_log)
+              + (SELECT count(*) FROM device_telemetry)
+              + (SELECT count(*) FROM user_roles)
+              + (SELECT count(*) FROM apartment_members)
+              + (SELECT count(*) FROM audit_logs)
+              + (SELECT count(*) FROM sessions)
+              + (SELECT count(*) FROM login_attempts)
+              + (SELECT count(*) FROM zones)
+              + (SELECT count(*) FROM meter_source_assignments)
+              + (SELECT count(*) FROM meter_diagnostic_state)
+              + (SELECT count(*) FROM meter_diagnostic_history)
+              + (SELECT count(*) FROM meter_coverage_expectations)
+              + (SELECT count(*) FROM alert_rules)
+              + (SELECT count(*) FROM alert_instances)
+              + (SELECT count(*) FROM notifications)"
+    )"
+    fixture_count="$(printf '%s' "${fixture_count}" | tr -d '[:space:]')"
+    if [[ "${fixture_count}" != "0" ]]; then
+        printf '%s\n' "Template sjv_tpl contains unexpected catalog or integration fixture rows (${fixture_count})." >&2
+        exit 1
+    fi
+    remove_url_file "${urlfile}"
+    printf '%s\n' "PASS template database sjv_tpl at Alembic head without integration fixtures"
+}
+
+run_integration_suite() {
+    local database="$1"
+    local logname="$2"
+    local failmsg="$3"
+    shift 3
+    local urlfile="${TEST_ROOT}/url-${database}"
+    local logfile="${TEST_ROOT}/${logname}-${database}.log"
+    local status
+    if ! is_allowed_integration_database "${database}"; then
+        printf '%s\n' "Refusing to run an integration suite on '${database}'." >&2
+        exit 1
+    fi
+    clone_template_database "${database}"
+    write_url "${database}" "${urlfile}"
+    set +e
+    run_in_test_image "${logfile}" \
+        --url-file "${urlfile}" \
+        -- \
+        "$@"
+    status=$?
+    set -e
+    show_log "${logfile}"
+    if [[ "${status}" -ne 0 ]]; then
+        if [[ -n "${failmsg}" ]]; then
+            printf '%s\n' "${failmsg} (exit ${status})." >&2
+        fi
+        exit "${status}"
+    fi
+    remove_url_file "${urlfile}"
+}
+
+run_integration_branch() {
+    local suffix="$1"
+    run_integration_suite "sjv_t_schema${suffix}" "schema" \
+        "Schema checks failed on database 'sjv_t_schema${suffix}'" \
         python tests/schema_tests.py
-    local schema_status=$?
-    set -e
-    show_log "${TEST_ROOT}/schema-${database}.log"
-    if [[ "${schema_status}" -ne 0 ]]; then
-        printf '%s\n' "Schema checks failed on database '${database}' (exit ${schema_status})." >&2
-        exit "${schema_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/preflight-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_preflight${suffix}" "preflight" \
+        "Preflight checks failed on database 'sjv_t_preflight${suffix}'" \
         python tests/ingest_rejections_preflight_tests.py
-    local preflight_status=$?
-    set -e
-    show_log "${TEST_ROOT}/preflight-${database}.log"
-    if [[ "${preflight_status}" -ne 0 ]]; then
-        printf '%s\n' "Preflight checks failed on database '${database}' (exit ${preflight_status})." >&2
-        exit "${preflight_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/rejections-migration-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_rej_mig${suffix}" "rejections-migration" \
+        "Ingest rejection migration checks failed on database 'sjv_t_rej_mig${suffix}'" \
         python tests/ingest_rejections_migration_tests.py
-    local rejections_migration_status=$?
-    set -e
-    show_log "${TEST_ROOT}/rejections-migration-${database}.log"
-    if [[ "${rejections_migration_status}" -ne 0 ]]; then
-        printf '%s\n' "Ingest rejection migration checks failed on database '${database}' (exit ${rejections_migration_status})." >&2
-        exit "${rejections_migration_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/accept-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_accept${suffix}" "accept" "" \
         python tests/ingest_accept_tests.py
-    local accept_status=$?
-    set -e
-    show_log "${TEST_ROOT}/accept-${database}.log"
-    if [[ "${accept_status}" -ne 0 ]]; then
-        exit "${accept_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/retention-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_retention${suffix}" "retention" "" \
         python tests/retention_tests.py
-    local retention_status=$?
-    set -e
-    show_log "${TEST_ROOT}/retention-${database}.log"
-    if [[ "${retention_status}" -ne 0 ]]; then
-        exit "${retention_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/recovery-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_recovery${suffix}" "recovery" "" \
         python tests/recovery_tests.py
-    local recovery_status=$?
-    set -e
-    show_log "${TEST_ROOT}/recovery-${database}.log"
-    if [[ "${recovery_status}" -ne 0 ]]; then
-        exit "${recovery_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/ack-loader-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_ack_loader${suffix}" "ack-loader" "" \
         python tests/ack_loader_tests.py
-    local ack_loader_status=$?
-    set -e
-    show_log "${TEST_ROOT}/ack-loader-${database}.log"
-    if [[ "${ack_loader_status}" -ne 0 ]]; then
-        exit "${ack_loader_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/o4b-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_o4b${suffix}" "o4b" "" \
         python tests/o4b_tests.py
-    local o4b_status=$?
-    set -e
-    show_log "${TEST_ROOT}/o4b-${database}.log"
-    if [[ "${o4b_status}" -ne 0 ]]; then
-        exit "${o4b_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/trusted-esp-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_trusted_esp${suffix}" "trusted-esp" "" \
         python tests/trusted_esp_accept_tests.py
-    local trusted_esp_status=$?
-    set -e
-    show_log "${TEST_ROOT}/trusted-esp-${database}.log"
-    if [[ "${trusted_esp_status}" -ne 0 ]]; then
-        exit "${trusted_esp_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/auth-resolve-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_auth_resolve${suffix}" "auth-resolve" "" \
         python tests/auth_resolve_tests.py
-    local auth_resolve_status=$?
-    set -e
-    show_log "${TEST_ROOT}/auth-resolve-${database}.log"
-    if [[ "${auth_resolve_status}" -ne 0 ]]; then
-        exit "${auth_resolve_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/ack-sweep-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_ack_sweep${suffix}" "ack-sweep" "" \
         python tests/ack_sweep_tests.py
-    local ack_sweep_status=$?
-    set -e
-    show_log "${TEST_ROOT}/ack-sweep-${database}.log"
-    if [[ "${ack_sweep_status}" -ne 0 ]]; then
-        exit "${ack_sweep_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/source-time-uint-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_src_time${suffix}" "source-time-uint" "" \
         python tests/source_time_uint_tests.py
-    local source_time_uint_status=$?
-    set -e
-    show_log "${TEST_ROOT}/source-time-uint-${database}.log"
-    if [[ "${source_time_uint_status}" -ne 0 ]]; then
-        exit "${source_time_uint_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/meter-daily-values-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_md_values${suffix}" "meter-daily-values" "" \
         python tests/meter_daily_values_tests.py
-    local meter_daily_values_status=$?
-    set -e
-    show_log "${TEST_ROOT}/meter-daily-values-${database}.log"
-    if [[ "${meter_daily_values_status}" -ne 0 ]]; then
-        exit "${meter_daily_values_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/meter-daily-recompute-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_md_recompute${suffix}" "meter-daily-recompute" "" \
         python tests/meter_daily_recompute_tests.py
-    local meter_daily_recompute_status=$?
-    set -e
-    show_log "${TEST_ROOT}/meter-daily-recompute-${database}.log"
-    if [[ "${meter_daily_recompute_status}" -ne 0 ]]; then
-        exit "${meter_daily_recompute_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/raw-telegram-daily-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_raw_daily${suffix}" "raw-telegram-daily" "" \
         python tests/raw_telegram_daily_tests.py
-    local raw_telegram_daily_status=$?
-    set -e
-    show_log "${TEST_ROOT}/raw-telegram-daily-${database}.log"
-    if [[ "${raw_telegram_daily_status}" -ne 0 ]]; then
-        exit "${raw_telegram_daily_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/ingest-raw-queue-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_raw_queue${suffix}" "ingest-raw-queue" "" \
         python tests/ingest_raw_queue_tests.py
-    local ingest_raw_queue_status=$?
-    set -e
-    show_log "${TEST_ROOT}/ingest-raw-queue-${database}.log"
-    if [[ "${ingest_raw_queue_status}" -ne 0 ]]; then
-        exit "${ingest_raw_queue_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/meter-daily-close-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_md_close${suffix}" "meter-daily-close" "" \
         python tests/meter_daily_close_tests.py
-    local meter_daily_close_status=$?
-    set -e
-    show_log "${TEST_ROOT}/meter-daily-close-${database}.log"
-    if [[ "${meter_daily_close_status}" -ne 0 ]]; then
-        exit "${meter_daily_close_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/r31-meter-registry-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_r31${suffix}" "r31-meter-registry" "" \
         python tests/r31_meter_registry_tests.py
-    local r31_meter_registry_status=$?
-    set -e
-    show_log "${TEST_ROOT}/r31-meter-registry-${database}.log"
-    if [[ "${r31_meter_registry_status}" -ne 0 ]]; then
-        exit "${r31_meter_registry_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/sjv-registry-db-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_registry${suffix}" "sjv-registry-db" "" \
         python tests/sjv_registry_db_tests.py
-    local sjv_registry_db_status=$?
-    set -e
-    show_log "${TEST_ROOT}/sjv-registry-db-${database}.log"
-    if [[ "${sjv_registry_db_status}" -ne 0 ]]; then
-        exit "${sjv_registry_db_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/building-entrances-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_entrances${suffix}" "building-entrances" "" \
         python tests/building_entrances_migration_tests.py
-    local building_entrances_status=$?
-    set -e
-    show_log "${TEST_ROOT}/building-entrances-${database}.log"
-    if [[ "${building_entrances_status}" -ne 0 ]]; then
-        exit "${building_entrances_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/meter-ingress-filter-db-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_ing_filter${suffix}" "meter-ingress-filter-db" "" \
         python tests/meter_ingress_filter_db_tests.py
-    local meter_ingress_filter_db_status=$?
-    set -e
-    show_log "${TEST_ROOT}/meter-ingress-filter-db-${database}.log"
-    if [[ "${meter_ingress_filter_db_status}" -ne 0 ]]; then
-        exit "${meter_ingress_filter_db_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/meter-ingress-concurrency-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_ing_conc${suffix}" "meter-ingress-concurrency" "" \
         python tests/meter_ingress_concurrency_tests.py
-    local meter_ingress_concurrency_status=$?
-    set -e
-    show_log "${TEST_ROOT}/meter-ingress-concurrency-${database}.log"
-    if [[ "${meter_ingress_concurrency_status}" -ne 0 ]]; then
-        exit "${meter_ingress_concurrency_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/meter-ingress-ack-db-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_ing_ack${suffix}" "meter-ingress-ack-db" "" \
         python tests/meter_ingress_ack_db_tests.py
-    local meter_ingress_ack_db_status=$?
-    set -e
-    show_log "${TEST_ROOT}/meter-ingress-ack-db-${database}.log"
-    if [[ "${meter_ingress_ack_db_status}" -ne 0 ]]; then
-        exit "${meter_ingress_ack_db_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/mqtt-rejection-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_mqtt_rej${suffix}" "mqtt-rejection" \
+        "MQTT rejection writer checks failed on database 'sjv_t_mqtt_rej${suffix}'" \
         python tests/mqtt_rejection_tests.py
-    local mqtt_rejection_status=$?
-    set -e
-    show_log "${TEST_ROOT}/mqtt-rejection-${database}.log"
-    if [[ "${mqtt_rejection_status}" -ne 0 ]]; then
-        printf '%s\n' "MQTT rejection writer checks failed on database '${database}' (exit ${mqtt_rejection_status})." >&2
-        exit "${mqtt_rejection_status}"
-    fi
-    set +e
-    run_in_test_image "${TEST_ROOT}/target-model-${database}.log" \
-        --url-file "${urlfile}" \
-        -- \
+    run_integration_suite "sjv_t_target${suffix}" "target-model" "" \
         python tests/target_model_tests.py
-    local target_model_status=$?
-    set -e
-    show_log "${TEST_ROOT}/target-model-${database}.log"
-    if [[ "${target_model_status}" -ne 0 ]]; then
-        exit "${target_model_status}"
-    fi
-    # Mode should already be 600 after each docker run; enforce before delete.
-    if [[ -e "${urlfile}" && ! -L "${urlfile}" ]]; then
-        chmod 600 "${urlfile}"
-    fi
-    rm -f "${urlfile}"
-    printf '%s\n' "PASS migrate+integration on empty database ${database}"
+    printf '%s\n' "PASS integration suites on isolated clones${suffix:+ with suffix ${suffix}}"
 }
 
 run_unit_tests
 
-# Sequential: failure on sjv exits before sjv_repeat is created or migrated.
-migrate sjv
+# Sequential: failure on sjv exits before template, clones, or sjv_repeat.
+migrate_schema sjv
+prepare_template_database
+run_integration_branch ""
 
-docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 \
-    -c "CREATE DATABASE sjv_repeat OWNER sjv_owner" >/dev/null
-docker exec "${CONTAINER}" psql -U sjv_bootstrap -d sjv_repeat -v ON_ERROR_STOP=1 \
-    -c "REVOKE ALL ON DATABASE sjv_repeat FROM PUBLIC" \
-    -c "GRANT CONNECT ON DATABASE sjv_repeat TO sjv_owner, sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest" \
-    -c "REVOKE ALL ON SCHEMA public FROM PUBLIC" \
-    -c "GRANT USAGE, CREATE ON SCHEMA public TO sjv_owner" \
-    -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest" >/dev/null
-
-migrate sjv_repeat
+create_empty_owned_database "sjv_repeat"
+migrate_schema sjv_repeat
+run_integration_branch "_r"
 printf '%s\n' "Isolated ingest migration passed on two empty databases (sjv, sjv_repeat)."
