@@ -1312,6 +1312,19 @@ assert_template_idle() {
     )"
     sessions="$(printf '%s' "${sessions}" | tr -d '[:space:]')"
     if [[ "${sessions}" != "0" ]]; then
+        printf '%s\n' "Template sjv_tpl session details:" >&2
+        docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 -P pager=off \
+            -c "SELECT pid,
+                       usename,
+                       application_name,
+                       state,
+                       backend_type,
+                       backend_start,
+                       left(regexp_replace(coalesce(query, ''), E'[\\n\\r\\t]+', ' ', 'g'), 300) AS query
+                  FROM pg_stat_activity
+                 WHERE datname = 'sjv_tpl'
+                   AND pid <> pg_backend_pid()
+                 ORDER BY pid" >&2 || printf '%s\n' "Template sjv_tpl session details could not be listed." >&2
         printf '%s\n' "Refusing to clone sjv_tpl: template has ${sessions:-unknown} active session(s)." >&2
         exit 1
     fi
