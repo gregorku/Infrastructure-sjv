@@ -7,7 +7,7 @@ Runs as ``sjv_collector`` after bootstrap fixtures, same pattern as
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import psycopg
 
@@ -94,6 +94,18 @@ def mark_esp_queue_v1(conn, payload_id, partition_month, item_indexes=None):
     set_proof_basis(
         conn, payload_id, partition_month, "esp_queue_v1", item_indexes=item_indexes
     )
+
+
+def ensure_partitions(conn, month: date):
+    """Create month partitions as the bootstrap/maintenance-capable role."""
+
+    conn.execute("RESET ROLE")
+    for parent in ("ingest_payloads", "ingest_payload_items", "ingest_receipts"):
+        conn.execute(
+            "SELECT sjv_create_month_partition(%s::regclass, %s)",
+            (parent, month),
+        )
+    conn.execute("SET ROLE sjv_collector")
 
 
 def bootstrap_sql(conn, sql, params=None):
@@ -199,6 +211,7 @@ def main():
                 (source_code,),
             ).fetchone()[0]
 
+            ensure_partitions(conn, date(2026, 11, 1))
             _single_item_no_r20(conn, source_id, endpoint_id, device_id)
             _multi_item_all_receipts(conn, source_id, endpoint_id, device_id)
             _missing_receipt_returns_none(conn, source_id, endpoint_id, device_id)
