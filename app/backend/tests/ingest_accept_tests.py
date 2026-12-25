@@ -5,7 +5,7 @@ itself runs as ``sjv_collector``.
 
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import psycopg
 
@@ -141,6 +141,18 @@ def esp_frame(**overrides):
     return Frame(**values)
 
 
+def ensure_partitions(conn, month: date):
+    """Create month partitions as the bootstrap/maintenance-capable role."""
+
+    conn.execute("RESET ROLE")
+    for parent in ("ingest_payloads", "ingest_payload_items", "ingest_receipts"):
+        conn.execute(
+            "SELECT sjv_create_month_partition(%s::regclass, %s)",
+            (parent, month),
+        )
+    conn.execute("SET ROLE sjv_collector")
+
+
 def bootstrap_sql(conn, sql, params=None):
     """Run SQL as bootstrap (collector cannot UPDATE/DELETE some rows)."""
 
@@ -220,6 +232,7 @@ def main():
                 (source_code,),
             ).fetchone()[0]
             _valid(conn, source_id, endpoint_id, device_id)
+            ensure_partitions(conn, date(2026, 11, 1))
             _round_trip(conn, source_id, endpoint_id, device_id)
             _evaluate(conn, source_id, endpoint_id, device_id)
             _boolean_is_not_proof(conn, source_id, endpoint_id, device_id)
