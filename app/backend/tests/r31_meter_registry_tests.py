@@ -5,7 +5,7 @@ import os
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0032_building_entrances"
+HEAD = "0033_meter_registry_api"
 
 
 def fail(message):

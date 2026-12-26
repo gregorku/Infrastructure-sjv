@@ -1328,6 +1328,14 @@ audit_logs = Table(
     ),
     Index("ix_audit_logs_entity", "entity_type", "entity_id"),
     Index("ix_audit_logs_occurred_at", "occurred_at"),
+    Index(
+        "uq_audit_logs_meter_register_request_id",
+        "request_id",
+        unique=True,
+        postgresql_where=text(
+            "action = 'meter.register' AND request_id IS NOT NULL"
+        ),
+    ),
 )
 
 # id is the SHA-256 of the session token; the token itself is never stored.

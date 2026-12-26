@@ -8,12 +8,14 @@ import os
 import pathlib
 import tempfile
 import unittest
+from datetime import timedelta
+from decimal import Decimal
 
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_frame
 from sjv_ingest.wmbus_frame import canonicalize_crc_valid_frame
 from sjv_keys.meter_key import decrypt_meter_key, load_kek
-from sjv_registry.audit import json_ready
+from sjv_registry.audit import json_ready, require_request_id
 from sjv_registry.errors import RegistryError
 from sjv_registry.identity import (
     MEDIA,
@@ -26,7 +28,14 @@ from sjv_registry.identity import (
     normalize_wmbus_id,
     resolve_meter_key,
 )
-from sjv_registry.ops import _require_numeric, _wrap_aes
+from sjv_registry.ops import (
+    _canonical_max_flow,
+    _meter_audit_after,
+    _normalize_dedup_window,
+    _replay_registered_meter,
+    _require_numeric,
+    _wrap_aes,
+)
 
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))
@@ -229,6 +238,87 @@ class NumericValidationTest(unittest.TestCase):
         self.assertEqual(_require_numeric(0, "invalid_initial_value"), 0)
         self.assertEqual(_require_numeric(12.5, "invalid_final_value"), _require_numeric("12.5", "invalid_final_value"))
 
+    def test_register_audit_fields_are_canonical(self):
+        self.assertIsNone(_normalize_dedup_window(None))
+        self.assertEqual(_normalize_dedup_window(60), 60)
+        self.assertEqual(_normalize_dedup_window(timedelta(seconds=60)), 60)
+        self.assertEqual(_code(_normalize_dedup_window, timedelta(milliseconds=1)), "invalid_dedup_window")
+        self.assertEqual(_canonical_max_flow("12.50"), "12.5")
+        self.assertEqual(_canonical_max_flow(Decimal("1E+2")), "100")
+        payload = {
+            "manufacturer_code": "KAM",
+            "wmbus_id": "01020304",
+            "wmbus_version": 1,
+            "wmbus_type": 7,
+            "meter_key": b"\x01\x02\x03\x04\x05\x06",
+            "driver": None,
+            "model": None,
+            "medium": "cold_water",
+            "primary_register": None,
+            "unit": None,
+            "status": "active",
+            "nameplate_serial": "SN-1",
+            "note": "attic",
+            "dedup_window": 60,
+            "max_flow_per_hour": "12.5",
+        }
+        after = _meter_audit_after(9, payload, False)
+        self.assertEqual(after["note"], "attic")
+        self.assertEqual(after["dedup_window"], 60)
+        self.assertEqual(after["max_flow_per_hour"], "12.5")
+        self.assertEqual(json_ready(after)["dedup_window"], 60)
+
+    def test_replay_rejects_missing_key_even_when_expected_value_is_none(self):
+        payload = {
+            "manufacturer_code": "KAM",
+            "wmbus_id": "01020304",
+            "wmbus_version": 1,
+            "wmbus_type": 7,
+            "meter_key": b"\x01\x02\x03\x04\x05\x06",
+            "driver": None,
+            "model": None,
+            "medium": "cold_water",
+            "primary_register": None,
+            "unit": None,
+            "status": "active",
+            "nameplate_serial": "SN-1",
+            "note": None,
+            "dedup_window": None,
+            "max_flow_per_hour": None,
+        }
+        after = _meter_audit_after(9, payload, False)
+        stored = (after, "register", "system", None)
+
+        class _MeterConn:
+            def execute(self, statement, params=None):
+                class _Result:
+                    def fetchone(self_inner):
+                        return (9,)
+
+                return _Result()
+
+        self.assertEqual(
+            _replay_registered_meter(
+                _MeterConn(), stored, payload, "register", "system", None, False
+            ),
+            9,
+        )
+        missing_note = dict(after)
+        del missing_note["note"]
+        self.assertEqual(
+            _code(
+                _replay_registered_meter,
+                _MeterConn(),
+                (missing_note, "register", "system", None),
+                payload,
+                "register",
+                "system",
+                None,
+                False,
+            ),
+            "request_id_conflict",
+        )
+
 
 class AuditHygieneTest(unittest.TestCase):
     def test_secret_fields_are_rejected(self):
@@ -241,6 +331,22 @@ class AuditHygieneTest(unittest.TestCase):
         payload = json_ready({"aes_key_present": True, "wmbus_id": "01020304"})
         self.assertEqual(payload["aes_key_present"], True)
         self.assertNotIn("aes_key", payload)
+
+    def test_interval_is_whole_seconds(self):
+        self.assertEqual(json_ready(timedelta(seconds=90)), 90)
+        self.assertEqual(json_ready({"dedup_window": timedelta(seconds=60)}), {"dedup_window": 60})
+        self.assertEqual(_code(json_ready, timedelta(milliseconds=1500)), "invalid_interval")
+
+    def test_other_json_types_keep_current_encoding(self):
+        self.assertEqual(json_ready(Decimal("12.50")), "12.50")
+        self.assertEqual(json_ready(True), True)
+        self.assertIsNone(json_ready(None))
+
+    def test_request_id_uses_python_strip(self):
+        self.assertEqual(require_request_id("  req-1  "), "req-1")
+        self.assertEqual(require_request_id("\u00a0req-1\t"), "req-1")
+        self.assertEqual(_code(require_request_id, "   "), "invalid_request_id")
+        self.assertEqual(_code(require_request_id, "\u00a0\t"), "invalid_request_id")
 
     def test_validation_and_audit_errors_hide_key_material(self):
         cases = (

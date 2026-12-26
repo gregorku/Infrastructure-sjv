@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from psycopg.types.json import Json
@@ -60,6 +60,13 @@ def json_ready(value):
         return value.isoformat()
     if isinstance(value, Decimal):
         return str(value)
+    if isinstance(value, timedelta):
+        # psycopg returns PostgreSQL interval as timedelta. Store whole seconds
+        # so the audit JSON does not depend on interval text rendering.
+        total = value.total_seconds()
+        if value.microseconds or total != int(total):
+            raise RegistryError("invalid_interval")
+        return int(total)
     if isinstance(value, (bytes, bytearray)):
         raise RegistryError("audit_contains_secret")
     return value

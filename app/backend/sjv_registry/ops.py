@@ -10,7 +10,7 @@ meters.aes_key_enc and never writes aes_key_fingerprint.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import psycopg
@@ -41,6 +41,25 @@ from sjv_registry.identity import (
 )
 
 NAMEPLATE_STREAM = "nameplate"
+REGISTER_LOCK_NAMESPACE = 83422029
+_REGISTER_COMPARE_KEYS = (
+    "manufacturer_code",
+    "wmbus_id",
+    "wmbus_version",
+    "wmbus_type",
+    "meter_key_hex",
+    "driver",
+    "model",
+    "medium",
+    "primary_register",
+    "unit",
+    "status",
+    "aes_key_present",
+    "nameplate_serial",
+    "note",
+    "dedup_window",
+    "max_flow_per_hour",
+)
 
 
 def _require_aware(value, code):
@@ -71,11 +90,15 @@ def _map_db_error(exc):
             return RegistryError("duplicate_meter_key")
         if "external" in constraint:
             return RegistryError("duplicate_nameplate_serial")
+        if "meter_register_request_id" in constraint:
+            return RegistryError("request_id_conflict")
         return RegistryError("duplicate_identity")
     if sqlstate == "23P01":
         return RegistryError("overlapping_installation")
     if sqlstate == "42501":
         return RegistryError("permission_denied")
+    if sqlstate == "P0002":
+        return RegistryError("meter_not_found")
     if sqlstate in ("23514", "23503", "P0001"):
         return RegistryError("constraint_violation")
     return RegistryError("database_error")
@@ -111,25 +134,39 @@ def _lock_apartments(conn, apartment_ids):
 
 
 def _lock_meters(conn, meter_ids):
-    locked = {}
-    for meter_id in sorted({item for item in meter_ids if item is not None}):
-        row = conn.execute(
-            """
-            SELECT id, status, manufacturer_code, wmbus_id
-              FROM meters
-             WHERE id = %s
-             FOR UPDATE
-            """,
-            (meter_id,),
-        ).fetchone()
-        if row is None:
+    ids = []
+    seen = set()
+    for meter_id in meter_ids:
+        if meter_id is None:
+            continue
+        if isinstance(meter_id, bool) or not isinstance(meter_id, int) or meter_id <= 0:
             raise RegistryError("meter_not_found")
-        locked[meter_id] = {
+        if meter_id not in seen:
+            seen.add(meter_id)
+            ids.append(meter_id)
+    if not ids:
+        return {}
+    try:
+        rows = conn.execute(
+            """
+            SELECT meter_id, status, manufacturer_code, wmbus_id
+              FROM public.sjv_registry_lock_meters(%s)
+            """,
+            (ids,),
+        ).fetchall()
+    except psycopg.Error as exc:
+        raise _map_db_error(exc) from None
+    locked = {}
+    for row in rows:
+        locked[row[0]] = {
             "id": row[0],
             "status": row[1],
             "manufacturer_code": row[2],
             "wmbus_id": row[3],
         }
+    for meter_id in ids:
+        if meter_id not in locked:
+            raise RegistryError("meter_not_found")
     return locked
 
 
@@ -190,6 +227,45 @@ def _nameplate_stream_id(conn):
     return row[0]
 
 
+def _normalize_dedup_window(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise RegistryError("invalid_dedup_window")
+    if isinstance(value, timedelta):
+        total = value.total_seconds()
+        if value.microseconds or total != int(total):
+            raise RegistryError("invalid_dedup_window")
+        seconds = int(total)
+    elif isinstance(value, int):
+        seconds = value
+    else:
+        raise RegistryError("invalid_dedup_window")
+    if seconds < 0:
+        raise RegistryError("invalid_dedup_window")
+    return seconds
+
+
+def _canonical_max_flow(value):
+    if value is None:
+        return None
+    number = _require_numeric(value, "invalid_max_flow_per_hour")
+    text = format(number, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    if text in ("", "-0", "+0"):
+        return "0"
+    return text
+
+
+def _require_aes_key(aes_key):
+    if aes_key is None:
+        return None
+    if not isinstance(aes_key, (bytes, bytearray)) or len(aes_key) not in METER_KEY_LENGTHS:
+        raise RegistryError("invalid_aes_key")
+    return bytes(aes_key)
+
+
 def _meter_audit_after(meter_id, payload, aes_present):
     return {
         "id": meter_id,
@@ -206,7 +282,35 @@ def _meter_audit_after(meter_id, payload, aes_present):
         "status": payload["status"],
         "aes_key_present": aes_present,
         "nameplate_serial": payload["nameplate_serial"],
+        "note": payload["note"],
+        "dedup_window": payload["dedup_window"],
+        "max_flow_per_hour": payload["max_flow_per_hour"],
     }
+
+
+def _usable_meter_id(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def _replay_registered_meter(conn, stored, payload, reason, actor_kind, actor_id, aes_present):
+    after, stored_reason, stored_kind, stored_actor = stored
+    if not isinstance(after, dict):
+        raise RegistryError("request_id_conflict")
+    meter_id = _usable_meter_id(after.get("id"))
+    if meter_id is None:
+        raise RegistryError("request_id_conflict")
+    expected = _meter_audit_after(meter_id, payload, aes_present)
+    for key in _REGISTER_COMPARE_KEYS:
+        if key not in after or after[key] != expected[key]:
+            raise RegistryError("request_id_conflict")
+    if stored_reason != reason or stored_kind != actor_kind or stored_actor != actor_id:
+        raise RegistryError("request_id_conflict")
+    row = conn.execute("SELECT id FROM meters WHERE id = %s", (meter_id,)).fetchone()
+    if row is None:
+        raise RegistryError("request_id_conflict")
+    return meter_id
 
 
 def register_meter(
@@ -250,6 +354,8 @@ def register_meter(
         "unit": normalize_optional_text(unit, "invalid_unit"),
         "status": normalize_status(status),
         "note": normalize_optional_text(note, "invalid_note"),
+        "dedup_window": _normalize_dedup_window(dedup_window),
+        "max_flow_per_hour": _canonical_max_flow(max_flow_per_hour),
     }
     payload["meter_key"] = resolve_meter_key(
         payload["manufacturer_code"],
@@ -258,12 +364,52 @@ def register_meter(
         payload["wmbus_type"],
         meter_key,
     )
-    require_request_id(request_id)
-    require_reason(reason)
-    require_actor(actor_kind, actor_id)
-    wrapped = _wrap_aes(aes_key, kek_path)
+    request_id = require_request_id(request_id)
+    reason = require_reason(reason)
+    actor_kind, actor_id = require_actor(actor_kind, actor_id)
+    aes_key = _require_aes_key(aes_key)
+    aes_present = aes_key is not None
+    stored_dedup = (
+        None
+        if payload["dedup_window"] is None
+        else timedelta(seconds=payload["dedup_window"])
+    )
+    stored_flow = (
+        None
+        if payload["max_flow_per_hour"] is None
+        else Decimal(payload["max_flow_per_hour"])
+    )
+    meter_id = None
     try:
+        # Default psycopg isolation is READ COMMITTED. After waiting on the
+        # request_id advisory lock, a later lookup therefore sees a commit that
+        # finished while this transaction was blocked. The audit chain trigger
+        # also requires READ COMMITTED.
         with conn.transaction():
+            conn.execute(
+                "SELECT pg_catalog.pg_advisory_xact_lock(%s, hashtext(%s))",
+                (REGISTER_LOCK_NAMESPACE, request_id),
+            )
+            existing = conn.execute(
+                """
+                SELECT after, reason, actor_kind, actor_id
+                  FROM audit_logs
+                 WHERE action = 'meter.register'
+                   AND request_id = %s
+                """,
+                (request_id,),
+            ).fetchone()
+            if existing is not None:
+                return _replay_registered_meter(
+                    conn,
+                    existing,
+                    payload,
+                    reason,
+                    actor_kind,
+                    actor_id,
+                    aes_present,
+                )
+            wrapped = _wrap_aes(aes_key, kek_path)
             meter_id = conn.execute(
                 """
                 INSERT INTO meters (
@@ -290,8 +436,8 @@ def register_meter(
                     payload["primary_register"],
                     payload["unit"],
                     wrapped,
-                    dedup_window,
-                    max_flow_per_hour,
+                    stored_dedup,
+                    stored_flow,
                     payload["status"],
                     payload["note"],
                 ),
@@ -307,7 +453,7 @@ def register_meter(
                 """,
                 (meter_id, stream_id, payload["nameplate_serial"]),
             ).fetchone()[0]
-            after = _meter_audit_after(meter_id, payload, wrapped is not None)
+            after = _meter_audit_after(meter_id, payload, aes_present)
             write_audit(
                 conn,
                 actor_kind=actor_kind,
@@ -337,6 +483,8 @@ def register_meter(
                 reason=reason,
                 request_id=request_id,
             )
+    except RegistryError:
+        raise
     except psycopg.Error as exc:
         raise _map_db_error(exc) from None
     return meter_id

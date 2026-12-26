@@ -1,13 +1,15 @@
 """Isolated PostgreSQL checks for sjv_registry operations.
 
-Runs as the isolated bootstrap connection. Application-role denials use
-SET ROLE. Throwaway AES/KEK material stays in this process and a temporary
-file; it is never printed.
+Positive registry writes run as sjv_api. Bootstrap is used only to seed
+reference rows and to inspect AES columns that sjv_api must not read.
+Throwaway AES/KEK material stays in this process and a temporary file; it
+is never printed.
 """
 
 import os
 import pathlib
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -23,8 +25,9 @@ from sjv_registry import (
 )
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0032_building_entrances"
+HEAD = "0033_meter_registry_api"
 AES_KEY = b"SJVMETERKEY12345"
+AES_KEY_OTHER = b"SJVMETERKEY54321"
 KEK = bytes(range(32))
 PRAGUE = timezone(timedelta(hours=1))
 
@@ -49,6 +52,10 @@ def expect_sqlstate(conn, role, statement, sqlstate, params=None):
     fail(f"statement as {role} was allowed")
 
 
+def expect_denied(conn, role, statement, params=None):
+    expect_sqlstate(conn, role, statement, "42501", params)
+
+
 def expect_registry(code, function, *args, **kwargs):
     try:
         function(*args, **kwargs)
@@ -59,6 +66,18 @@ def expect_registry(code, function, *args, **kwargs):
             fail(f"expected {code}, got {exc.code}")
         return
     fail(f"expected registry error {code}")
+
+
+def become(conn, role):
+    if role is None:
+        conn.execute("RESET ROLE")
+    else:
+        conn.execute(f"SET ROLE {role}")
+    conn.commit()
+    current = conn.execute("SELECT current_user").fetchone()[0]
+    expected = "sjv_bootstrap" if role is None else role
+    if current != expected:
+        fail(f"expected current_user {expected}, got {current}")
 
 
 def seed(conn):
@@ -129,8 +148,50 @@ def assert_no_secret(text):
     lowered = text.lower()
     if AES_KEY.hex() in lowered or AES_KEY.decode() in text or KEK.hex() in lowered:
         fail("plaintext AES or KEK found in stored text")
+    if AES_KEY_OTHER.hex() in lowered or AES_KEY_OTHER.decode() in text:
+        fail("plaintext AES or KEK found in stored text")
     if "aes_key_enc" in lowered:
         fail("audit text mentions aes_key_enc")
+
+
+def register_payload(base, **overrides):
+    payload = {
+        "manufacturer_code": "KAM",
+        "wmbus_id": "A1B2C3D4",
+        "nameplate_serial": f"SN-IDEM-{base['suffix']}",
+        "medium": "cold_water",
+        "request_id": f"reg-idem-{base['suffix']}",
+        "reason": "register-idem",
+        "actor_kind": "user",
+        "actor_id": base["user_id"],
+        "wmbus_version": 0x1A,
+        "wmbus_type": 0x07,
+        "driver": "kamheat",
+        "model": "V200",
+        "primary_register": "volume",
+        "unit": "m3",
+        "dedup_window": 60,
+        "max_flow_per_hour": "12.50",
+        "status": "active",
+        "note": "  attic  ",
+        "kek_path": overrides.pop("kek_path"),
+    }
+    payload.update(overrides)
+    return payload
+
+
+def inspect_aes(conn, meter_id):
+    become(conn, None)
+    row = conn.execute(
+        """
+        SELECT aes_key_enc, aes_key_fingerprint
+          FROM meters
+         WHERE id = %s
+        """,
+        (meter_id,),
+    ).fetchone()
+    become(conn, "sjv_api")
+    return row
 
 
 def main():
@@ -145,12 +206,17 @@ def main():
                 fail(f"expected alembic head {HEAD}, got {version}")
             print(f"PASS alembic head {HEAD}")
 
+            isolation = conn.execute("SHOW transaction_isolation").fetchone()[0]
+            if isolation != "read committed":
+                fail(f"expected READ COMMITTED, got {isolation}")
+            print("PASS default isolation is READ COMMITTED")
+
             base = seed(conn)
             conn.commit()
             kek = str(kek_path)
-            # 8 hex chars from the seed suffix so this meter does not reuse
-            # leftover wmbus_id values from earlier isolated tests.
             meter_a_wmbus_id = f"{int(base['suffix']):x}"[-8:].rjust(8, "0")
+
+            become(conn, "sjv_api")
 
             expect_registry(
                 "invalid_manufacturer_code",
@@ -188,7 +254,7 @@ def main():
                 nameplate_serial=f"SN-A-{base['suffix']}",
                 medium="cold_water",
                 model="V200",
-                request_id=req_a,
+                request_id=f"  {req_a}  ",
                 reason="register-a",
                 actor_kind="user",
                 actor_id=base["user_id"],
@@ -199,8 +265,7 @@ def main():
             )
             stored = conn.execute(
                 """
-                SELECT manufacturer_code, wmbus_id, model, medium, aes_key_enc,
-                       aes_key_fingerprint, meter_key
+                SELECT manufacturer_code, wmbus_id, model, medium, meter_key
                   FROM meters
                  WHERE id = %s
                 """,
@@ -210,14 +275,15 @@ def main():
                 fail("registered radio identity mismatch")
             if stored[2] != "V200" or stored[3] != "cold_water":
                 fail("registered metadata mismatch")
-            if stored[4] is None or stored[4] == AES_KEY or AES_KEY in stored[4]:
-                fail("plaintext AES stored in meters.aes_key_enc")
-            if stored[5] is not None:
-                fail("aes_key_fingerprint was written")
-            if decrypt_meter_key(load_kek(kek_path), stored[4]) != AES_KEY:
-                fail("wrapped AES did not round-trip")
-            if stored[6] is None or len(bytes(stored[6])) != 6:
+            if stored[4] is None or len(bytes(stored[4])) != 6:
                 fail("registered meter_key is not 6 bytes")
+            aes_row = inspect_aes(conn, meter_a)
+            if aes_row[0] is None or aes_row[0] == AES_KEY or AES_KEY in aes_row[0]:
+                fail("plaintext AES stored in meters.aes_key_enc")
+            if aes_row[1] is not None:
+                fail("aes_key_fingerprint was written")
+            if decrypt_meter_key(load_kek(kek_path), aes_row[0]) != AES_KEY:
+                fail("wrapped AES did not round-trip")
             serial = conn.execute(
                 """
                 SELECT e.external_id
@@ -229,15 +295,31 @@ def main():
             ).fetchone()
             if serial != (f"SN-A-{base['suffix']}",):
                 fail("nameplate serial missing")
+            after = conn.execute(
+                """
+                SELECT after
+                  FROM audit_logs
+                 WHERE action = 'meter.register' AND request_id = %s
+                """,
+                (req_a,),
+            ).fetchone()
+            if after is None or after[0].get("aes_key_present") is not True:
+                fail("register audit missing aes_key_present")
+            if after[0].get("note") is not None:
+                fail("register audit stored an unexpected note")
             for row in audit_blob(conn, req_a):
                 for field in row:
                     if isinstance(field, str):
                         assert_no_secret(field)
                 if row[4] != req_a:
                     fail("audit request_id mismatch")
-            print("PASS register meter with nameplate and wrapped AES")
+            print("PASS register meter with nameplate and wrapped AES as sjv_api")
 
             before_meters = conn.execute("SELECT count(*) FROM meters").fetchone()[0]
+            before_audit = conn.execute(
+                "SELECT count(*) FROM audit_logs WHERE request_id = %s",
+                (f"reg-dup-sn-{base['suffix']}",),
+            ).fetchone()[0]
             expect_registry(
                 "duplicate_nameplate_serial",
                 register_meter,
@@ -252,8 +334,14 @@ def main():
                 wmbus_type=0x07,
             )
             after_meters = conn.execute("SELECT count(*) FROM meters").fetchone()[0]
+            after_audit = conn.execute(
+                "SELECT count(*) FROM audit_logs WHERE request_id = %s",
+                (f"reg-dup-sn-{base['suffix']}",),
+            ).fetchone()[0]
             if after_meters != before_meters:
                 fail("duplicate nameplate left a meters row")
+            if after_audit != before_audit:
+                fail("duplicate nameplate left an audit row")
             print("PASS duplicate nameplate serial rolled back")
 
             expect_registry(
@@ -285,6 +373,141 @@ def main():
             )
             print("PASS second meter registered without AES")
 
+            idem = register_payload(base, kek_path=kek)
+            meter_idem = register_meter(conn, **idem)
+            replay_id = register_meter(conn, **idem)
+            if replay_id != meter_idem:
+                fail("replay returned a different meter_id")
+            register_rows = conn.execute(
+                """
+                SELECT count(*)
+                  FROM audit_logs
+                 WHERE action = 'meter.register' AND request_id = %s
+                """,
+                (idem["request_id"],),
+            ).fetchone()[0]
+            if register_rows != 1:
+                fail("replay inserted another meter.register audit")
+            stored_after = conn.execute(
+                """
+                SELECT after
+                  FROM audit_logs
+                 WHERE action = 'meter.register' AND request_id = %s
+                """,
+                (idem["request_id"],),
+            ).fetchone()[0]
+            if stored_after.get("note") != "attic":
+                fail("audit note is not canonical")
+            if stored_after.get("dedup_window") != 60:
+                fail("audit dedup_window is not whole seconds")
+            if stored_after.get("max_flow_per_hour") != "12.5":
+                fail("audit max_flow_per_hour is not a canonical decimal")
+            print("PASS identical register replay returns the original meter")
+
+            conflict_cases = (
+                ("manufacturer_code", "APA"),
+                ("wmbus_id", "A1B2C3D6"),
+                ("nameplate_serial", f"SN-IDEM-X-{base['suffix']}"),
+                ("medium", "hot_water"),
+                ("wmbus_version", 0x1B),
+                ("wmbus_type", 0x08),
+                ("driver", "other"),
+                ("model", "V100"),
+                ("primary_register", "energy"),
+                ("unit", "kWh"),
+                ("status", "retired"),
+                ("note", "cellar"),
+                ("dedup_window", 30),
+                ("max_flow_per_hour", "13"),
+                ("reason", "register-other"),
+                ("actor_kind", "system"),
+                ("actor_id", base["user_id"] + 1),
+            )
+            for field, value in conflict_cases:
+                changed = dict(idem)
+                changed[field] = value
+                if field == "actor_kind":
+                    changed["actor_id"] = None
+                expect_registry(
+                    "request_id_conflict",
+                    register_meter,
+                    conn,
+                    **changed,
+                )
+            print("PASS replay conflict on each relevant non-AES field")
+
+            aes_idem = register_payload(
+                base,
+                kek_path=kek,
+                request_id=f"reg-aes-idem-{base['suffix']}",
+                nameplate_serial=f"SN-AES-IDEM-{base['suffix']}",
+                wmbus_id="C1B2C3D4",
+                aes_key=AES_KEY,
+            )
+            meter_aes = register_meter(conn, **aes_idem)
+            replay_aes = dict(aes_idem)
+            replay_aes["aes_key"] = AES_KEY_OTHER
+            replayed = register_meter(conn, **replay_aes)
+            if replayed != meter_aes:
+                fail("AES-present replay returned a different meter_id")
+            wrapped_before = inspect_aes(conn, meter_aes)[0]
+            if decrypt_meter_key(load_kek(kek_path), wrapped_before) != AES_KEY:
+                fail("replay overwrote the stored AES key")
+            missing_aes = dict(aes_idem)
+            missing_aes["aes_key"] = None
+            expect_registry(
+                "request_id_conflict",
+                register_meter,
+                conn,
+                **missing_aes,
+            )
+            print("PASS AES presence conflict; stored AES is not compared or replaced")
+
+            concurrent_payload = register_payload(
+                base,
+                kek_path=kek,
+                request_id=f"reg-conc-{base['suffix']}",
+                nameplate_serial=f"SN-CONC-{base['suffix']}",
+                wmbus_id="D1B2C3D4",
+            )
+            results = []
+            errors = []
+            barrier = threading.Barrier(2)
+
+            def worker():
+                try:
+                    with psycopg.connect(URL) as other:
+                        other.execute("SET ROLE sjv_api")
+                        barrier.wait(timeout=10)
+                        results.append(register_meter(other, **concurrent_payload))
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=20)
+            if errors:
+                fail(f"concurrent replay failed: {errors[0]}")
+            if len(results) != 2 or results[0] != results[1]:
+                fail(f"concurrent replay meter ids: {results}")
+            concurrent_audits = conn.execute(
+                """
+                SELECT count(*)
+                  FROM audit_logs
+                 WHERE action = 'meter.register' AND request_id = %s
+                """,
+                (concurrent_payload["request_id"],),
+            ).fetchone()[0]
+            concurrent_meters = conn.execute(
+                "SELECT count(*) FROM meters WHERE wmbus_id = %s",
+                (concurrent_payload["wmbus_id"],),
+            ).fetchone()[0]
+            if concurrent_audits != 1 or concurrent_meters != 1:
+                fail("concurrent replay left extra meters or audit rows")
+            print("PASS concurrent register replay of the same request_id")
+
             installed_at = datetime(2026, 1, 1, 0, 0, tzinfo=PRAGUE)
             req_inst = f"inst-a-{base['suffix']}"
             inst_a = install_meter(
@@ -312,7 +535,21 @@ def main():
                 request_id=f"inst-overlap-{base['suffix']}",
                 created_by=base["user_id"],
             )
-            print("PASS install and second open installation rejected")
+            print("PASS install as sjv_api and second open installation rejected")
+
+            expect_registry(
+                "meter_not_found",
+                install_meter,
+                conn,
+                meter_id=9_000_000_001,
+                apartment_id=base["apartment_id"],
+                installed_at=installed_at,
+                initial_value=0,
+                reason="missing-meter",
+                request_id=f"inst-missing-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            print("PASS missing meter lock maps to meter_not_found")
 
             req_rm = f"rm-a-{base['suffix']}"
             remove_meter(
@@ -339,7 +576,7 @@ def main():
                 fail("removal stored a different final_value")
             if conn.execute("SELECT count(*) FROM meters WHERE id = %s", (meter_a,)).fetchone()[0] != 1:
                 fail("removal deleted the meter")
-            print("PASS remove keeps installation history")
+            print("PASS remove as sjv_api keeps installation history")
 
             expect_registry(
                 "overlapping_installation",
@@ -397,12 +634,8 @@ def main():
                 fail("replacement did not close the old installation")
             if new_open[0] != meter_b or new_open[1] != base["apartment_id"] or new_open[2] is not None:
                 fail("replacement did not open the new installation")
-            old_aes = conn.execute(
-                "SELECT aes_key_enc FROM meters WHERE id = %s", (meter_a,)
-            ).fetchone()[0]
-            new_aes = conn.execute(
-                "SELECT aes_key_enc FROM meters WHERE id = %s", (meter_b,)
-            ).fetchone()[0]
+            old_aes = inspect_aes(conn, meter_a)[0]
+            new_aes = inspect_aes(conn, meter_b)[0]
             if old_aes is None or AES_KEY in old_aes:
                 fail("old AES missing or stored in plaintext after replacement")
             if new_aes is not None:
@@ -414,37 +647,28 @@ def main():
                 for field in row:
                     if isinstance(field, str):
                         assert_no_secret(field)
-            print("PASS replacement atomic; AES not transferred; shared request_id")
+            print("PASS replacement as sjv_api; AES not transferred; shared request_id")
 
             expect_sqlstate(conn, "sjv_api", "SELECT aes_key_enc FROM meters", "42501")
+            expect_sqlstate(conn, "sjv_api", "SELECT aes_key_fingerprint FROM meters", "42501")
             expect_sqlstate(conn, "sjv_api", "SELECT * FROM meters", "42501")
             expect_sqlstate(
                 conn,
                 "sjv_api",
-                "INSERT INTO meters (meter_key, medium, status, wmbus_id) "
-                "VALUES (decode('aa000000000000aa', 'hex'), 'cold_water', 'active', 'ccddeeff')",
+                "UPDATE meters SET note = 'nope' WHERE id = %s",
                 "42501",
+                (meter_a,),
             )
-            conn.execute("SET ROLE sjv_api")
-            conn.commit()
-            try:
-                expect_registry(
-                    "permission_denied",
-                    register_meter,
-                    conn,
-                    manufacturer_code="KAM",
-                    wmbus_id="C1B2C3D4",
-                    nameplate_serial=f"SN-API-{base['suffix']}",
-                    medium="cold_water",
-                    request_id=f"reg-api-{base['suffix']}",
-                    reason="api-denied",
-                    wmbus_version=1,
-                    wmbus_type=7,
-                )
-            finally:
-                conn.execute("RESET ROLE")
-                conn.commit()
-            print("PASS sjv_api currently cannot read AES or write meters")
+            expect_sqlstate(
+                conn,
+                "sjv_api",
+                "DELETE FROM meters WHERE id = %s",
+                "42501",
+                (meter_a,),
+            )
+            expect_denied(conn, "sjv_api", "UPDATE audit_logs SET reason = 'nope'")
+            expect_denied(conn, "sjv_api", "DELETE FROM audit_logs")
+            print("PASS sjv_api cannot read AES, change meters or rewrite audit")
 
             expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meters", "42501")
             expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_fingerprint FROM meters", "42501")
@@ -472,15 +696,21 @@ def main():
                 "42501",
                 (meter_b, base["apartment_id"]),
             )
-            conn.execute("SET ROLE sjv_collector")
-            conn.commit()
+            expect_sqlstate(
+                conn,
+                "sjv_collector",
+                "SELECT meter_id FROM sjv_registry_lock_meters(ARRAY[%s]::bigint[])",
+                "42501",
+                (meter_a,),
+            )
+            become(conn, "sjv_collector")
             try:
                 expect_registry(
                     "permission_denied",
                     register_meter,
                     conn,
                     manufacturer_code="KAM",
-                    wmbus_id="D1B2C3D4",
+                    wmbus_id="E1B2C3D4",
                     nameplate_serial=f"SN-COLREG-{base['suffix']}",
                     medium="cold_water",
                     request_id=f"reg-col-{base['suffix']}",
@@ -489,10 +719,10 @@ def main():
                     wmbus_type=7,
                 )
             finally:
-                conn.execute("RESET ROLE")
-                conn.commit()
+                become(conn, "sjv_api")
             print("PASS sjv_collector cannot change registry or read AES")
 
+            become(conn, None)
             expect_sqlstate(conn, "sjv_readonly", "SELECT aes_key_enc FROM meters", "42501")
             expect_sqlstate(conn, "sjv_readonly", "SELECT aes_key_fingerprint FROM meters", "42501")
             expect_sqlstate(conn, "sjv_readonly", "SELECT * FROM meters", "42501")
