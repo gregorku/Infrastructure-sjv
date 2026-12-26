@@ -1,0 +1,2385 @@
+// Copyright (C) 2020-2022 Fredrik Öhrström (gpl-3.0-or-later)
+// Copyright (C) 2026 Infrastructure-sjv (gpl-3.0-or-later)
+//
+// SJV modification of the upstream wmbusmeters 3.1.1 sontex868 driver.
+// Current yearly HCA, HCA at set day, temperatures and the 17-slot monthly
+// compact profile follow the Sontex 868 frame. Set day 426C is type G.
+// Year code 127 means the day and month repeat every year and must not be
+// rendered as a calendar year such as 2127.
+// The SET_DAY lookup lists only year code 127 as DD.MM. Other year codes
+// are not given a calendar date here. A lookup miss stays untranslated.
+// default_fields includes the monthly history and its dates so --format=fields
+// and human-readable output keep those values. JSON prints every non-hidden
+// field and does not use default_fields.
+driver {
+    name           = sontex868
+    meter_type     = HeatCostAllocationMeter
+    default_fields = name,id,current_consumption_hca,set_date,consumption_at_set_date_hca,base_date,base_hca,history_01_hca,history_01_date,history_02_hca,history_02_date,history_03_hca,history_03_date,history_04_hca,history_04_date,history_05_hca,history_05_date,history_06_hca,history_06_date,history_07_hca,history_07_date,history_08_hca,history_08_date,history_09_hca,history_09_date,history_10_hca,history_10_date,history_11_hca,history_11_date,history_12_hca,history_12_date,history_13_hca,history_13_date,history_14_hca,history_14_date,history_15_hca,history_15_date,history_16_hca,history_16_date,history_17_hca,history_17_date,timestamp
+    manufacturer   = Sontex
+    detect {
+        mvt = SON,16,08
+    }
+    fields {
+        field {
+            name           = current_consumption
+            quantity       = HCA
+            info           = 'Current yearly heat cost allocation counter. This is not a monthly history value.'
+            vif_scaling    = Auto
+            dif_signedness = Signed
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                storage_nr       = 0
+            }
+        }
+        field {
+            name           = set_day_raw
+            quantity       = Dimensionless
+            info           = 'Raw type G Set day value from DIF/VIF 426C.'
+            attributes     = HIDE
+            vif_scaling    = None
+            dif_signedness = Unsigned
+            match {
+                difvifkey = 426C
+            }
+        }
+        field {
+            name      = set_day
+            quantity  = Dimensionless
+            info      = 'Set day day-of-month decoded from type G.'
+            calculate = 'set_day_raw_counter & 31counter'
+        }
+        field {
+            name      = set_month
+            quantity  = Dimensionless
+            info      = 'Set day month decoded from type G.'
+            calculate = '(set_day_raw_counter >> 8counter) & 15counter'
+        }
+        field {
+            name      = set_year_code
+            quantity  = Dimensionless
+            info      = 'Set day year code. 127 means every year, not calendar year 2127.'
+            calculate = '((set_day_raw_counter >> 5counter) & 7counter) | (((set_day_raw_counter >> 12counter) & 15counter) << 3counter)'
+        }
+        field {
+            name      = set_day_repeats_yearly
+            quantity  = Dimensionless
+            info      = '1 when the Set day year code is 127 and the date repeats every year.'
+            calculate = 'set_year_code_counter == 127counter'
+        }
+        field {
+            name     = set_date
+            quantity = Text
+            info     = 'Set day. The lookup covers year code 127 only and renders DD.MM. without a calendar year. Other year codes are not mapped to a date.'
+            match {
+                difvifkey = 426C
+            }
+            lookup {
+                name       = SET_DAY
+                map_type   = IndexToString
+                mask_bits  = 0xffff
+                map {
+                    name  = '01.01.'
+                    value = 61921
+                    test  = Set
+                }
+                map {
+                    name  = '02.01.'
+                    value = 61922
+                    test  = Set
+                }
+                map {
+                    name  = '03.01.'
+                    value = 61923
+                    test  = Set
+                }
+                map {
+                    name  = '04.01.'
+                    value = 61924
+                    test  = Set
+                }
+                map {
+                    name  = '05.01.'
+                    value = 61925
+                    test  = Set
+                }
+                map {
+                    name  = '06.01.'
+                    value = 61926
+                    test  = Set
+                }
+                map {
+                    name  = '07.01.'
+                    value = 61927
+                    test  = Set
+                }
+                map {
+                    name  = '08.01.'
+                    value = 61928
+                    test  = Set
+                }
+                map {
+                    name  = '09.01.'
+                    value = 61929
+                    test  = Set
+                }
+                map {
+                    name  = '10.01.'
+                    value = 61930
+                    test  = Set
+                }
+                map {
+                    name  = '11.01.'
+                    value = 61931
+                    test  = Set
+                }
+                map {
+                    name  = '12.01.'
+                    value = 61932
+                    test  = Set
+                }
+                map {
+                    name  = '13.01.'
+                    value = 61933
+                    test  = Set
+                }
+                map {
+                    name  = '14.01.'
+                    value = 61934
+                    test  = Set
+                }
+                map {
+                    name  = '15.01.'
+                    value = 61935
+                    test  = Set
+                }
+                map {
+                    name  = '16.01.'
+                    value = 61936
+                    test  = Set
+                }
+                map {
+                    name  = '17.01.'
+                    value = 61937
+                    test  = Set
+                }
+                map {
+                    name  = '18.01.'
+                    value = 61938
+                    test  = Set
+                }
+                map {
+                    name  = '19.01.'
+                    value = 61939
+                    test  = Set
+                }
+                map {
+                    name  = '20.01.'
+                    value = 61940
+                    test  = Set
+                }
+                map {
+                    name  = '21.01.'
+                    value = 61941
+                    test  = Set
+                }
+                map {
+                    name  = '22.01.'
+                    value = 61942
+                    test  = Set
+                }
+                map {
+                    name  = '23.01.'
+                    value = 61943
+                    test  = Set
+                }
+                map {
+                    name  = '24.01.'
+                    value = 61944
+                    test  = Set
+                }
+                map {
+                    name  = '25.01.'
+                    value = 61945
+                    test  = Set
+                }
+                map {
+                    name  = '26.01.'
+                    value = 61946
+                    test  = Set
+                }
+                map {
+                    name  = '27.01.'
+                    value = 61947
+                    test  = Set
+                }
+                map {
+                    name  = '28.01.'
+                    value = 61948
+                    test  = Set
+                }
+                map {
+                    name  = '29.01.'
+                    value = 61949
+                    test  = Set
+                }
+                map {
+                    name  = '30.01.'
+                    value = 61950
+                    test  = Set
+                }
+                map {
+                    name  = '31.01.'
+                    value = 61951
+                    test  = Set
+                }
+                map {
+                    name  = '01.02.'
+                    value = 62177
+                    test  = Set
+                }
+                map {
+                    name  = '02.02.'
+                    value = 62178
+                    test  = Set
+                }
+                map {
+                    name  = '03.02.'
+                    value = 62179
+                    test  = Set
+                }
+                map {
+                    name  = '04.02.'
+                    value = 62180
+                    test  = Set
+                }
+                map {
+                    name  = '05.02.'
+                    value = 62181
+                    test  = Set
+                }
+                map {
+                    name  = '06.02.'
+                    value = 62182
+                    test  = Set
+                }
+                map {
+                    name  = '07.02.'
+                    value = 62183
+                    test  = Set
+                }
+                map {
+                    name  = '08.02.'
+                    value = 62184
+                    test  = Set
+                }
+                map {
+                    name  = '09.02.'
+                    value = 62185
+                    test  = Set
+                }
+                map {
+                    name  = '10.02.'
+                    value = 62186
+                    test  = Set
+                }
+                map {
+                    name  = '11.02.'
+                    value = 62187
+                    test  = Set
+                }
+                map {
+                    name  = '12.02.'
+                    value = 62188
+                    test  = Set
+                }
+                map {
+                    name  = '13.02.'
+                    value = 62189
+                    test  = Set
+                }
+                map {
+                    name  = '14.02.'
+                    value = 62190
+                    test  = Set
+                }
+                map {
+                    name  = '15.02.'
+                    value = 62191
+                    test  = Set
+                }
+                map {
+                    name  = '16.02.'
+                    value = 62192
+                    test  = Set
+                }
+                map {
+                    name  = '17.02.'
+                    value = 62193
+                    test  = Set
+                }
+                map {
+                    name  = '18.02.'
+                    value = 62194
+                    test  = Set
+                }
+                map {
+                    name  = '19.02.'
+                    value = 62195
+                    test  = Set
+                }
+                map {
+                    name  = '20.02.'
+                    value = 62196
+                    test  = Set
+                }
+                map {
+                    name  = '21.02.'
+                    value = 62197
+                    test  = Set
+                }
+                map {
+                    name  = '22.02.'
+                    value = 62198
+                    test  = Set
+                }
+                map {
+                    name  = '23.02.'
+                    value = 62199
+                    test  = Set
+                }
+                map {
+                    name  = '24.02.'
+                    value = 62200
+                    test  = Set
+                }
+                map {
+                    name  = '25.02.'
+                    value = 62201
+                    test  = Set
+                }
+                map {
+                    name  = '26.02.'
+                    value = 62202
+                    test  = Set
+                }
+                map {
+                    name  = '27.02.'
+                    value = 62203
+                    test  = Set
+                }
+                map {
+                    name  = '28.02.'
+                    value = 62204
+                    test  = Set
+                }
+                map {
+                    name  = '29.02.'
+                    value = 62205
+                    test  = Set
+                }
+                map {
+                    name  = '01.03.'
+                    value = 62433
+                    test  = Set
+                }
+                map {
+                    name  = '02.03.'
+                    value = 62434
+                    test  = Set
+                }
+                map {
+                    name  = '03.03.'
+                    value = 62435
+                    test  = Set
+                }
+                map {
+                    name  = '04.03.'
+                    value = 62436
+                    test  = Set
+                }
+                map {
+                    name  = '05.03.'
+                    value = 62437
+                    test  = Set
+                }
+                map {
+                    name  = '06.03.'
+                    value = 62438
+                    test  = Set
+                }
+                map {
+                    name  = '07.03.'
+                    value = 62439
+                    test  = Set
+                }
+                map {
+                    name  = '08.03.'
+                    value = 62440
+                    test  = Set
+                }
+                map {
+                    name  = '09.03.'
+                    value = 62441
+                    test  = Set
+                }
+                map {
+                    name  = '10.03.'
+                    value = 62442
+                    test  = Set
+                }
+                map {
+                    name  = '11.03.'
+                    value = 62443
+                    test  = Set
+                }
+                map {
+                    name  = '12.03.'
+                    value = 62444
+                    test  = Set
+                }
+                map {
+                    name  = '13.03.'
+                    value = 62445
+                    test  = Set
+                }
+                map {
+                    name  = '14.03.'
+                    value = 62446
+                    test  = Set
+                }
+                map {
+                    name  = '15.03.'
+                    value = 62447
+                    test  = Set
+                }
+                map {
+                    name  = '16.03.'
+                    value = 62448
+                    test  = Set
+                }
+                map {
+                    name  = '17.03.'
+                    value = 62449
+                    test  = Set
+                }
+                map {
+                    name  = '18.03.'
+                    value = 62450
+                    test  = Set
+                }
+                map {
+                    name  = '19.03.'
+                    value = 62451
+                    test  = Set
+                }
+                map {
+                    name  = '20.03.'
+                    value = 62452
+                    test  = Set
+                }
+                map {
+                    name  = '21.03.'
+                    value = 62453
+                    test  = Set
+                }
+                map {
+                    name  = '22.03.'
+                    value = 62454
+                    test  = Set
+                }
+                map {
+                    name  = '23.03.'
+                    value = 62455
+                    test  = Set
+                }
+                map {
+                    name  = '24.03.'
+                    value = 62456
+                    test  = Set
+                }
+                map {
+                    name  = '25.03.'
+                    value = 62457
+                    test  = Set
+                }
+                map {
+                    name  = '26.03.'
+                    value = 62458
+                    test  = Set
+                }
+                map {
+                    name  = '27.03.'
+                    value = 62459
+                    test  = Set
+                }
+                map {
+                    name  = '28.03.'
+                    value = 62460
+                    test  = Set
+                }
+                map {
+                    name  = '29.03.'
+                    value = 62461
+                    test  = Set
+                }
+                map {
+                    name  = '30.03.'
+                    value = 62462
+                    test  = Set
+                }
+                map {
+                    name  = '31.03.'
+                    value = 62463
+                    test  = Set
+                }
+                map {
+                    name  = '01.04.'
+                    value = 62689
+                    test  = Set
+                }
+                map {
+                    name  = '02.04.'
+                    value = 62690
+                    test  = Set
+                }
+                map {
+                    name  = '03.04.'
+                    value = 62691
+                    test  = Set
+                }
+                map {
+                    name  = '04.04.'
+                    value = 62692
+                    test  = Set
+                }
+                map {
+                    name  = '05.04.'
+                    value = 62693
+                    test  = Set
+                }
+                map {
+                    name  = '06.04.'
+                    value = 62694
+                    test  = Set
+                }
+                map {
+                    name  = '07.04.'
+                    value = 62695
+                    test  = Set
+                }
+                map {
+                    name  = '08.04.'
+                    value = 62696
+                    test  = Set
+                }
+                map {
+                    name  = '09.04.'
+                    value = 62697
+                    test  = Set
+                }
+                map {
+                    name  = '10.04.'
+                    value = 62698
+                    test  = Set
+                }
+                map {
+                    name  = '11.04.'
+                    value = 62699
+                    test  = Set
+                }
+                map {
+                    name  = '12.04.'
+                    value = 62700
+                    test  = Set
+                }
+                map {
+                    name  = '13.04.'
+                    value = 62701
+                    test  = Set
+                }
+                map {
+                    name  = '14.04.'
+                    value = 62702
+                    test  = Set
+                }
+                map {
+                    name  = '15.04.'
+                    value = 62703
+                    test  = Set
+                }
+                map {
+                    name  = '16.04.'
+                    value = 62704
+                    test  = Set
+                }
+                map {
+                    name  = '17.04.'
+                    value = 62705
+                    test  = Set
+                }
+                map {
+                    name  = '18.04.'
+                    value = 62706
+                    test  = Set
+                }
+                map {
+                    name  = '19.04.'
+                    value = 62707
+                    test  = Set
+                }
+                map {
+                    name  = '20.04.'
+                    value = 62708
+                    test  = Set
+                }
+                map {
+                    name  = '21.04.'
+                    value = 62709
+                    test  = Set
+                }
+                map {
+                    name  = '22.04.'
+                    value = 62710
+                    test  = Set
+                }
+                map {
+                    name  = '23.04.'
+                    value = 62711
+                    test  = Set
+                }
+                map {
+                    name  = '24.04.'
+                    value = 62712
+                    test  = Set
+                }
+                map {
+                    name  = '25.04.'
+                    value = 62713
+                    test  = Set
+                }
+                map {
+                    name  = '26.04.'
+                    value = 62714
+                    test  = Set
+                }
+                map {
+                    name  = '27.04.'
+                    value = 62715
+                    test  = Set
+                }
+                map {
+                    name  = '28.04.'
+                    value = 62716
+                    test  = Set
+                }
+                map {
+                    name  = '29.04.'
+                    value = 62717
+                    test  = Set
+                }
+                map {
+                    name  = '30.04.'
+                    value = 62718
+                    test  = Set
+                }
+                map {
+                    name  = '01.05.'
+                    value = 62945
+                    test  = Set
+                }
+                map {
+                    name  = '02.05.'
+                    value = 62946
+                    test  = Set
+                }
+                map {
+                    name  = '03.05.'
+                    value = 62947
+                    test  = Set
+                }
+                map {
+                    name  = '04.05.'
+                    value = 62948
+                    test  = Set
+                }
+                map {
+                    name  = '05.05.'
+                    value = 62949
+                    test  = Set
+                }
+                map {
+                    name  = '06.05.'
+                    value = 62950
+                    test  = Set
+                }
+                map {
+                    name  = '07.05.'
+                    value = 62951
+                    test  = Set
+                }
+                map {
+                    name  = '08.05.'
+                    value = 62952
+                    test  = Set
+                }
+                map {
+                    name  = '09.05.'
+                    value = 62953
+                    test  = Set
+                }
+                map {
+                    name  = '10.05.'
+                    value = 62954
+                    test  = Set
+                }
+                map {
+                    name  = '11.05.'
+                    value = 62955
+                    test  = Set
+                }
+                map {
+                    name  = '12.05.'
+                    value = 62956
+                    test  = Set
+                }
+                map {
+                    name  = '13.05.'
+                    value = 62957
+                    test  = Set
+                }
+                map {
+                    name  = '14.05.'
+                    value = 62958
+                    test  = Set
+                }
+                map {
+                    name  = '15.05.'
+                    value = 62959
+                    test  = Set
+                }
+                map {
+                    name  = '16.05.'
+                    value = 62960
+                    test  = Set
+                }
+                map {
+                    name  = '17.05.'
+                    value = 62961
+                    test  = Set
+                }
+                map {
+                    name  = '18.05.'
+                    value = 62962
+                    test  = Set
+                }
+                map {
+                    name  = '19.05.'
+                    value = 62963
+                    test  = Set
+                }
+                map {
+                    name  = '20.05.'
+                    value = 62964
+                    test  = Set
+                }
+                map {
+                    name  = '21.05.'
+                    value = 62965
+                    test  = Set
+                }
+                map {
+                    name  = '22.05.'
+                    value = 62966
+                    test  = Set
+                }
+                map {
+                    name  = '23.05.'
+                    value = 62967
+                    test  = Set
+                }
+                map {
+                    name  = '24.05.'
+                    value = 62968
+                    test  = Set
+                }
+                map {
+                    name  = '25.05.'
+                    value = 62969
+                    test  = Set
+                }
+                map {
+                    name  = '26.05.'
+                    value = 62970
+                    test  = Set
+                }
+                map {
+                    name  = '27.05.'
+                    value = 62971
+                    test  = Set
+                }
+                map {
+                    name  = '28.05.'
+                    value = 62972
+                    test  = Set
+                }
+                map {
+                    name  = '29.05.'
+                    value = 62973
+                    test  = Set
+                }
+                map {
+                    name  = '30.05.'
+                    value = 62974
+                    test  = Set
+                }
+                map {
+                    name  = '31.05.'
+                    value = 62975
+                    test  = Set
+                }
+                map {
+                    name  = '01.06.'
+                    value = 63201
+                    test  = Set
+                }
+                map {
+                    name  = '02.06.'
+                    value = 63202
+                    test  = Set
+                }
+                map {
+                    name  = '03.06.'
+                    value = 63203
+                    test  = Set
+                }
+                map {
+                    name  = '04.06.'
+                    value = 63204
+                    test  = Set
+                }
+                map {
+                    name  = '05.06.'
+                    value = 63205
+                    test  = Set
+                }
+                map {
+                    name  = '06.06.'
+                    value = 63206
+                    test  = Set
+                }
+                map {
+                    name  = '07.06.'
+                    value = 63207
+                    test  = Set
+                }
+                map {
+                    name  = '08.06.'
+                    value = 63208
+                    test  = Set
+                }
+                map {
+                    name  = '09.06.'
+                    value = 63209
+                    test  = Set
+                }
+                map {
+                    name  = '10.06.'
+                    value = 63210
+                    test  = Set
+                }
+                map {
+                    name  = '11.06.'
+                    value = 63211
+                    test  = Set
+                }
+                map {
+                    name  = '12.06.'
+                    value = 63212
+                    test  = Set
+                }
+                map {
+                    name  = '13.06.'
+                    value = 63213
+                    test  = Set
+                }
+                map {
+                    name  = '14.06.'
+                    value = 63214
+                    test  = Set
+                }
+                map {
+                    name  = '15.06.'
+                    value = 63215
+                    test  = Set
+                }
+                map {
+                    name  = '16.06.'
+                    value = 63216
+                    test  = Set
+                }
+                map {
+                    name  = '17.06.'
+                    value = 63217
+                    test  = Set
+                }
+                map {
+                    name  = '18.06.'
+                    value = 63218
+                    test  = Set
+                }
+                map {
+                    name  = '19.06.'
+                    value = 63219
+                    test  = Set
+                }
+                map {
+                    name  = '20.06.'
+                    value = 63220
+                    test  = Set
+                }
+                map {
+                    name  = '21.06.'
+                    value = 63221
+                    test  = Set
+                }
+                map {
+                    name  = '22.06.'
+                    value = 63222
+                    test  = Set
+                }
+                map {
+                    name  = '23.06.'
+                    value = 63223
+                    test  = Set
+                }
+                map {
+                    name  = '24.06.'
+                    value = 63224
+                    test  = Set
+                }
+                map {
+                    name  = '25.06.'
+                    value = 63225
+                    test  = Set
+                }
+                map {
+                    name  = '26.06.'
+                    value = 63226
+                    test  = Set
+                }
+                map {
+                    name  = '27.06.'
+                    value = 63227
+                    test  = Set
+                }
+                map {
+                    name  = '28.06.'
+                    value = 63228
+                    test  = Set
+                }
+                map {
+                    name  = '29.06.'
+                    value = 63229
+                    test  = Set
+                }
+                map {
+                    name  = '30.06.'
+                    value = 63230
+                    test  = Set
+                }
+                map {
+                    name  = '01.07.'
+                    value = 63457
+                    test  = Set
+                }
+                map {
+                    name  = '02.07.'
+                    value = 63458
+                    test  = Set
+                }
+                map {
+                    name  = '03.07.'
+                    value = 63459
+                    test  = Set
+                }
+                map {
+                    name  = '04.07.'
+                    value = 63460
+                    test  = Set
+                }
+                map {
+                    name  = '05.07.'
+                    value = 63461
+                    test  = Set
+                }
+                map {
+                    name  = '06.07.'
+                    value = 63462
+                    test  = Set
+                }
+                map {
+                    name  = '07.07.'
+                    value = 63463
+                    test  = Set
+                }
+                map {
+                    name  = '08.07.'
+                    value = 63464
+                    test  = Set
+                }
+                map {
+                    name  = '09.07.'
+                    value = 63465
+                    test  = Set
+                }
+                map {
+                    name  = '10.07.'
+                    value = 63466
+                    test  = Set
+                }
+                map {
+                    name  = '11.07.'
+                    value = 63467
+                    test  = Set
+                }
+                map {
+                    name  = '12.07.'
+                    value = 63468
+                    test  = Set
+                }
+                map {
+                    name  = '13.07.'
+                    value = 63469
+                    test  = Set
+                }
+                map {
+                    name  = '14.07.'
+                    value = 63470
+                    test  = Set
+                }
+                map {
+                    name  = '15.07.'
+                    value = 63471
+                    test  = Set
+                }
+                map {
+                    name  = '16.07.'
+                    value = 63472
+                    test  = Set
+                }
+                map {
+                    name  = '17.07.'
+                    value = 63473
+                    test  = Set
+                }
+                map {
+                    name  = '18.07.'
+                    value = 63474
+                    test  = Set
+                }
+                map {
+                    name  = '19.07.'
+                    value = 63475
+                    test  = Set
+                }
+                map {
+                    name  = '20.07.'
+                    value = 63476
+                    test  = Set
+                }
+                map {
+                    name  = '21.07.'
+                    value = 63477
+                    test  = Set
+                }
+                map {
+                    name  = '22.07.'
+                    value = 63478
+                    test  = Set
+                }
+                map {
+                    name  = '23.07.'
+                    value = 63479
+                    test  = Set
+                }
+                map {
+                    name  = '24.07.'
+                    value = 63480
+                    test  = Set
+                }
+                map {
+                    name  = '25.07.'
+                    value = 63481
+                    test  = Set
+                }
+                map {
+                    name  = '26.07.'
+                    value = 63482
+                    test  = Set
+                }
+                map {
+                    name  = '27.07.'
+                    value = 63483
+                    test  = Set
+                }
+                map {
+                    name  = '28.07.'
+                    value = 63484
+                    test  = Set
+                }
+                map {
+                    name  = '29.07.'
+                    value = 63485
+                    test  = Set
+                }
+                map {
+                    name  = '30.07.'
+                    value = 63486
+                    test  = Set
+                }
+                map {
+                    name  = '31.07.'
+                    value = 63487
+                    test  = Set
+                }
+                map {
+                    name  = '01.08.'
+                    value = 63713
+                    test  = Set
+                }
+                map {
+                    name  = '02.08.'
+                    value = 63714
+                    test  = Set
+                }
+                map {
+                    name  = '03.08.'
+                    value = 63715
+                    test  = Set
+                }
+                map {
+                    name  = '04.08.'
+                    value = 63716
+                    test  = Set
+                }
+                map {
+                    name  = '05.08.'
+                    value = 63717
+                    test  = Set
+                }
+                map {
+                    name  = '06.08.'
+                    value = 63718
+                    test  = Set
+                }
+                map {
+                    name  = '07.08.'
+                    value = 63719
+                    test  = Set
+                }
+                map {
+                    name  = '08.08.'
+                    value = 63720
+                    test  = Set
+                }
+                map {
+                    name  = '09.08.'
+                    value = 63721
+                    test  = Set
+                }
+                map {
+                    name  = '10.08.'
+                    value = 63722
+                    test  = Set
+                }
+                map {
+                    name  = '11.08.'
+                    value = 63723
+                    test  = Set
+                }
+                map {
+                    name  = '12.08.'
+                    value = 63724
+                    test  = Set
+                }
+                map {
+                    name  = '13.08.'
+                    value = 63725
+                    test  = Set
+                }
+                map {
+                    name  = '14.08.'
+                    value = 63726
+                    test  = Set
+                }
+                map {
+                    name  = '15.08.'
+                    value = 63727
+                    test  = Set
+                }
+                map {
+                    name  = '16.08.'
+                    value = 63728
+                    test  = Set
+                }
+                map {
+                    name  = '17.08.'
+                    value = 63729
+                    test  = Set
+                }
+                map {
+                    name  = '18.08.'
+                    value = 63730
+                    test  = Set
+                }
+                map {
+                    name  = '19.08.'
+                    value = 63731
+                    test  = Set
+                }
+                map {
+                    name  = '20.08.'
+                    value = 63732
+                    test  = Set
+                }
+                map {
+                    name  = '21.08.'
+                    value = 63733
+                    test  = Set
+                }
+                map {
+                    name  = '22.08.'
+                    value = 63734
+                    test  = Set
+                }
+                map {
+                    name  = '23.08.'
+                    value = 63735
+                    test  = Set
+                }
+                map {
+                    name  = '24.08.'
+                    value = 63736
+                    test  = Set
+                }
+                map {
+                    name  = '25.08.'
+                    value = 63737
+                    test  = Set
+                }
+                map {
+                    name  = '26.08.'
+                    value = 63738
+                    test  = Set
+                }
+                map {
+                    name  = '27.08.'
+                    value = 63739
+                    test  = Set
+                }
+                map {
+                    name  = '28.08.'
+                    value = 63740
+                    test  = Set
+                }
+                map {
+                    name  = '29.08.'
+                    value = 63741
+                    test  = Set
+                }
+                map {
+                    name  = '30.08.'
+                    value = 63742
+                    test  = Set
+                }
+                map {
+                    name  = '31.08.'
+                    value = 63743
+                    test  = Set
+                }
+                map {
+                    name  = '01.09.'
+                    value = 63969
+                    test  = Set
+                }
+                map {
+                    name  = '02.09.'
+                    value = 63970
+                    test  = Set
+                }
+                map {
+                    name  = '03.09.'
+                    value = 63971
+                    test  = Set
+                }
+                map {
+                    name  = '04.09.'
+                    value = 63972
+                    test  = Set
+                }
+                map {
+                    name  = '05.09.'
+                    value = 63973
+                    test  = Set
+                }
+                map {
+                    name  = '06.09.'
+                    value = 63974
+                    test  = Set
+                }
+                map {
+                    name  = '07.09.'
+                    value = 63975
+                    test  = Set
+                }
+                map {
+                    name  = '08.09.'
+                    value = 63976
+                    test  = Set
+                }
+                map {
+                    name  = '09.09.'
+                    value = 63977
+                    test  = Set
+                }
+                map {
+                    name  = '10.09.'
+                    value = 63978
+                    test  = Set
+                }
+                map {
+                    name  = '11.09.'
+                    value = 63979
+                    test  = Set
+                }
+                map {
+                    name  = '12.09.'
+                    value = 63980
+                    test  = Set
+                }
+                map {
+                    name  = '13.09.'
+                    value = 63981
+                    test  = Set
+                }
+                map {
+                    name  = '14.09.'
+                    value = 63982
+                    test  = Set
+                }
+                map {
+                    name  = '15.09.'
+                    value = 63983
+                    test  = Set
+                }
+                map {
+                    name  = '16.09.'
+                    value = 63984
+                    test  = Set
+                }
+                map {
+                    name  = '17.09.'
+                    value = 63985
+                    test  = Set
+                }
+                map {
+                    name  = '18.09.'
+                    value = 63986
+                    test  = Set
+                }
+                map {
+                    name  = '19.09.'
+                    value = 63987
+                    test  = Set
+                }
+                map {
+                    name  = '20.09.'
+                    value = 63988
+                    test  = Set
+                }
+                map {
+                    name  = '21.09.'
+                    value = 63989
+                    test  = Set
+                }
+                map {
+                    name  = '22.09.'
+                    value = 63990
+                    test  = Set
+                }
+                map {
+                    name  = '23.09.'
+                    value = 63991
+                    test  = Set
+                }
+                map {
+                    name  = '24.09.'
+                    value = 63992
+                    test  = Set
+                }
+                map {
+                    name  = '25.09.'
+                    value = 63993
+                    test  = Set
+                }
+                map {
+                    name  = '26.09.'
+                    value = 63994
+                    test  = Set
+                }
+                map {
+                    name  = '27.09.'
+                    value = 63995
+                    test  = Set
+                }
+                map {
+                    name  = '28.09.'
+                    value = 63996
+                    test  = Set
+                }
+                map {
+                    name  = '29.09.'
+                    value = 63997
+                    test  = Set
+                }
+                map {
+                    name  = '30.09.'
+                    value = 63998
+                    test  = Set
+                }
+                map {
+                    name  = '01.10.'
+                    value = 64225
+                    test  = Set
+                }
+                map {
+                    name  = '02.10.'
+                    value = 64226
+                    test  = Set
+                }
+                map {
+                    name  = '03.10.'
+                    value = 64227
+                    test  = Set
+                }
+                map {
+                    name  = '04.10.'
+                    value = 64228
+                    test  = Set
+                }
+                map {
+                    name  = '05.10.'
+                    value = 64229
+                    test  = Set
+                }
+                map {
+                    name  = '06.10.'
+                    value = 64230
+                    test  = Set
+                }
+                map {
+                    name  = '07.10.'
+                    value = 64231
+                    test  = Set
+                }
+                map {
+                    name  = '08.10.'
+                    value = 64232
+                    test  = Set
+                }
+                map {
+                    name  = '09.10.'
+                    value = 64233
+                    test  = Set
+                }
+                map {
+                    name  = '10.10.'
+                    value = 64234
+                    test  = Set
+                }
+                map {
+                    name  = '11.10.'
+                    value = 64235
+                    test  = Set
+                }
+                map {
+                    name  = '12.10.'
+                    value = 64236
+                    test  = Set
+                }
+                map {
+                    name  = '13.10.'
+                    value = 64237
+                    test  = Set
+                }
+                map {
+                    name  = '14.10.'
+                    value = 64238
+                    test  = Set
+                }
+                map {
+                    name  = '15.10.'
+                    value = 64239
+                    test  = Set
+                }
+                map {
+                    name  = '16.10.'
+                    value = 64240
+                    test  = Set
+                }
+                map {
+                    name  = '17.10.'
+                    value = 64241
+                    test  = Set
+                }
+                map {
+                    name  = '18.10.'
+                    value = 64242
+                    test  = Set
+                }
+                map {
+                    name  = '19.10.'
+                    value = 64243
+                    test  = Set
+                }
+                map {
+                    name  = '20.10.'
+                    value = 64244
+                    test  = Set
+                }
+                map {
+                    name  = '21.10.'
+                    value = 64245
+                    test  = Set
+                }
+                map {
+                    name  = '22.10.'
+                    value = 64246
+                    test  = Set
+                }
+                map {
+                    name  = '23.10.'
+                    value = 64247
+                    test  = Set
+                }
+                map {
+                    name  = '24.10.'
+                    value = 64248
+                    test  = Set
+                }
+                map {
+                    name  = '25.10.'
+                    value = 64249
+                    test  = Set
+                }
+                map {
+                    name  = '26.10.'
+                    value = 64250
+                    test  = Set
+                }
+                map {
+                    name  = '27.10.'
+                    value = 64251
+                    test  = Set
+                }
+                map {
+                    name  = '28.10.'
+                    value = 64252
+                    test  = Set
+                }
+                map {
+                    name  = '29.10.'
+                    value = 64253
+                    test  = Set
+                }
+                map {
+                    name  = '30.10.'
+                    value = 64254
+                    test  = Set
+                }
+                map {
+                    name  = '31.10.'
+                    value = 64255
+                    test  = Set
+                }
+                map {
+                    name  = '01.11.'
+                    value = 64481
+                    test  = Set
+                }
+                map {
+                    name  = '02.11.'
+                    value = 64482
+                    test  = Set
+                }
+                map {
+                    name  = '03.11.'
+                    value = 64483
+                    test  = Set
+                }
+                map {
+                    name  = '04.11.'
+                    value = 64484
+                    test  = Set
+                }
+                map {
+                    name  = '05.11.'
+                    value = 64485
+                    test  = Set
+                }
+                map {
+                    name  = '06.11.'
+                    value = 64486
+                    test  = Set
+                }
+                map {
+                    name  = '07.11.'
+                    value = 64487
+                    test  = Set
+                }
+                map {
+                    name  = '08.11.'
+                    value = 64488
+                    test  = Set
+                }
+                map {
+                    name  = '09.11.'
+                    value = 64489
+                    test  = Set
+                }
+                map {
+                    name  = '10.11.'
+                    value = 64490
+                    test  = Set
+                }
+                map {
+                    name  = '11.11.'
+                    value = 64491
+                    test  = Set
+                }
+                map {
+                    name  = '12.11.'
+                    value = 64492
+                    test  = Set
+                }
+                map {
+                    name  = '13.11.'
+                    value = 64493
+                    test  = Set
+                }
+                map {
+                    name  = '14.11.'
+                    value = 64494
+                    test  = Set
+                }
+                map {
+                    name  = '15.11.'
+                    value = 64495
+                    test  = Set
+                }
+                map {
+                    name  = '16.11.'
+                    value = 64496
+                    test  = Set
+                }
+                map {
+                    name  = '17.11.'
+                    value = 64497
+                    test  = Set
+                }
+                map {
+                    name  = '18.11.'
+                    value = 64498
+                    test  = Set
+                }
+                map {
+                    name  = '19.11.'
+                    value = 64499
+                    test  = Set
+                }
+                map {
+                    name  = '20.11.'
+                    value = 64500
+                    test  = Set
+                }
+                map {
+                    name  = '21.11.'
+                    value = 64501
+                    test  = Set
+                }
+                map {
+                    name  = '22.11.'
+                    value = 64502
+                    test  = Set
+                }
+                map {
+                    name  = '23.11.'
+                    value = 64503
+                    test  = Set
+                }
+                map {
+                    name  = '24.11.'
+                    value = 64504
+                    test  = Set
+                }
+                map {
+                    name  = '25.11.'
+                    value = 64505
+                    test  = Set
+                }
+                map {
+                    name  = '26.11.'
+                    value = 64506
+                    test  = Set
+                }
+                map {
+                    name  = '27.11.'
+                    value = 64507
+                    test  = Set
+                }
+                map {
+                    name  = '28.11.'
+                    value = 64508
+                    test  = Set
+                }
+                map {
+                    name  = '29.11.'
+                    value = 64509
+                    test  = Set
+                }
+                map {
+                    name  = '30.11.'
+                    value = 64510
+                    test  = Set
+                }
+                map {
+                    name  = '01.12.'
+                    value = 64737
+                    test  = Set
+                }
+                map {
+                    name  = '02.12.'
+                    value = 64738
+                    test  = Set
+                }
+                map {
+                    name  = '03.12.'
+                    value = 64739
+                    test  = Set
+                }
+                map {
+                    name  = '04.12.'
+                    value = 64740
+                    test  = Set
+                }
+                map {
+                    name  = '05.12.'
+                    value = 64741
+                    test  = Set
+                }
+                map {
+                    name  = '06.12.'
+                    value = 64742
+                    test  = Set
+                }
+                map {
+                    name  = '07.12.'
+                    value = 64743
+                    test  = Set
+                }
+                map {
+                    name  = '08.12.'
+                    value = 64744
+                    test  = Set
+                }
+                map {
+                    name  = '09.12.'
+                    value = 64745
+                    test  = Set
+                }
+                map {
+                    name  = '10.12.'
+                    value = 64746
+                    test  = Set
+                }
+                map {
+                    name  = '11.12.'
+                    value = 64747
+                    test  = Set
+                }
+                map {
+                    name  = '12.12.'
+                    value = 64748
+                    test  = Set
+                }
+                map {
+                    name  = '13.12.'
+                    value = 64749
+                    test  = Set
+                }
+                map {
+                    name  = '14.12.'
+                    value = 64750
+                    test  = Set
+                }
+                map {
+                    name  = '15.12.'
+                    value = 64751
+                    test  = Set
+                }
+                map {
+                    name  = '16.12.'
+                    value = 64752
+                    test  = Set
+                }
+                map {
+                    name  = '17.12.'
+                    value = 64753
+                    test  = Set
+                }
+                map {
+                    name  = '18.12.'
+                    value = 64754
+                    test  = Set
+                }
+                map {
+                    name  = '19.12.'
+                    value = 64755
+                    test  = Set
+                }
+                map {
+                    name  = '20.12.'
+                    value = 64756
+                    test  = Set
+                }
+                map {
+                    name  = '21.12.'
+                    value = 64757
+                    test  = Set
+                }
+                map {
+                    name  = '22.12.'
+                    value = 64758
+                    test  = Set
+                }
+                map {
+                    name  = '23.12.'
+                    value = 64759
+                    test  = Set
+                }
+                map {
+                    name  = '24.12.'
+                    value = 64760
+                    test  = Set
+                }
+                map {
+                    name  = '25.12.'
+                    value = 64761
+                    test  = Set
+                }
+                map {
+                    name  = '26.12.'
+                    value = 64762
+                    test  = Set
+                }
+                map {
+                    name  = '27.12.'
+                    value = 64763
+                    test  = Set
+                }
+                map {
+                    name  = '28.12.'
+                    value = 64764
+                    test  = Set
+                }
+                map {
+                    name  = '29.12.'
+                    value = 64765
+                    test  = Set
+                }
+                map {
+                    name  = '30.12.'
+                    value = 64766
+                    test  = Set
+                }
+                map {
+                    name  = '31.12.'
+                    value = 64767
+                    test  = Set
+                }
+            }
+        }
+        field {
+            name           = consumption_at_set_date
+            quantity       = HCA
+            info           = 'Heat cost allocation stored at the most recent set day.'
+            vif_scaling    = Auto
+            dif_signedness = Signed
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                storage_nr       = 1
+            }
+        }
+        field {
+            name         = base
+            quantity     = PointInTime
+            info         = 'Base date of the monthly HCA compact profile, storage 48.'
+            display_unit = date
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                storage_nr       = 48
+            }
+        }
+        field {
+            name     = base
+            quantity = HCA
+            info     = 'Base HCA value of the monthly compact profile, storage 48.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                storage_nr       = 48
+            }
+        }
+        field {
+            name     = history_01
+            quantity = HCA
+            info     = 'Monthly HCA history slot 1 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 49
+            }
+        }
+        field {
+            name     = history_01_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 1 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 49
+            }
+        }
+        field {
+            name     = history_02
+            quantity = HCA
+            info     = 'Monthly HCA history slot 2 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 50
+            }
+        }
+        field {
+            name     = history_02_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 2 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 50
+            }
+        }
+        field {
+            name     = history_03
+            quantity = HCA
+            info     = 'Monthly HCA history slot 3 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 51
+            }
+        }
+        field {
+            name     = history_03_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 3 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 51
+            }
+        }
+        field {
+            name     = history_04
+            quantity = HCA
+            info     = 'Monthly HCA history slot 4 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 52
+            }
+        }
+        field {
+            name     = history_04_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 4 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 52
+            }
+        }
+        field {
+            name     = history_05
+            quantity = HCA
+            info     = 'Monthly HCA history slot 5 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 53
+            }
+        }
+        field {
+            name     = history_05_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 5 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 53
+            }
+        }
+        field {
+            name     = history_06
+            quantity = HCA
+            info     = 'Monthly HCA history slot 6 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 54
+            }
+        }
+        field {
+            name     = history_06_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 6 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 54
+            }
+        }
+        field {
+            name     = history_07
+            quantity = HCA
+            info     = 'Monthly HCA history slot 7 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 55
+            }
+        }
+        field {
+            name     = history_07_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 7 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 55
+            }
+        }
+        field {
+            name     = history_08
+            quantity = HCA
+            info     = 'Monthly HCA history slot 8 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 56
+            }
+        }
+        field {
+            name     = history_08_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 8 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 56
+            }
+        }
+        field {
+            name     = history_09
+            quantity = HCA
+            info     = 'Monthly HCA history slot 9 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 57
+            }
+        }
+        field {
+            name     = history_09_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 9 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 57
+            }
+        }
+        field {
+            name     = history_10
+            quantity = HCA
+            info     = 'Monthly HCA history slot 10 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 58
+            }
+        }
+        field {
+            name     = history_10_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 10 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 58
+            }
+        }
+        field {
+            name     = history_11
+            quantity = HCA
+            info     = 'Monthly HCA history slot 11 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 59
+            }
+        }
+        field {
+            name     = history_11_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 11 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 59
+            }
+        }
+        field {
+            name     = history_12
+            quantity = HCA
+            info     = 'Monthly HCA history slot 12 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 60
+            }
+        }
+        field {
+            name     = history_12_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 12 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 60
+            }
+        }
+        field {
+            name     = history_13
+            quantity = HCA
+            info     = 'Monthly HCA history slot 13 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 61
+            }
+        }
+        field {
+            name     = history_13_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 13 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 61
+            }
+        }
+        field {
+            name     = history_14
+            quantity = HCA
+            info     = 'Monthly HCA history slot 14 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 62
+            }
+        }
+        field {
+            name     = history_14_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 14 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 62
+            }
+        }
+        field {
+            name     = history_15
+            quantity = HCA
+            info     = 'Monthly HCA history slot 15 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 63
+            }
+        }
+        field {
+            name     = history_15_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 15 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 63
+            }
+        }
+        field {
+            name     = history_16
+            quantity = HCA
+            info     = 'Monthly HCA history slot 16 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 64
+            }
+        }
+        field {
+            name     = history_16_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 16 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 64
+            }
+        }
+        field {
+            name     = history_17
+            quantity = HCA
+            info     = 'Monthly HCA history slot 17 of 17. This is not the current yearly counter.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = HeatCostAllocation
+                add_combinable   = Synthetic
+                storage_nr       = 65
+            }
+        }
+        field {
+            name     = history_17_date
+            quantity = Text
+            info     = 'Calendar date of monthly HCA history slot 17 of 17.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                add_combinable   = Synthetic
+                storage_nr       = 65
+            }
+        }
+        field {
+            name           = current_temp
+            quantity       = Temperature
+            info           = 'The current temperature of the heating element.'
+            vif_scaling    = Auto
+            dif_signedness = Signed
+            match {
+                measurement_type = Instantaneous
+                vif_range        = FlowTemperature
+            }
+        }
+        field {
+            name           = current_room_temp
+            quantity       = Temperature
+            info           = 'The current room temperature.'
+            vif_scaling    = Auto
+            dif_signedness = Signed
+            match {
+                measurement_type = Instantaneous
+                vif_range        = ExternalTemperature
+            }
+        }
+        field {
+            name           = max_temp
+            quantity       = Temperature
+            info           = 'The maximum temperature so far during this billing period.'
+            vif_scaling    = Auto
+            dif_signedness = Signed
+            match {
+                measurement_type = Maximum
+                vif_range        = FlowTemperature
+            }
+        }
+        field {
+            name           = max_temp_previous_period
+            quantity       = Temperature
+            info           = 'The maximum temperature during the previous billing period.'
+            vif_scaling    = Auto
+            dif_signedness = Signed
+            match {
+                measurement_type = Maximum
+                vif_range        = FlowTemperature
+                storage_nr       = 1
+            }
+        }
+        field {
+            name         = device
+            quantity     = PointInTime
+            info         = 'Date and time when the meter sent the telegram.'
+            display_unit = datetime
+            match {
+                measurement_type = Instantaneous
+                vif_range        = DateTime
+            }
+        }
+    }
+    tests {
+        test {
+            comment  = 'Upstream public telegram. Set day bytes E1 F7 are day 1, month 7, year code 127. Compact profile in this telegram is 17 zero slots after base date 2019-05-01. SJV sample telegrams are not included here.'
+            args     = 'MyHeatCoster sontex868 27282728 NOKEY'
+            telegram = AF46EE4D2827282716087A80000000_046D040A9F2A036E770000426CE1F7436E660000525900008288016C61258388016E0000008D8801EE1E3533FE00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005FF2D0000803F8520FF2D0000803F0259AD0A0265D8041259AD0A8310FD3100000082106C01018110FD610082206C9F2A0BFD0F01030102FF2C000002FD66AC08
+            json     = '{"_":"telegram","media":"heat cost allocation","driver":"sontex868","name":"MyHeatCoster","id":"27282728","current_consumption_hca":119,"set_date":"01.07.","consumption_at_set_date_hca":102,"current_temp_c":27.33,"current_room_temp_c":12.4,"max_temp_c":27.33,"max_temp_previous_period_c":0,"device_datetime":"2020-10-31 10:04","base_date":"2019-05-01","base_hca":0,"history_01_hca":0,"history_01_date":"2019-06-01","history_02_hca":0,"history_02_date":"2019-07-01","history_03_hca":0,"history_03_date":"2019-08-01","history_04_hca":0,"history_04_date":"2019-09-01","history_05_hca":0,"history_05_date":"2019-10-01","history_06_hca":0,"history_06_date":"2019-11-01","history_07_hca":0,"history_07_date":"2019-12-01","history_08_hca":0,"history_08_date":"2020-01-01","history_09_hca":0,"history_09_date":"2020-02-01","history_10_hca":0,"history_10_date":"2020-03-01","history_11_hca":0,"history_11_date":"2020-04-01","history_12_hca":0,"history_12_date":"2020-05-01","history_13_hca":0,"history_13_date":"2020-06-01","history_14_hca":0,"history_14_date":"2020-07-01","history_15_hca":0,"history_15_date":"2020-08-01","history_16_hca":0,"history_16_date":"2020-09-01","history_17_hca":0,"history_17_date":"2020-10-01","set_day_counter":1,"set_month_counter":7,"set_year_code_counter":127,"set_day_repeats_yearly_counter":1,"timestamp":"1111-11-11T11:11:11Z"}'
+            fields   = 'MyHeatCoster;27282728;119;01.07.;102;2019-05-01;0;0;2019-06-01;0;2019-07-01;0;2019-08-01;0;2019-09-01;0;2019-10-01;0;2019-11-01;0;2019-12-01;0;2020-01-01;0;2020-02-01;0;2020-03-01;0;2020-04-01;0;2020-05-01;0;2020-06-01;0;2020-07-01;0;2020-08-01;0;2020-09-01;0;2020-10-01;1111-11-11 11:11.11'
+        }
+    }
+}

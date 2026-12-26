@@ -17,7 +17,7 @@ case "${1:-}" in
     "") ;;
     --help)
         printf '%s\n' "Usage: ./scripts/init.sh" \
-            "Creates the directory layout under ${BASE_DIR} and copies secret-free stack files, including postgresql/."
+            "Creates the directory layout under ${BASE_DIR} and copies secret-free stack files, including postgresql/, backup/ and wmbusmeters/."
         exit 0
         ;;
     *) fail "Unknown option: $1" ;;

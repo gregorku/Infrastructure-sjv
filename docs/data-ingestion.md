@@ -929,7 +929,7 @@ Každé měřidlo má v každém okamžiku právě jeden přiřazený stream (`m
 
 ## Dekódování
 
-Stav 26. 12. 2026: základní wmbusmeters **3.1.1** je laboratorně ověřený. Vlastní úpravy driveru `sontex868` jsou rozpracované. Runtime decode worker **NEIMPLEMENTOVÁNO**. Žádný dekódovací provoz není nasazený. Cesta příjmu končí `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue`. Laboratorní výsledky, CRC, Sontex profil, datum bez roku a požadované úpravy ovladače: [wmbusmeters-sontex.md](wmbusmeters-sontex.md).
+Stav 26. 12. 2026: základní wmbusmeters **3.1.1** je laboratorně ověřený. Zdrojový driver `sontex868` a build context vlastního image jsou v repozitáři. Vlastní image není sestavený ani ověřený. Runtime decode worker **NEIMPLEMENTOVÁNO**. Žádný dekódovací provoz není nasazený. Cesta příjmu končí `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue`. Laboratorní výsledky, CRC, Sontex profil, Set day a sestavení image: [wmbusmeters-sontex.md](wmbusmeters-sontex.md).
 
 - Worker bere `decode_queue` přes `FOR UPDATE SKIP LOCKED` a volá zafixovaný `wmbusmeters` jako podproces s hex telegramem, driverem a klíčem z dešifrovaného úložiště. Výstup je JSON. Řádek fronty vložil přijímající proces. Worker ho po vyčerpání pokusů smaže.
 - AES klíč se získá z `meters.aes_key_enc` prostřednictvím `sjv_keys.decrypt_meter_key` pouze v paměti workeru. Do wmbusmeters se předává přes stdin v paměti. Klíč nesmí být v argumentech příkazové řádky, souborech, tmpfs, `.env`, Compose, logu ani firmwaru. ESP32 klíč neobsahuje a telegram nedešifruje.

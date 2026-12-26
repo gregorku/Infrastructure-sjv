@@ -87,7 +87,7 @@ else
 fi
 
 # Only files without secrets are copied from Git into the stack directory.
-# postgresql/, backup/ and the collector sources are image build contexts.
+# postgresql/, backup/, wmbusmeters/ and the collector sources are image build contexts.
 # Database files stay in DATA_DIR. Collector tests and Alembic stay out of the stack.
 readonly DEPLOY_ITEMS=(
     .env.example
@@ -96,6 +96,7 @@ readonly DEPLOY_ITEMS=(
     configs
     postgresql
     backup
+    wmbusmeters
     app/collector
     app/backend/pyproject.toml
     app/backend/uv.lock

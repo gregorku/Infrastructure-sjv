@@ -1,25 +1,36 @@
 ###############################################################################
 #
-# Future wmbusmeters decode tool. Included by compose.yml so the stack copy
-# carries the fragment. This file does not define a runnable service.
+# Optional wmbusmeters definition. Included by compose.yml so the stack copy
+# carries the fragment. Include does not start a container.
 #
-# The custom sontex868 image is not built yet. This repository has no
-# Dockerfile and no build context for that image. The official laboratory
-# image wmbusmeters/wmbusmeters:release-3.1.1 is not the final image of the
-# modified driver and is not referenced here as a service image.
+# The service image is the custom SJV image
+# infrastructure-sjv/wmbusmeters:3.1.1-sontex868.
+# That image is not built by Compose and is not built by deploy.sh.
+# The official image wmbusmeters/wmbusmeters:release-3.1.1 is not this service.
 #
-# deploy.sh does not start a wmbusmeters service. Include does not start
-# containers. This fragment is not the decode worker.
+# The service stays behind profile wmbusmeters, publishes no port and is not
+# started by deploy.sh. It is not the decode worker.
+# Build context after stack sync: /docker-data/stacks/infrastructure-sjv/wmbusmeters
 # Laboratory record: docs/wmbusmeters-sontex.md
 #
 ###############################################################################
 
-# Compose ignores this extension field for container startup.
-# A real optional profile may be added only after the custom image exists.
-x-sjv-wmbusmeters-future:
-  status: custom-image-not-built
-  required_version: "3.1.1"
-  future_profile: wmbusmeters
-  publishes_ports: false
-  started_by_deploy: false
-  decode_worker: false
+services:
+  sjv-wmbusmeters:
+    profiles:
+      - wmbusmeters
+    image: infrastructure-sjv/wmbusmeters:3.1.1-sontex868
+    pull_policy: never
+    container_name: sjv-wmbusmeters
+    hostname: sjv-wmbusmeters
+    restart: "no"
+    init: true
+    user: "10003:10003"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    network_mode: none
+    entrypoint: ["/usr/bin/wmbusmeters"]
+    command: ["--help"]

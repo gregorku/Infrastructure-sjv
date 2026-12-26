@@ -1,0 +1,24 @@
+# Pinned inputs for infrastructure-sjv/wmbusmeters:3.1.1-sontex868.
+# These values are version pins and source hashes. They are not an image digest.
+# The custom image has not been built.
+#
+# Download pins are the archive URLs and SHA256 values. The build checks those
+# hashes. Commits below identify the same file trees as those archives; they
+# are not a second download source.
+
+WMBUSMETERS_VERSION=3.1.1
+WMBUSMETERS_PACKAGE_VERSION=3.1.1-1
+WMBUSMETERS_COMMIT=80ea82184569412d53060037ed8e9bd3af1b6b05
+WMBUSMETERS_SOURCE_URL=https://deb.debian.org/debian/pool/main/w/wmbusmeters/wmbusmeters_3.1.1.orig.tar.xz
+WMBUSMETERS_SOURCE_SHA256=dca98b31254fd5f47f9bb661c7a311f3327af6947ce7e5d3ee509dafdb5bddbc
+WMBUSMETERS_SOURCE_DATE_EPOCH=1793430473
+
+XMQ_TAG=4.2.0
+XMQ_REPORTED_VERSION=4.1.0-modified
+XMQ_COMMIT=221d1c2bcd41cb3c29e771dc55af0a77d0b9d41f
+XMQ_SOURCE_URL=https://github.com/libxmq/xmq/archive/refs/tags/4.2.0.tar.gz
+XMQ_SOURCE_SHA256=a8fa90f53611a168ee3052c49f4c4b241481fd35c72fe04fd9d925b102ca91ee
+
+# Single digest source for the Debian base image. Dockerfile has no second copy.
+BASE_IMAGE=docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+IMAGE_NAME=infrastructure-sjv/wmbusmeters:3.1.1-sontex868

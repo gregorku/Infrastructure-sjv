@@ -3,11 +3,11 @@
 # Infrastructure-sjv
 #
 # Traefik, CrowdSec, the Restic client, PostgreSQL, Mosquitto, the MQTT
-# collector definition and the future wmbusmeters fragment.
+# collector definition and the optional wmbusmeters fragment.
 # This file does not start containers by itself.
 # deploy.sh starts only Traefik, CrowdSec and the backup client.
-# The wmbusmeters fragment defines no runnable service: the custom image
-# is not built yet. Include does not start a decode worker.
+# The wmbusmeters fragment names the custom image and does not build it.
+# Include does not start wmbusmeters and does not start a decode worker.
 #
 ###############################################################################
 
