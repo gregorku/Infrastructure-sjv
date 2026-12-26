@@ -1,10 +1,10 @@
 # Další kroky
 
-Priorita vychází z **aktuálního stavu** (Alembic head kódu i živé testovací databáze `sjv` `0033_meter_registry_api` PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS 26. 12. 2026; předchozí živá revize `0032_building_entrances`; izolované ověření headu 0032 22. 12. 2026 zůstává historické; historická živá revize 20. 12. 2026 byla `0031_ingest_rejections_mqtt_delivery`, N2 restore test 20. 12. 2026 HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS, run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`, při tom běhu živý cluster 92 uživatelských tabulek, stanza `sjv` vytvořená a kontrola úspěšná, WAL archivace úspěšná, lokální příprava a full backup 20. 12. 2026 doložené, starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` doložené, `restic check` PASS 1116/1116 a `pgbackrest --stanza=sjv --repo=1 verify` PASS jako PROVOZNĚ OVĚŘENO, obnova celého Restic snapshotu do izolovaného prostředí otevřená, Mosquitto + veřejný MQTT/TLS healthcheck K4 hotové, izolované ověření headu 0032 22. 12. 2026, historické izolované schema testy 19. 12. 2026 na headu 0031, E3 Application ACK publish IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 20. 12. 2026, collector v Compose includovaný a nenasazený, ESP/E2E telegramy neověřeny, N1 diagnostika 15. 12. 2026 doložená, připravený T3S3 s CRC telegramy), ne z původního fázového plánu 1:1.
+Priorita vychází z aktuálního stavu v [project-state.md](project-state.md), ne z původního fázového plánu 1:1. Aktuální pořadí etapy A je v oddílu **Nejbližší úkoly**.
 Aktuální VPS `sjv-monitoring` je **testovací** prostředí ([R42](decisions.md)). Veřejný MQTT hostname `sjv-mqtt.serveftp.org` popisuje aktuální runtime, ne produkční server.
 Shrnutí: [project-state.md](project-state.md) · milníky: [session-log.md](session-log.md) · datový kontrakt: [data-contract.md](data-contract.md).
 
-**Dlouhodobé etapy (potvrzeno 20. 12. 2026):** **A** dokončení datové části na testovacím VPS (probíhá, není dokončená: schéma 0033 je na živé testovací DB; databázová podpora registru existuje; provozní registrace měřidel, decode worker souběžně s důvěryhodným časem `device_boots`, odečty, denní historie, údržba, provozní E2E, zálohy a obnova, dokumentace zůstávají) → **B** odstranění testovacího projektu a čistá instalace (neprovedeno) → **C** samostatný provozní VPS se samostatným schválením, bez přenosu testovacích dat (neprovedeno) → **D** webová administrace nad ověřenou datovou částí; UI až po etapě C (nezačalo). Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad). Izolované testy se nezaměňují za provozní ověření celého sběrového řetězce. Úspěšný test na VPS není povolením produkčního spuštění. Web se teď neimplementuje.
+**Dlouhodobé etapy (potvrzeno 20. 12. 2026):** **A** dokončení datové části na testovacím VPS (probíhá, není dokončená; pořadí je v **Nejbližší úkoly**) → **B** odstranění testovacího projektu a čistá instalace (neprovedeno) → **C** samostatný provozní VPS se samostatným schválením, bez přenosu testovacích dat (neprovedeno) → **D** webová administrace nad ověřenou datovou částí; UI až po etapě C (nezačalo). Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad). Izolované testy se nezaměňují za provozní ověření celého sběrového řetězce. Úspěšný test na VPS není povolením produkčního spuštění.
 
 **Testovací data (rozhodnutí 20. 12. 2026):** data vzniklá v etapě A jsou výhradně testovací. Testovací databáze se do produkce nepřenáší. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí). Termín R33 1. 1. 2027 se tím nemění; jeho vztah k dokončení etap A a B zůstává otevřený.
 
@@ -33,21 +33,19 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 
 ## E2.2.8 — Migrace 0033
 
-- **Stav:** **IMPLEMENTOVÁNO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS 26. 12. 2026**.
-- **Hotovo:** živá DB `sjv` je na `0033_meter_registry_api`. Předchozí revize byla `0032_building_entrances`. Databázová podpora registru, knihovna `sjv_registry` ve zdrojovém kódu.
-- **Doloženo:** Alembic revision; funkce zámku; `EXECUTE` pro `sjv_api`; index; AES granty `INSERT`/`SELECT` podle evidence v [project-state.md](project-state.md).
-- **Není:** provozní CLI; administrátorské UI; import měřidel; provozní registrace; kompletní integrační ověření operací registru; doložené ověření, že `sjv_collector` nemá registrační oprávnění.
+- **Stav:** evidence ověření je v [project-state.md](project-state.md). Zbývající práce registrace je bod 1 v **Nejbližší úkoly**.
+- **Hotovo v kódu:** `0033_meter_registry_api`, knihovna `sjv_registry`.
 
 ## E2.2.7 — Migrace 0032
 
-- **Stav:** **historicky IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026**. Před migrací 0033 byla živá DB na této revizi. Aktuální head je `0033_meter_registry_api`.
+- **Stav:** **historicky IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026**. Před migrací 0033 byla živá DB na této revizi.
 - **Hotovo v kódu:** `0032_building_entrances`, vchody, mapování bytů, testy `building_entrances_migration_tests.py`.
 - **Doloženo:** `PASS alembic head 0032_building_entrances`; `sjv_repeat`; izolovaný ingest migration test na dvou prázdných databázích; `TARGET_MODEL_TESTS_OK`.
 - **Není:** aplikační mapování, nasazení. Historicky 22. 12. 2026 nebyla provozní migrace živé DB doložená.
 
 ## E2.2.6 — Migrace 0031
 
-- **Stav:** **historicky HOTOVO · IZOLOVANĚ OVĚŘENO** na tehdejším headu. Aktuální head kódu i živé DB je `0033_meter_registry_api`.
+- **Stav:** **historicky HOTOVO · IZOLOVANĚ OVĚŘENO** na tehdejším headu.
 - **Hotovo v kódu:** `0031_ingest_rejections_mqtt_delivery`, SQLAlchemy index, testy, dokumentace.
 
 ## E2.3 — MQTT rejection writer
@@ -77,19 +75,17 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 
 ## Nejbližší úkoly
 
-Pořadí v rámci etapy A po dokončení N2 20. 12. 2026. Izolovaný PASS **není** provozní dokončení. Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená.
+Jediné aktuální pořadí etapy A:
 
-Aktuální pořadí etapy A po migraci živé DB na 0033:
+1. **Registrace měřidel** — aplikační funkce a databázová oprávnění izolovaně ověřené; provozní CLI, import a provozní registrace otevřené.
+2. **Decode worker a důvěryhodný čas `device_boots`** — souběžně. Decode worker: **NEIMPLEMENTOVÁNO** jako runtime.
+3. **Denní historie**.
+4. **Údržba a retence**.
+5. **Collector start a provozní E2E**. Collector: **NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Provozní E2E s ESP32: **NEOVĚŘENO**.
+6. **Obnova celého Restic snapshotu**.
+7. **Dokumentace provozu, instalace a obnovy**.
 
-1. **Registrace měřidel** — databázová podpora a knihovna `sjv_registry` už existují. Zbývá provozní CLI, import a provozní registrace bez webu, po doložení zbývajících kontrol oprávnění a integračního ověření. Bez registrovaného a nainstalovaného měřidla R7 telegram odmítne.
-2. **Decode worker a důvěryhodný čas** — řeší se souběžně. Decode worker je runtime konzument `decode_queue` a zápis `meter_readings`; cesta dnes končí frontou. Důvěryhodný čas vyžaduje zápis `device_boots`, který collector dnes nedělá, a tím omezuje zařazení telegramu do fronty. Důvěryhodný čas musí být dokončený před závěrečným integračním ověřením dekódování.
-3. **Denní historie** — writer reading→enqueue a provozní close. Následuje až po funkčním decode workeru.
-4. **Údržba a retence** — `maintenance.sh`; sladit 24měsíční mazání unikátních raw telegramů s R39. Kontrakt se bez samostatného rozhodnutí nemění.
-5. **Collector start a provozní E2E** — Compose include už existuje. Samostatně se eviduje: spuštění collectoru a ověření ingestu; závěrečné provozní E2E celého řetězce ESP → MQTT → collector → decode worker → denní historie. Start collectoru, ověření ingestu ani úplné E2E nejsou doložené. Úplné provozní E2E závisí na dokončení registrace měřidel, decode workeru, důvěryhodného času a denní historie z bodů 1–3.
-6. **Obnova celého Restic snapshotu** — N2, `restic check` a `pgbackrest verify` tuto obnovu nenahrazují. `restore.sh` chybí.
-7. **Dokumentace provozu, instalace a obnovy** — před etapou B.
-
-Živá testovací DB je 26. 12. 2026 na `0033_meter_registry_api`. Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená.
+Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená. Webovou administraci nyní nezačínat.
 
 K1 start, migrace testovací PostgreSQL na `0031`, healthy PostgreSQL, stanza `sjv` a WAL archivace jsou doložené 20. 12. 2026. N2 restore test 20. 12. 2026 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS. To **není** dokončení etapy A.
 
@@ -159,7 +155,7 @@ K1 start, migrace testovací PostgreSQL na `0031`, healthy PostgreSQL, stanza `s
 
 **Neověřeno K4 (16. 12. 2026):** ESP32, ESP ACL v provozu, ingest telegramů, provozní collector/ACK, E2E rádio→DB. Izolované collector testy 19. 12. 2026 K4 nenahrazuje.
 
-- **Další:** aktuální pořadí etapy A je v **Nejbližší úkoly**. Registrace měřidel předchází decode workeru. Decode worker a důvěryhodný čas `device_boots` jdou souběžně; denní historie následuje po funkčním decode workeru. Collector zůstává NENASAZENO · PROVOZNĚ NEOVĚŘENO. E3 je izolovaně uzavřené 20. 12. 2026. K1 je doložené 20. 12. 2026. N1 diagnostika 15. 12. 2026 je doložená. Lokální příprava, full backup, denní snapshoty, N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. N2 je HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS.
+- **Další:** aktuální pořadí etapy A je v **Nejbližší úkoly**.
 
 ## Dokončené (dokumentace)
 
@@ -189,7 +185,7 @@ Plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-pla
 
 ### Otevřené kolem M1–M3 / R31 (izolované testy 19. 12. 2026 PASS)
 
-- Izolovaný `./app/backend/tests/isolated-schema-test.sh` 19. 12. 2026: **PASS** na `sjv` a `sjv_repeat`, head `0031_ingest_rejections_mqtt_delivery`. To je historický výsledek. Historické izolované doložení 22. 12. 2026 je na headu `0032_building_entrances`. Živá testovací DB je 26. 12. 2026 na `0033_meter_registry_api`. Izolovaný PASS není provozní test registru na aktuálním headu.
+- Izolovaný `./app/backend/tests/isolated-schema-test.sh` 19. 12. 2026: **PASS** na `sjv` a `sjv_repeat`, head `0031_ingest_rejections_mqtt_delivery`. To je historický výsledek. Historické izolované doložení 22. 12. 2026 je na headu `0032_building_entrances`. Izolovaný PASS není provozní ověření ani nasazení.
 - `./scripts/test.sh` 19. 12. 2026: **1017 passed, 0 failed, 1 skipped**.
 - Import CLI a produkční migrace **nezačaty**. Writer reading→enqueue a M4 zůstávají otevřené.
 
@@ -222,9 +218,9 @@ Tento seznam je historický. R31 je commitnutý v `f792256`. Aktuální pořadí
 
 ### S2 — Collector / ingest runtime
 
-- **Stav 22. 12. 2026:** E2.3 writer izolovaně ověřený 19. 12. 2026. E3 Application ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO** 20. 12. 2026 v izolovaném MQTT harnessu na VPS. `compose.yml` collector includuje. Include neznamená spuštění. `deploy.sh` collector nespouští. Collector **NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Provozní E2E chybí. Collector `device_boots` nezapisuje. Decode worker **NEIMPLEMENTOVÁNO**.
-- **Další krok:** v pořadí etapy A nejdřív provozní registrace měřidel po zbývajících kontrolách oprávnění a integračním ověření, potom souběžně decode worker a důvěryhodný čas `device_boots`. Samostatný start collectoru a provozní E2E zůstávají pozdějším krokem. K1 PostgreSQL je doložené 20. 12. 2026. Migrace 0033 26. 12. 2026 je doložená. Compose definice není nasazení ani provozní E2E.
-- **Ověření:** izolovaný MQTT test publish E3 prošel 20. 12. 2026. Provozní E2E zpráva → receipt → ACK zůstává otevřené. Izolovaný PASS E2E nenahrazuje.
+- **Stav 22. 12. 2026:** E2.3 writer izolovaně ověřený 19. 12. 2026. E3 Application ACK publish **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO** 20. 12. 2026 v izolovaném MQTT harnessu na VPS. `compose.yml` collector includuje. Include neznamená spuštění. `deploy.sh` collector nespouští. Collector tehdy **NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Provozní E2E tehdy chybělo. Collector `device_boots` nezapisuje. Decode worker tehdy **NEIMPLEMENTOVÁNO**.
+- **Další krok:** aktuální pořadí etapy A je v **Nejbližší úkoly**.
+- **Ověření:** izolovaný MQTT test publish E3 prošel 20. 12. 2026. Izolovaný PASS E2E nenahrazuje.
 
 ### S3 — Backend API + admin cesty
 
