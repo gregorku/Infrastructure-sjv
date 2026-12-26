@@ -88,15 +88,62 @@ Varování o částečném dekódování samo o sobě není důkaz chybného ode
 
 ## Datum a roční čítač HCA
 
-- `set_date` se nyní zobrazuje jako `2127-01-01`.
-- Měřidlo fyzicky zobrazuje pouze `01.01` bez roku.
-- Rok `2127` je chybná interpretace pole bez roku. Nesmí se použít jako skutečný rok.
-- Rok období se určí jen z kontextu profilu a ověřených historických záznamů.
+### Set day, pole `426C`
+
+Význam pole `426C` je dokumentačně ověřený. Převod na zobrazovaný výstup `01.01.` v driveru `sontex868` ještě není dokončený.
+
+- Výrobce Sontex ve specifikaci *M-Bus Frames 565-566-868*, verze V1.1.0, revize 21. 1. 2016, označuje pole `42,6C` jako `Set day`.
+- Pole má datový typ G a délku 16 bitů.
+- Normativní rozložení typu G je podle EN 13757-3:2018, příloha A, tabulka A.6:
+  - bity 0–4: den,
+  - bity 8–11: měsíc,
+  - bity 5–7 a 12–15: rok.
+- Hodnota roku 127 znamená `every year`, tedy každý rok, bez konkrétního roku.
+
+Výpočet skutečného vzorku:
+
+- DIF/VIF: `42 6C`
+- původní bajty hodnoty: `E1 F1`
+- little-endian hodnota: `0xF1E1`
+- desetinná hodnota: `61921`
+- dekódovaný den: `1`
+- dekódovaný měsíc: `1`
+- dekódovaný rok: `127` = každý rok
+
+Správný význam pole je `01.01.` – každý rok, bez konkrétního roku.
+
+Hodnota `2127-01-01` byla chybnou interpretací roku 127 jako konkrétního roku. Nesmí se ukládat ani prezentovat jako skutečný rok měření.
+
+Měřidlo fyzicky zobrazuje `01.01` bez roku. Rok období se určí jen z kontextu profilu a ověřených historických záznamů.
+
+Zdroje:
+
+1. Sontex, *M-Bus Frames 565-566-868*, V1.1.0, revize 20160121, strana 17 – definice `Set day`, `42,6C`, typ G, 16 bitů.
+   https://www.neovac.ch/products/product-40435.pdf#page=17
+2. EN 13757-3:2018, příloha A, tabulka A.6 – definice typu G a zvláštní význam roku 127 (`every year`).
+
+### Diagnostické ověření 26. 12. 2026
+
+Dne 26. 12. 2026 byla provedena samostatná laboratorní diagnostika:
+
+- Skryté pomocné pole `set_date_raw` používá `Dimensionless`, `vif_scaling=None`, `dif_signedness=Unsigned` a matcher `difvifkey=426C`.
+- Diagnosticky zpřístupněná hodnota byla `61921`.
+- Současně zůstala zachována textová hodnota `set_date=E1F1`.
+- Hodnoty aktuálního HCA a všech 17 historických hodnot zůstaly beze změny.
+- Po diagnostice bylo `attributes=HIDE` obnoveno.
+- Obnovení pracovního `generated_database.cc` bylo ověřeno pomocí `cmp`.
+- Původní laboratorní binárka `wmbusmeters-sontex-profile-setdate-raw` zůstala nedotčená. SHA256: `fbb95950f77660b6bb5656c04d6ba78fc40aee455e614f3ccc71ad45e6055b7c`.
+
+Tento dokumentační zápis diagnostiku znovu nespouštěl. Význam hodnoty `426C` je dokumentačně ověřený. Implementace převodu na zobrazovaný výstup `01.01.` v driveru ještě není dokončená.
+
+### Roční čítač HCA
+
 - Uživatel uvádí roční reset HCA k 1. lednu a přepsání posledního měření. Definitivní provozní potvrzení očekávaného resetu je plánované po telegramu **1. 1. 2027**.
+- Význam `Set day = 01.01. každý rok` sám o sobě není důkazem chování ročního čítače HCA.
 - `current_consumption_hca` je roční čítač. Není to nepřetržitý monotónní total.
 - Historická měření se musí uchovávat samostatně. Nelze spoléhat na to, že je měřidlo uchová po dalším resetu.
 
-Databáze má ukládat hodnoty tak, jak je měřidlo skutečně vysílá. Roční cyklus HCA zůstává budoucí aplikační logika. Falešné datum `2127-01-01` se do evidence jako skutečný rok období nezapisuje.
+Databáze má ukládat hodnoty tak, jak je měřidlo skutečně vysílá. Roční cyklus HCA zůstává budoucí aplikační logika.
 
 ## Bezpečnost AES
 
@@ -111,7 +158,7 @@ Databáze má ukládat hodnoty tak, jak je měřidlo skutečně vysílá. Ročn�
 1. Zachovat spolehlivé dekódování aktuálního HCA.
 2. Správně rozpoznat a zpřístupnit všech 17 měsíčních profilových hodnot.
 3. Ověřit mapování `base_date` a jednotlivých profilových slotů podle specifikace Sontex.
-4. Správně interpretovat datum `01.01` bez roku. Falešný rok `2127` se nepoužije.
+4. Implementovat převod typu G pro pole `426C`. Výstup musí být `01.01.` bez vymyšleného roku. Přidat regresní test se vstupem `E1 F1`. Zachovat surovou diagnostickou hodnotu a skrytí pomocného pole. Ověřit, že změna neovlivní aktuální HCA ani historický profil.
 5. Prověřit zbývajících 23 obsahových bajtů a zdokumentovat, která pole jsou relevantní, nepodporovaná nebo pouze metadata.
 6. Zachovat nulové hodnoty jako platná měření.
 7. Zachovat správné oddělení aktuálního ročního HCA čítače a historických hodnot.
