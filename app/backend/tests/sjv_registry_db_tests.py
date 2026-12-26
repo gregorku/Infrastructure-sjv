@@ -23,6 +23,7 @@ from sjv_registry import (
     remove_meter,
     replace_meter,
 )
+from sjv_registry.identity import normalize_wmbus_id
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HEAD = "0033_meter_registry_api"
@@ -500,9 +501,10 @@ def main():
                 """,
                 (concurrent_payload["request_id"],),
             ).fetchone()[0]
+            concurrent_wmbus_id = normalize_wmbus_id(concurrent_payload["wmbus_id"])
             concurrent_meters = conn.execute(
                 "SELECT count(*) FROM meters WHERE wmbus_id = %s",
-                (concurrent_payload["wmbus_id"],),
+                (concurrent_wmbus_id,),
             ).fetchone()[0]
             if concurrent_audits != 1 or concurrent_meters != 1:
                 fail("concurrent replay left extra meters or audit rows")
