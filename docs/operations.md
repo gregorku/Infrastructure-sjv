@@ -1,6 +1,6 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa A na testovacím VPS. Historické označení B2 zůstává v instalačních postupech záloh. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml`, `60-collector.yml` v `include:`), ale `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Aktuální Alembic head kódu je `0032_building_entrances` · IZOLOVANĚ OVĚŘENO 22. 12. 2026. Živá testovací DB podle doložení 20. 12. 2026 zůstává na `0031`. `restore.sh` chybí. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu.
+Stav: etapa A na testovacím VPS. Historické označení B2 zůstává v instalačních postupech záloh. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml`, `60-collector.yml` v `include:`), ale `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Aktuální Alembic head kódu i živé testovací databáze `sjv` je `0033_meter_registry_api` · doloženo 26. 12. 2026. Předchozí živá revize byla `0032_building_entrances`. `restore.sh` chybí. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu.
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -460,7 +460,7 @@ Podle doložení z 20. 12. 2026:
 
 ### Migrace Alembic na head `0031` (připravený postup auditu; doložené provedení výše)
 
-Tento oddíl je historický záznam K1. Aktuální head kódu je `0032_building_entrances`. Provozní migrace živé testovací DB na `0032` doložená není.
+Tento oddíl je historický záznam K1. Aktuální head kódu i živé testovací DB je `0033_meter_registry_api`. Doložená migrace 26. 12. 2026 je v oddílu níže.
 
 Migrace **nebyla** součástí původního schválení startu K1. Vyžadovala další výslovné schválení. Izolované testy ji ověřily na dočasné databázi. `upgrade.sh` chybí. Downgrade je forward-only; návrat je obnova ze zálohy. Doložení 20. 12. 2026: migrace testovací PostgreSQL na `0031_ingest_rejections_mqtt_delivery` je úspěšně dokončená. Plná záloha před touto migrací **není** doložená. Pozdější lokální příprava a full backup jsou v evidenci záloh výše. Historický stav v okamžiku toho zápisu: N2 OPEN. Pozdější N2 a kontroly repository nejsou obnova celého Restic snapshotu. Následující body zůstávají záznamem připraveného postupu auditu.
 
@@ -478,6 +478,24 @@ Připravený postup auditu (historický záznam; doložené provedení je výše
 6. `alembic check` je volitelná kontrola metadat; na provozní DB ho spustit jen spolu s migrací po schválení.
 7. Soubor s URL smazat. Collector nenasazovat.
 
+### Migrace Alembic na head `0033` (doložené provedení 26. 12. 2026)
+
+Tento oddíl zaznamenává jednorázovou migraci živé testovací databáze `sjv` na testovacím VPS `sjv-monitoring`. Tento dokumentační zápis migraci nespouštěl. Heslo ani URL obsahující heslo se sem nezapisují.
+
+Doložený postup:
+
+1. Runtime `.env` byl nalezen v `/docker-data/stacks/infrastructure-sjv/.env`. Potřebné údaje byly načteny bez vypisování hesla.
+2. Byl sestaven dočasný image z `app/backend/Dockerfile.test`. Není to produkční služba a trvalý backendový kontejner nevznikl.
+3. Kontejner byl připojen do sítě `sjv-internal`.
+4. Byla ověřena databáze `sjv`, login role `sjv_bootstrap` a předchozí Alembic revize `0032_building_entrances`. Bylo ověřeno `pg_has_role(..., 'sjv_owner', 'MEMBER')` = true. Migrace sama provádí `SET ROLE sjv_owner`.
+5. Bylo spuštěno `alembic upgrade 0033_meter_registry_api`.
+6. Následně byla ověřena výsledná revize `0033_meter_registry_api` a databázové objekty: funkce `public.sjv_registry_lock_meters(bigint[])`, `EXECUTE` pro `sjv_api`, index `public.uq_audit_logs_meter_register_request_id`, `INSERT` `sjv_api` na `meters.aes_key_enc`, absence `SELECT` `sjv_api` na `meters.aes_key_enc` a existence rolí včetně `sjv_collector`, `sjv_api`, `sjv_owner` a `sjv_bootstrap`.
+7. Dočasný image a soubory byly odstraněny. Běžící collector ani ostatní služby se kvůli migraci neměnily.
+
+Bezpečnostní poznámka: při tomto běhu byl dočasný soubor s databázovým URL před připojením do kontejneru změněn na mód `644`. Tento postup není standard. Standard zůstává omezená oprávnění tajného souboru, stejně jako u souboru URL v historickém postupu výše. Do budoucna musí tajný soubor zachovat omezená oprávnění po celou dobu své existence.
+
+Migrace 0033 není dokončením provozního CLI, administrátorského UI, importu měřidel, provozní registrace, kompletního integračního ověření operací registru ani doloženého ověření, že `sjv_collector` nemá registrační oprávnění. Ověření oprávnění collectoru zůstává čekající kontrola.
+
 ## Spouštění a diagnostika služeb
 
 | Akce | Příkaz / poznámka |
@@ -488,7 +506,7 @@ Připravený postup auditu (historický záznam; doložené provedení je výše
 | Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
 | Logy plánovače | `docker logs sjv-backup` |
 | Stav zálohy | lokální příprava: `state/backup.json`, `backup-last-success.json`, `backup-last-preparation.json`; denní Restic: `state/sjv-backup-*.json`. `backup-last-restic.json` scheduler neaktualizuje. `sjv-backup-last-restorable.json` potvrzuje kontrolu snapshotu, nikoli obnovitelnost |
-| PostgreSQL / Mosquitto / collector | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Collector: include v `compose.yml`, start není doložený. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, stanza `sjv`, WAL archivace. Aktuální head kódu je `0032`. Lokální příprava, full backup, denní Restic, N2, `restic check` a `pgbackrest verify` jsou doložené. Obnova celého Restic snapshotu zůstává otevřená |
+| PostgreSQL / Mosquitto / collector | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Collector: include v `compose.yml`, start není doložený. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, stanza `sjv`, WAL archivace. Doložení 26. 12. 2026: živá databáze `sjv` je na `0033_meter_registry_api`. Aktuální head kódu je `0033_meter_registry_api`. Lokální příprava, full backup, denní Restic, N2, `restic check` a `pgbackrest verify` jsou doložené. Obnova celého Restic snapshotu zůstává otevřená |
 
 Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`.
 
