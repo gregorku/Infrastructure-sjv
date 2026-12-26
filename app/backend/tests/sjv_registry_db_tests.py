@@ -260,7 +260,7 @@ def main():
                 "duplicate_wmbus_id",
                 register_meter,
                 conn,
-                manufacturer_code="KAM",
+                manufacturer_code="APA",
                 wmbus_id=meter_a_wmbus_id,
                 nameplate_serial=f"SN-DUPID-{base['suffix']}",
                 medium="cold_water",
