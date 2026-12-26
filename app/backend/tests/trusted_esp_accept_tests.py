@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import psycopg
 
@@ -37,6 +37,18 @@ ROLLBACK_V = "f200000000000013"  # register_free then forced INSERT fail
 
 def fail(message):
     raise SystemExit(message)
+
+
+def ensure_partitions(conn, month: date):
+    """Create month partitions as the bootstrap/maintenance-capable role."""
+
+    conn.execute("RESET ROLE")
+    for parent in ("ingest_payloads", "ingest_payload_items", "ingest_receipts"):
+        conn.execute(
+            "SELECT sjv_create_month_partition(%s::regclass, %s)",
+            (parent, month),
+        )
+    conn.execute("SET ROLE sjv_collector")
 
 
 def bootstrap_sql(conn, sql, params=None):
@@ -788,6 +800,7 @@ def main():
         auth = TrustedEspAuth(d1, source_id, endpoint_id)
         received = datetime(2026, 11, 30, 15, 0, tzinfo=timezone.utc)
 
+        ensure_partitions(conn, date(2026, 11, 1))
         test_first_registration(conn, auth, received)
         test_already_registered(conn, auth, received)
         test_rotation_forbidden(conn, auth, received)
