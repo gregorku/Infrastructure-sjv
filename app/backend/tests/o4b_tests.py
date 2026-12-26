@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import threading
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import psycopg
@@ -42,6 +42,18 @@ INSTANCE_ADMIN = "eeeeeeeeeeeeeeee"
 
 def fail(message):
     raise SystemExit(message)
+
+
+def ensure_partitions(conn, month: date):
+    """Create month partitions as the bootstrap/maintenance-capable role."""
+
+    conn.execute("RESET ROLE")
+    for parent in ("ingest_payloads", "ingest_payload_items", "ingest_receipts"):
+        conn.execute(
+            "SELECT sjv_create_month_partition(%s::regclass, %s)",
+            (parent, month),
+        )
+    conn.execute("SET ROLE sjv_collector")
 
 
 def bootstrap_sql(conn, sql, params=None):
@@ -1254,6 +1266,7 @@ def main():
         received = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 
         test_registration_and_p4(conn, d1, d2)
+        ensure_partitions(conn, date(2026, 11, 1))
         test_proof_basis(conn, source_id, endpoint_id, d1, received)
         test_trigger_p3_p6_negatives(conn, source_id, endpoint_id, d1, received)
         test_uint_edges_and_hash(conn, source_id, endpoint_id, d1, received)
