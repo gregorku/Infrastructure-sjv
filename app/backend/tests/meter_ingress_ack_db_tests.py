@@ -79,7 +79,32 @@ def make_item(index: int, seq: int, wmbus_hex8: str, *, soft: bool = False) -> I
     )
 
 
+def ensure_esp_mqtt(conn, *, status="active"):
+    row = conn.execute(
+        "SELECT id FROM ingest_endpoints WHERE code = 'esp-mqtt'"
+    ).fetchone()
+    if row is None:
+        return conn.execute(
+            """
+            INSERT INTO ingest_endpoints (code, transport, status)
+            VALUES ('esp-mqtt', 'mqtt', %s)
+            RETURNING id
+            """,
+            (status,),
+        ).fetchone()[0]
+    conn.execute(
+        """
+        UPDATE ingest_endpoints
+        SET transport = 'mqtt', status = %s
+        WHERE code = 'esp-mqtt'
+        """,
+        (status,),
+    )
+    return row[0]
+
+
 def seed(conn):
+    endpoint_id = ensure_esp_mqtt(conn, status="active")
     conn.execute(
         "INSERT INTO users (email, display_name, password_hash, status) "
         "VALUES ('ack@sjv.test', 'Ack', 'x', 'active')"
@@ -144,6 +169,7 @@ def seed(conn):
         "allow_meter": allow_meter,
         "hist_meter": hist_meter,
         "hist_inst": hist_inst,
+        "endpoint_id": endpoint_id,
     }
 
 
@@ -185,10 +211,12 @@ def test_partition_and_renumber(conn):
     print("PASS partition + renumber for mixed batch")
 
 
-def test_reject_only_ack_no_durable(conn):
+def test_reject_only_ack_no_durable(conn, endpoint_id):
     before = counts_forbidden(conn)
     rejected_items = (make_item(0, 10, REJECT_ID), make_item(1, 11, HIST_ID))
-    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=1)
+    auth = TrustedEspAuth(
+        device_id=1, ingest_source_id=1, endpoint_id=endpoint_id
+    )
 
     class Parsed:
         pass
@@ -237,8 +265,10 @@ def test_reject_only_ack_no_durable(conn):
     print("PASS reject-only ACK + no durable rows")
 
 
-def test_mixed_ack_merges_tx2_and_rejects(conn):
-    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=1)
+def test_mixed_ack_merges_tx2_and_rejects(conn, endpoint_id):
+    auth = TrustedEspAuth(
+        device_id=1, ingest_source_id=1, endpoint_id=endpoint_id
+    )
     batch = (make_item(0, 20, REJECT_ID), make_item(1, 21, ALLOW_ID))
 
     class Parsed:
@@ -331,8 +361,10 @@ def test_mixed_ack_merges_tx2_and_rejects(conn):
     print("PASS mixed ALLOW+REJECT ACK merge")
 
 
-def test_repeat_reject_delivery_still_terminal(conn):
-    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=1)
+def test_repeat_reject_delivery_still_terminal(conn, endpoint_id):
+    auth = TrustedEspAuth(
+        device_id=1, ingest_source_id=1, endpoint_id=endpoint_id
+    )
     batch = (make_item(0, 30, REJECT_ID),)
 
     class Parsed:
@@ -424,11 +456,11 @@ def main():
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
         if version != (HEAD,):
             fail(f"expected alembic head {HEAD}, got {version}")
-        seed(conn)
+        ids = seed(conn)
         test_partition_and_renumber(conn)
-        test_reject_only_ack_no_durable(conn)
-        test_mixed_ack_merges_tx2_and_rejects(conn)
-        test_repeat_reject_delivery_still_terminal(conn)
+        test_reject_only_ack_no_durable(conn, ids["endpoint_id"])
+        test_mixed_ack_merges_tx2_and_rejects(conn, ids["endpoint_id"])
+        test_repeat_reject_delivery_still_terminal(conn, ids["endpoint_id"])
         test_crc_original_preserved_and_gate(conn)
         test_soft_address_allow_and_reject_ack_unknown_meter(conn)
     print("PASS meter_ingress_ack_db_tests")
