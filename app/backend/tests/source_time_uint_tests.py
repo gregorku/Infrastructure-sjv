@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import psycopg
@@ -20,6 +20,18 @@ RECEIVED = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
 
 def fail(message):
     raise SystemExit(message)
+
+
+def ensure_partitions(conn, month: date):
+    """Create month partitions as the bootstrap/maintenance-capable role."""
+
+    conn.execute("RESET ROLE")
+    for parent in ("ingest_payloads", "ingest_payload_items", "ingest_receipts"):
+        conn.execute(
+            "SELECT sjv_create_month_partition(%s::regclass, %s)",
+            (parent, month),
+        )
+    conn.execute("SET ROLE sjv_collector")
 
 
 def bootstrap_sql(conn, sql, params=None):
@@ -238,6 +250,7 @@ def main():
         print(f"PASS partition column types ({len(parts)} partitions)")
 
         device_id, source_id, endpoint_id = create_device_source(conn, "t-uint-max")
+        ensure_partitions(conn, date(2026, 11, 1))
         body = b"uint-max-body"
         payload_id, month = insert_payload(conn, source_id, endpoint_id, device_id, body)
         insert_item(
