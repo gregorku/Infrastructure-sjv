@@ -106,7 +106,9 @@ test "$(date -u +%Y)" = "${epoch_year}" \
     grep -F '01.01.' build/generated_database.cc >/dev/null || die "generated database is missing the Set day text 01.01."
     grep -F 'history_17' build/generated_database.cc >/dev/null || die "generated database is missing monthly history fields"
     grep -F 'history_17_date' build/generated_database.cc >/dev/null || die "generated database is missing monthly history dates"
-    grep -F '2127-01-01' build/generated_database.cc >/dev/null && die "generated database still contains 2127-01-01" || true
+    if grep -Fq '2127-01-01' build/generated_database.cc; then
+        die "generated database still contains 2127-01-01"
+    fi
     cp build/generated_database.cc ../src/generated_database.cc
     cp build/generated_library.cc ../src/generated_library.cc
 )
