@@ -11,6 +11,7 @@ Související: [data-ingestion.md](data-ingestion.md) · [project-state.md](proj
 | Základní wmbusmeters 3.1.1 | laboratorně ověřený v uvedeném rozsahu |
 | Zdrojový driver `sontex868` | v repozitáři `wmbusmeters/drivers/sontex868.xmq`. Převod Set day a měsíční profil jsou ve zdroji. Driver v sestaveném image **NEOVĚŘENO** |
 | Vlastní Docker build context | v repozitáři `wmbusmeters/`. Image **není sestavený** |
+| Instalační skripty image | `build-wmbusmeters.sh` a `test-wmbusmeters.sh` jsou IMPLEMENTOVÁNO ve zdrojích |
 | Vlastní image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` | **NESESTAVENO · NEOVĚŘENO** |
 | Runtime decode worker | **NEIMPLEMENTOVÁNO** |
 | Dekódovací provoz | **NENASAZENO** |
@@ -67,7 +68,7 @@ wmbusmeters/
     └── sontex868.xmq
 ```
 
-Laboratorní sestavení bere build context z lokálního checkoutu a přenáší ho do kontejneru `testovaci`. `deploy.sh` image nestaví a službu wmbusmeters nespouští.
+Sestavení bere jen runtime build context `/docker-data/stacks/infrastructure-sjv/wmbusmeters` na testovacím VPS `sjv-monitoring`. `init.sh` tento adresář synchronizuje. `deploy.sh` image nestaví a službu wmbusmeters nespouští.
 
 Build stage nainstaluje překladač, `libxml2`, `libxslt`, `libusb` a `librtlsdr`, sestaví připnutý `xmq`, nahradí upstream `sontex868.xmq` projektovým driverem a z `drivers/src/*.xmq` znovu vygeneruje `src/generated_database.cc` a `src/generated_library.cc`. Runtime image obsahuje binárku a knihovny `libxml2`, `libusb-1.0-0` a `librtlsdr0`. Překladač a `xmq` v runtime image nejsou.
 
@@ -142,71 +143,68 @@ Tato část zůstává dřívějším laboratorním výsledkem. Není ověření
 
 `compose/70-wmbusmeters.yml` pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Služba je jen pod profilem `wmbusmeters`, nemá `build`, nemá port a `deploy.sh` ji nespouští. Výchozí příkaz je `--help`. Include není decode worker. Protože image není sestavený, služba se nemá spouštět.
 
-## Ruční sestavení v `testovaci`
+## Sestavení na testovacím VPS
 
-Prostředí této vývojové etapy:
+Prostředí této etapy:
 
-- Lokální checkout na notebooku slouží ke zdrojovým úpravám přes Cursor.
-- `testovaci` je laboratorní kontejner pro sestavení vlastního Docker image a ověření driveru.
-- VPS SJV je produkční prostředí. V této etapě se na něm nemění Docker, Compose, databáze ani služby.
+- Lokální checkout na notebooku slouží ke zdrojovým úpravám.
+- `sjv-monitoring` je současné testovací VPS. Tam se instaluje, sestavuje image a dělají laboratorní testy.
+- Samostatný produkční VPS přijde až v etapě C.
 
-Sestavení a laboratorní ověření image jsou oddělené od nasazení a od spuštění služby. Tento zápis image nesestavil. Příkazy jsou podklad pro pozdější ruční běh v `testovaci`. Produkční VPS SJV se jimi nemění.
-
-Z lokálního checkoutu, který obsahuje adresář `wmbusmeters/`, přenes jen build context do laboratorního kontejneru `testovaci`. Cíl v kontejneru je `/tmp/sjv-wmbusmeters-build`.
+Sestavení nejde z Git checkoutu a nejde přes `docker cp`. Nejdřív `sudo ./scripts/init.sh` zkopíruje build context do `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. Pak:
 
 ```bash
-# Spouštěj na notebooku, ze kterého je kontejner testovaci dostupný.
-# Nahraď SOURCE skutečnou cestou k adresáři wmbusmeters v lokálním checkoutu.
-SOURCE=/path/to/Infrastructure-sjv/wmbusmeters
-docker cp "${SOURCE}/." testovaci:/tmp/sjv-wmbusmeters-build/
+sudo ./scripts/build-wmbusmeters.sh
 ```
 
-Když `testovaci` není Docker kontejner, stejný adresář přenes do `/tmp/sjv-wmbusmeters-build` nástrojem, který pro tento laboratorní stroj už používáte. Obsah musí být `Dockerfile`, `build.sh`, `pins`, `.dockerignore` a `drivers/sontex868.xmq`.
-
-Uvnitř `testovaci`:
+Skript ověří runtime context, načte `BASE_IMAGE` z jeho `pins` a sestavení předá pevné funkci `docker_build_wmbusmeters`. Ta interně provede:
 
 ```bash
-cd /tmp/sjv-wmbusmeters-build
-BASE_IMAGE="$(sed -n 's/^BASE_IMAGE=//p' pins)"
-test -n "${BASE_IMAGE}"
-docker build --pull=false --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
-  -t infrastructure-sjv/wmbusmeters:3.1.1-sontex868 .
+docker build \
+  --pull=false \
+  --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
+  -t infrastructure-sjv/wmbusmeters:3.1.1-sontex868 \
+  /docker-data/stacks/infrastructure-sjv/wmbusmeters
 ```
 
-Build potřebuje síť kvůli stažení připnutých archivů a balíčků Debianu. AES klíč se při buildu nepředává. `deploy.sh` image nestaví.
+`BASE_IMAGE` musí být připnutý digest z `pins`. Build potřebuje síť kvůli stažení připnutých archivů a balíčků Debianu. AES klíč se při buildu nepředává. Po sestavení binárky `build.sh` vygeneruje `tests/generated_tests.xmq` jen z projektového driveru `sontex868` stejným příkazem jako upstream `drivers/Makefile` (`xmq select /driver/tests/test to-xmq`). Pak z kořene rozbaleného zdroje 3.1.1 spustí skutečné upstream skripty `tests/test_generated_tests.sh` a `tests/testit.sh`. K tomu nainstaluje sestavený `xmq` jako `./build/xmq`, protože to upstream runner vyžaduje. Tarballový `tests/generated_tests.xmq` zůstává nepoužitý: stále čeká stock `set_date` `2127-07-01`. Upstream `testit.sh` připraví simulační soubor `telegram=`, ověří automatické rozpoznání driveru, dekóduje telegram argumenty včetně `sontex868`, porovná JSON přes `jq` a porovná `--format=fields`. JSON čas `YYYY-MM-DDTHH:MM:SSZ` nahradí fixture `1111-11-11T11:11:11Z`. Živý `--format=fields` zapisuje čas `YYYY-MM-DD HH:MM:SS`; fixture i náhrada v `testit.sh` jsou `1111-11-11 11:11.11`. Neúspěch kteréhokoli testu driveru ukončí `testit.sh` i build nenulovým kódem. Tento zápis build nespouštěl. Image zůstává NESESTAVENO.
 
-## Laboratorní ověření image v `testovaci`
+## Ověření image na testovacím VPS
 
-Ověření image a dekódování skutečných Sontex telegramů patří výhradně do `testovaci`. Tyto příkazy se mají spustit až po úspěšném sestavení. Nejsou nasazením ani spuštěním služby. Tento zápis je nespouštěl. Produkční VPS SJV, jeho Docker, Compose, databáze a služby se při tomto ověření nemění.
+Po úspěšném sestavení:
 
 ```bash
-docker image inspect infrastructure-sjv/wmbusmeters:3.1.1-sontex868 --format '{{.Id}}'
-docker run --rm --network none infrastructure-sjv/wmbusmeters:3.1.1-sontex868 --help | head -n 1
+sudo ./scripts/test-wmbusmeters.sh
 ```
 
-Očekávaný první řádek nápovědy: `wmbusmeters version: 3.1.1`.
-`wmbusmeters --version` má vypsat `wmbusmeters: 3.1.1` a commit `80ea82184569412d53060037ed8e9bd3af1b6b05`.
+Skript ověří existenci image, `--help`, `--version` s commitem `80ea82184569412d53060037ed8e9bd3af1b6b05`, dostupnost driveru `sontex868` a dekódování veřejného upstream telegramu. JSON výstup kontroluje hostitelský `jq`. Upstream 3.1.1 dokumentuje dekódování hex telegramu na příkazové řádce:
 
-Veřejný upstream telegram bez AES klíče:
-
-```bash
-docker run --rm --network none infrastructure-sjv/wmbusmeters:3.1.1-sontex868 \
-  --format=json stdin:hex MyHeatCoster sontex868 27282728 NOKEY <<'EOF'
-AF46EE4D2827282716087A80000000_046D040A9F2A036E770000426CE1F7436E660000525900008288016C61258388016E0000008D8801EE1E3533FE00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005FF2D0000803F8520FF2D0000803F0259AD0A0265D8041259AD0A8310FD3100000082106C01018110FD610082206C9F2A0BFD0F01030102FF2C000002FD66AC08
-EOF
+```text
+wmbusmeters --format=json HEX MyHeatCoster sontex868 27282728 NOKEY
 ```
 
-Očekávání pro tento veřejný telegram: `set_date` = `01.07.`, `set_year_code_counter` = `127`, žádné `2127-07-01`, `current_consumption_hca` = `119`, `consumption_at_set_date_hca` = `102`, 17 historických HCA hodnot `0`.
+Jednorázový běh používá pevný image, `--rm`, `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` a neprivilegovaného uživatele image. Nepřipojuje databázi, MQTT ani tajemství. Veřejný telegram zůstává bez AES klíče.
 
-Pět laboratorních vzorků SJV ověřte v `testovaci` až z jejich skutečných telegramů. Klíč předávejte jen přes stdin, ne v příkazové řádce. Očekávané HCA hodnoty zůstávají ty z tabulky výše. Set day `E1 F1` má dát `01.01.`.
+Očekávání pro veřejný telegram berou doložený kontrakt projektového driveru: `driver` = `sontex868`, `current_consumption_hca` = `119`, `set_date` = `01.07.`, `consumption_at_set_date_hca` = `102`, `set_year_code_counter` = `127`, 17 historických HCA hodnot `0` s daty `history_01_date` = `2019-06-01` až `history_17_date` = `2020-10-01`, a nepřítomnost `2127-07-01` i `2127-01-01`.
+
+Pět skutečných SJV telegramů v repozitáři není. Jejich ověření zůstává NEOVĚŘENO a tento zápis je nevymýšlí. Klíč se později předá jen přes stdin, ne v příkazové řádce. Očekávané HCA hodnoty zůstávají ty z tabulky výše. Set day `E1 F1` má dát `01.01.`.
+
+Výsledky se rozlišují:
+
+1. sestavení image, včetně upstream testů driveru `sontex868` během buildu;
+2. runtime smoke test image;
+3. test ovladače na veřejném upstream telegramu;
+4. ověření pěti skutečných SJV telegramů.
+
+Bod 4 zůstává NEOVĚŘENO, dokud nebudou k dispozici skutečné vzorky. Tento zápis žádný z těchto běhů nespouštěl.
 
 ## Nasazení a spuštění služby
 
-Sestavení image a jeho laboratorní ověření v `testovaci` službu nespouštějí. `compose/70-wmbusmeters.yml` službu jen definuje pod profilem `wmbusmeters`. `deploy.sh` image nestaví a wmbusmeters nespouští. Decode worker zůstává neimplementovaný. Produkční VPS SJV, jeho Docker, Compose, databáze a služby se v této etapě nemění. Dokud image není sestavený a ověřený, služba se nemá spouštět.
+Sestavení image a jeho ověření službu nespouštějí. `compose/70-wmbusmeters.yml` službu jen definuje pod profilem `wmbusmeters`. `deploy.sh` image nestaví a wmbusmeters nespouští. Decode worker zůstává neimplementovaný. Produkční VPS dostane stejný instalační postup až v etapě C. Dokud image není sestavený a ověřený, služba se nemá spouštět.
 
 ## Nedokončené části
 
-- Vlastní image není sestavený ani ověřený.
+- Instalační skripty jsou ve zdrojích. Vlastní image zůstává NESESTAVENO a NEOVĚŘENO.
 - Převod Set day a měsíční profil ve vlastním image nejsou ověřené.
 - Lookup `SET_DAY` pokrývá jen kód roku 127. Jiné kódy roku nemají v driveru kalendářní datum.
 - Telegramy pěti vzorků SJV nejsou v repozitáři.

@@ -6,7 +6,7 @@ Aktuální stav projektu: [docs/project-state.md](docs/project-state.md). Datov�
 
 Podle [R42](docs/decisions.md) je aktuální Incus kontejner `sjv-monitoring` **testovací** prostředí, ne cílový produkční server. Dlouhodobý postup je etapa A na tomto VPS, etapa B odstranění testovacího projektu a čistá instalace, etapa C samostatný provozní VPS se samostatným schválením a etapa D webová administrace; UI až po etapě C. Testovací data se do produkce nepřenášejí. Produkční VPS dostane novou instalaci a prázdnou produkční databázi z projektových migrací. Úspěšný test na VPS není povolením produkčního spuštění. Veřejný MQTT hostname je samostatný údaj runtime `.env`; tato příručka ho nepřejmenovává a DNS nemění.
 
-Stav: etapa A na testovacím VPS. Historické označení B2 zůstává u zálohovacích skriptů. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql`, `sjv-mosquitto` a collector jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml`, `compose/60-collector.yml` v `include:`); `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Zdrojový kód `app/backend` v repozitáři je. Backend a web v Compose provozu nejsou. Aktuální Alembic head kódu je `0032_building_entrances` · IZOLOVANĚ OVĚŘENO 22. 12. 2026. `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou. Decode worker chybí. `scripts/restore-test.sh` je N2 test. `scripts/backup.sh` vytváří dump v lokální přípravě.
+Stav: etapa A na testovacím VPS. Historické označení B2 zůstává u zálohovacích skriptů. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. `sjv-postgresql`, `sjv-mosquitto` a collector jsou v Compose (`compose/40-postgresql.yml`, `compose/50-mosquitto.yml`, `compose/60-collector.yml` v `include:`); `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Zdrojový kód `app/backend` v repozitáři je. Backend a web v Compose provozu nejsou. Aktuální Alembic head kódu je `0033_meter_registry_api`. Živá testovací databáze `sjv` je na tomto headu · doloženo 26. 12. 2026. Historické izolované ověření `0032_building_entrances` zůstává datované 22. 12. 2026. `upgrade.sh`, `restore.sh`, `maintenance.sh` a jeho timer v repozitáři nejsou. Decode worker chybí. `scripts/restore-test.sh` je N2 test. `scripts/backup.sh` vytváří dump v lokální přípravě.
 
 ## A. Přehled
 
@@ -17,14 +17,16 @@ Provozní instalace je ruční postup v testovacím Incus kontejneru `sjv-monito
 Pořadí první instalace, jak ho skripty samy vypisují:
 
 1. `sudo ./scripts/init.sh`
-2. `sudo ./scripts/update-env.sh`
-3. úprava runtime `.env` mimo Git
-4. `sudo ./scripts/check-env.sh`
-5. `sudo ./scripts/create-dashboard-user.sh`
-6. `sudo ./scripts/deploy.sh`
-7. `sudo ./scripts/init-backup.sh`
-8. `sudo ./scripts/post-deploy.sh`
-9. Mosquitto / Dynsec (samostatně, mimo `deploy.sh`): `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh` (doporučeno `--expect-from-env`) → ruční start `sjv-mosquitto` s exportem `TRAEFIK_PROXY_ADDRESS` (viz část D a [docs/operations.md](docs/operations.md))
+2. `sudo ./scripts/build-wmbusmeters.sh`
+3. `sudo ./scripts/test-wmbusmeters.sh`
+4. `sudo ./scripts/update-env.sh`
+5. úprava runtime `.env` mimo Git
+6. `sudo ./scripts/check-env.sh`
+7. `sudo ./scripts/create-dashboard-user.sh`
+8. `sudo ./scripts/deploy.sh`
+9. `sudo ./scripts/init-backup.sh`
+10. `sudo ./scripts/post-deploy.sh`
+11. Mosquitto / Dynsec (samostatně, mimo `deploy.sh`): `init-mosquitto-dynsec.sh` → `check-mosquitto-dynsec.sh` (doporučeno `--expect-from-env`) → ruční start `sjv-mosquitto` s exportem `TRAEFIK_PROXY_ADDRESS` (viz část D a [docs/operations.md](docs/operations.md))
 
 Aktualizace konfigurace a znovuspuštění Traefiku / CrowdSec / `sjv-backup` je jiný postup a je v části G. Databázové migrace do tohoto pořadí nepatří, protože je žádný instalační skript nespouští. PostgreSQL se stejně jako Mosquitto spouští až samostatným krokem (mimo `deploy.sh`).
 
@@ -63,7 +65,7 @@ Klasifikace:
 
 | Program | Účel | Kde musí být | Instalace / připnutí |
 | --- | --- | --- | --- |
-| Docker + Compose plugin | deploy, post-deploy, init-backup, dynsec hash, IT | hostitel `sjv-monitoring` / vývojový stroj | balíčky hostitele; skripty je neinstalují |
+| Docker + Compose plugin | deploy, post-deploy, init-backup, dynsec hash, IT, build a test wmbusmeters | hostitel `sjv-monitoring` / vývojový stroj | balíčky hostitele; skripty je neinstalují |
 | `htpasswd` | heslo Traefik dashboardu | hostitel | Debian: `apt-get install apache2-utils` |
 | `python3` | dynsec skripty; offline a IT helpery | hostitel (test / dynsec), ne runtime image služby | Debian: `apt-get install python3` |
 | `shellcheck` | lint Bash | vývojový hostitel | Debian: `apt-get install shellcheck` |
@@ -74,6 +76,7 @@ Klasifikace:
 | `sqlalchemy` | metadata (`sjv_db`) a Alembic env | **dnes:** migrace / IT / metadata v testech; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
 | restic 0.19.1 | vzdálená záloha | runtime image `sjv-backup` | `backup/Dockerfile` (SHA256 pin) |
 | bash, jq, tzdata, util-linux, ca-certificates | plánovač a `flock` v `sjv-backup` | runtime image `sjv-backup` | `apk` v `backup/Dockerfile` |
+| `jq` | kontrola JSON veřejného telegramu v `test-wmbusmeters.sh` | hostitel testovacího VPS | Debian: `apt-get install jq`; skript balíček neinstaluje |
 | `bzip2` | `bunzip2` archivu `restic_*.bz2` při sestavení | **build-time**; v image zůstává (`apk add --no-cache`), plánovač ho za běhu nevolá | `backup/Dockerfile`; odstranění by byla samostatná změna Dockerfile (např. `apk del` po instalaci restic) |
 | pgBackRest 2.60.1 | lokální WAL / záloha PostgreSQL | runtime image `sjv-postgresql` | sestavení v `postgresql/Dockerfile`; build toolchain se maže |
 | Traefik / CrowdSec | proxy, WAF | Compose aktuálního testovacího VPS; spouští `deploy.sh` | digest pin v `.env.example` / runtime `.env` |
@@ -82,7 +85,7 @@ Klasifikace:
 
 ### Provoz
 
-Skripty `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh` a `post-deploy.sh` volají `check_environment`. Ta vyžaduje root a příkazy `awk`, `base64`, `cmp`, `cp`, `date`, `find`, `findmnt`, `flock`, `head`, `install`, `mktemp`, `sort`, `stat` a `tr`. `deploy.sh` a `post-deploy.sh` navíc chtějí `docker` a fungující `docker compose`. `init-backup.sh` je chce jen tehdy, když je vzdálený repozitář vyplněný a běží mimo testovací režim. `create-dashboard-user.sh` chce `htpasswd`. `init-mosquitto-dynsec.sh` chce hostitelský `python3` a `docker`; `mosquitto_passwd -U` běží jednorázově přes `docker run --rm --network none --read-only` připnutého `MOSQUITTO_IMAGE`, ne v běžícím `sjv-mosquitto` a ne instalací Mosquitta na hostitele. `rotate-traefik-logs.sh` chce root, `gzip`, `truncate`, `sync`, `date`, `find`, `cp` a `mktemp`. `shellcheck` mezi provozními příkazy není. Provozní instalace bez vývojových testů `shellcheck` nepotřebuje.
+Skripty `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh` a `post-deploy.sh` volají `check_environment`. Ta vyžaduje root a příkazy `awk`, `base64`, `cmp`, `cp`, `date`, `find`, `findmnt`, `flock`, `head`, `install`, `mktemp`, `sort`, `stat` a `tr`. `deploy.sh` a `post-deploy.sh` navíc chtějí `docker` a fungující `docker compose`. `build-wmbusmeters.sh` a `test-wmbusmeters.sh` chtějí Docker CLI a dostupný Docker daemon. `test-wmbusmeters.sh` navíc chce hostitelský `jq`. `init-backup.sh` je chce jen tehdy, když je vzdálený repozitář vyplněný a běží mimo testovací režim. `create-dashboard-user.sh` chce `htpasswd`. `init-mosquitto-dynsec.sh` chce hostitelský `python3` a `docker`; `mosquitto_passwd -U` běží jednorázově přes `docker run --rm --network none --read-only` připnutého `MOSQUITTO_IMAGE`, ne v běžícím `sjv-mosquitto` a ne instalací Mosquitta na hostitele. `rotate-traefik-logs.sh` chce root, `gzip`, `truncate`, `sync`, `date`, `find`, `cp` a `mktemp`. `shellcheck` mezi provozními příkazy není. Provozní instalace bez vývojových testů `shellcheck` nepotřebuje.
 
 ### Vývoj a testování
 
@@ -147,17 +150,52 @@ Před `deploy.sh` musí `sudo ./scripts/check-env.sh` skončit patičkou `Enviro
 
 ## D. Instalace
 
-`upgrade.sh` v repozitáři není. Následující pořadí je první instalace, ne aktualizace.
+`upgrade.sh` v repozitáři není. Následující pořadí je první instalace na čistém testovacím kontejneru `sjv-monitoring`, ne aktualizace.
+
+Před skripty musí být hotový Git checkout mimo `/docker-data` a na hostiteli musí být Docker Engine a Compose plugin. Tuto přípravu skripty neinstalují. Pak:
+
+1. `sudo ./scripts/init.sh`
+2. `sudo ./scripts/build-wmbusmeters.sh`
+3. `sudo ./scripts/test-wmbusmeters.sh`
+4. pokračovat `update-env.sh`, úpravou `.env`, `check-env.sh` a `deploy.sh`
+
+`init.sh` jen připraví adresáře a zkopíruje soubory. Vlastní image nestaví. `deploy.sh` vlastní image také nestaví, protože spouští jen Traefik, CrowdSec a `sjv-backup` a nepoužívá `--build`. Nové build a test skripty jsou nutné právě proto, že sestavení a ověření image jsou samostatný krok z runtime adresáře `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. `BASE_IMAGE` se bere z `pins` v tomto adresáři. Úspěšné sestavení skončí patičkou `wmbusmeters image build completed`. Úspěšný test vypíše smoke test a dekódování veřejného telegramu a SJV telegramy nechá `NEOVĚŘENO`. Ani jeden z těchto kroků nespouští službu wmbusmeters. Produkční VPS dostane stejný postup až v etapě C.
 
 ### `init.sh`
 
-Spouští se jako první, na stroji s mountem `/docker-data`. Založí adresáře, zúží příliš otevřená práva, odmítne symlink a adresář jiného vlastníka a zkopíruje soubory stacku bez tajemství: `.env.example`, Compose, `configs/`, `postgresql/` včetně `Dockerfile`, `pgbackrest.conf` a `docker-entrypoint-initdb.d` a `backup/` včetně `Dockerfile` a `sjv-backup.sh`. Cíle build contextu jsou `/docker-data/stacks/infrastructure-sjv/postgresql` a `/docker-data/stacks/infrastructure-sjv/backup`. Soubor, který už se shoduje, se nepřepíše. Existující `.env` nemění. Kontejnery ani data nemaže.
+Spouští se jako první, na stroji s mountem `/docker-data`. Založí adresáře, zúží příliš otevřená práva, odmítne symlink a adresář jiného vlastníka a zkopíruje soubory stacku bez tajemství: `.env.example`, Compose, `configs/`, `postgresql/` včetně `Dockerfile`, `pgbackrest.conf` a `docker-entrypoint-initdb.d`, `backup/` včetně `Dockerfile` a `sjv-backup.sh` a `wmbusmeters/` včetně `Dockerfile`, `build.sh`, `pins`, `.dockerignore` a `drivers/sontex868.xmq`. Cíle build contextu jsou `/docker-data/stacks/infrastructure-sjv/postgresql`, `/docker-data/stacks/infrastructure-sjv/backup` a `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. Soubor, který už se shoduje, se nepřepíše. Existující `.env` nemění. Kontejnery ani data nemaže.
 
 ```bash
 sudo ./scripts/init.sh
 ```
 
-Úspěch je patička `Initialization completed. Next: ./scripts/update-env.sh`. Opakovaný běh je bezpečný. Bez argumentů. `--help` vypíše použití.
+Úspěch je patička `Initialization completed. Next: ./scripts/update-env.sh`. Text patičky zůstal beze změny. Další krok čisté instalace vlastního image je ale `build-wmbusmeters.sh`, protože `init.sh` jen synchronizuje soubory. Opakovaný běh je bezpečný. Bez argumentů. `--help` vypíše použití.
+
+`init.sh` Docker nespouští. Zkopíruje build context `wmbusmeters/` do `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. Sestavení z Git checkoutu se nepoužívá. Existující `.env`, kontejnery a data nemění.
+
+### `build-wmbusmeters.sh`
+
+Až po `init.sh`, na testovacím VPS `sjv-monitoring`. Sestaví image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` z runtime adresáře `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. `BASE_IMAGE` se čte z `pins` v tomto adresáři a musí být připnutý digest `docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c`. Floating tag skript odmítne. Před sestavením ověří, že adresář není symlink, že obsahuje běžné soubory `Dockerfile`, `build.sh`, `pins`, `.dockerignore` a `drivers/sontex868.xmq`, že se shodují s checkoutem a že context neobsahuje `.env`, tajné soubory ani AES klíče. Když context chybí nebo se liší, skript skončí a chce nejdřív `init.sh`.
+
+```bash
+sudo ./scripts/build-wmbusmeters.sh
+```
+
+Skript sám Docker CLI nevolá. Sestavení provede jen pevná funkce `docker_build_wmbusmeters` v `scripts/lib/deploy/docker.sh`. Volající nemůže předat image, tag, cestu ani jiný Docker příkaz. Během sestavení `wmbusmeters/build.sh` vygeneruje testy jen z projektového driveru `sontex868` a spustí upstream `tests/test_generated_tests.sh` spolu s `tests/testit.sh`. Neúspěch testu driveru sestavení zastaví. Úspěch je patička `wmbusmeters image build completed: infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Skript nespouští Compose, `deploy.sh`, databázi ani službu wmbusmeters. Existující image nemaže. Bez argumentů. `--help` vypíše použití. V testovacím režimu skutečné sestavení odmítne.
+
+`deploy.sh` tento image nestaví, protože jeho úloha je vykreslení, sítě a start jen Traefiku, CrowdSec a `sjv-backup`. Compose služba nemá `build` a `docker compose up` image samo nesestaví.
+
+### `test-wmbusmeters.sh`
+
+Až po úspěšném `build-wmbusmeters.sh`. Ověří už sestavený image jednorázovým během: pevný tag, `--rm`, `--network none`, `--read-only`, `--cap-drop ALL`, `no-new-privileges` a neprivilegovaný uživatel image. Nepřipojuje databázi, MQTT, produkční data ani tajemství.
+
+```bash
+sudo ./scripts/test-wmbusmeters.sh
+```
+
+Skript rozlišuje sestavení image, runtime smoke test, test ovladače na veřejném upstream telegramu a ověření pěti skutečných SJV telegramů. Smoke test kontroluje existenci image, `--help`, `--version` s commitem `80ea82184569412d53060037ed8e9bd3af1b6b05` a driver `sontex868`. Test ovladače použije veřejný telegram z driveru a CLI tvar, který upstream 3.1.1 dokumentuje: hex telegram na příkazové řádce, `--format=json` a `NOKEY`. JSON pak samostatně ověří hostitelský `jq`: `driver`, `current_consumption_hca`, `set_date`, `consumption_at_set_date_hca`, `set_year_code_counter`, všech 17 historických HCA hodnot a jejich data, a nepřítomnost `2127-07-01` i `2127-01-01`. Očekávané hodnoty bere z doloženého kontraktu projektového driveru. Telegram zůstává bez AES klíče. Pět skutečných SJV telegramů v repozitáři není; skript je nevymýšlí a jejich ověření vypíše jako `NEOVĚŘENO`. Úspěch smoke testu a veřejného dekódování je patička, která SJV testy nechá `NEOVĚŘENO`. Skript nespouští trvalou Compose službu, nemění Compose, databázi ani jiné kontejnery a image nemaže. Bez argumentů. `--help` vypíše použití. Před během musí být na hostiteli `jq`.
+
+Tento krok službu wmbusmeters nespouští. Produkční VPS dostane stejný postup až v samostatné etapě C.
 
 ### `update-env.sh`
 
@@ -311,7 +349,7 @@ SJV_DATABASE_URL="…" alembic -c alembic.ini upgrade head
 SJV_DATABASE_URL="…" alembic -c alembic.ini check
 ```
 
-Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0032_building_entrances`**. Izolované testy to ověřují dotazem `SELECT version_num FROM alembic_version`. Doložení 22. 12. 2026: head `0032` je IZOLOVANĚ OVĚŘENO. Živá testovací DB podle doložení 20. 12. 2026 zůstává na `0031`; živá migrace na `0032` je NEOVĚŘENO. Decode worker chybí.
+Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři není. Po `upgrade head` má tabulka `alembic_version` jeden řádek **`0033_meter_registry_api`**. Izolované testy to ověřují dotazem `SELECT version_num FROM alembic_version`. Doložení 26. 12. 2026: živá testovací DB `sjv` i izolovaný schema test jsou na `0033_meter_registry_api`. Historické doložení 22. 12. 2026 patří headu `0032_building_entrances`. Decode worker chybí.
 
 Řetěz revizí (aktuální head = poslední řádek):
 
@@ -349,8 +387,9 @@ Produkční obal, který by totéž spustil v `sjv-postgresql`, v repozitáři n
 | `0030_ingest_raw_queue` | `0029_daily_close_gapfill` | TX2 raw persist granty a `crc_error` |
 | `0031_ingest_rejections_mqtt_delivery` | `0030_ingest_raw_queue` | unikátní MQTT `delivery_sha256` na `ingest_rejections` |
 | `0032_building_entrances` | `0031_ingest_rejections_mqtt_delivery` | vchody, `apartments.entrance_id`, mapování bytů |
+| `0033_meter_registry_api` | `0032_building_entrances` | registr měřidel, zámek registrace a audit požadavku |
 
-Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0032_building_entrances`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty, R31 registr a pozdější migrace 0019–0032 používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
+Migrace `0004_receipt_status_update` nemění tabulky ani constrainty; jen udělí `sjv_collector` sloupcové `UPDATE (status)` na `ingest_receipts`. Bez ní selže R20 větev evaluatoru při `receipt_status = duplicate_delivery`. **Aktuální head je `0033_meter_registry_api`:** `alembic upgrade head` musí doběhnout celý řetěz **před** nasazením kódu, který R20 UPDATE, O4-B/uint kontroly, R39 daily objekty, R31 registr a pozdější migrace 0019–0033 používá. Pořadí: běžící PostgreSQL → ruční `SJV_DATABASE_URL` → `alembic -c alembic.ini upgrade head` → teprve potom provozní role collectoru s tímto evaluatorem. Periodický recovery worker ani host timer tím nevznikají.
 
 Všechny revize mají `downgrade`, který vyvolá chybu a označí migraci jako forward-only. Izolovaný test očekává, že `alembic downgrade -1` selže a v hlášení bude `forward-only`. Návrat schématu je obnova ze zálohy, ne downgrade. Skript, který by před migrací zálohu vynutil, dnes není.
 
@@ -384,7 +423,7 @@ Obnova produkčním `restore.sh` ověřit nejde, skript chybí. Lokální příp
 Aktualizace konfigurace a znovuspuštění Traefiku, CrowdSec a `sjv-backup`:
 
 1. V checkoutu převzít nový Git. Příkaz `git pull` a vzdálený repozitář tu nejsou určené.
-2. `sudo ./scripts/init.sh`, aby se do stacku dostala nová `.env.example`, soubory Compose a build context `postgresql/` a `backup/`.
+2. `sudo ./scripts/init.sh`, aby se do stacku dostala nová `.env.example`, soubory Compose a build context `postgresql/`, `backup/` a `wmbusmeters/`. Po změně driveru nebo build souborů znovu `sudo ./scripts/build-wmbusmeters.sh` a `sudo ./scripts/test-wmbusmeters.sh`.
 3. `sudo ./scripts/update-env.sh`. Existující uživatelské hodnoty a vygenerovaná hesla nechá. `framework` hodnoty srovná se šablonou.
 4. `sudo ./scripts/check-env.sh`.
 5. `sudo ./scripts/deploy.sh` nebo `sudo ./scripts/reload.sh`.
@@ -466,7 +505,9 @@ Audit z prázdného VPS kontejneru (dokumentace vs kód, 16. 12. 2026):
 
 | Krok | Závislost | Poznámka |
 | --- | --- | --- |
-| `init.sh` | mount `/docker-data`, checkout mimo něj | zakládá stack + data adresáře; `.env` nevytváří |
+| `init.sh` | mount `/docker-data`, checkout mimo něj | zakládá stack + data adresáře; `.env` nevytváří; Docker nestaví |
+| `build-wmbusmeters.sh` | synchronizovaný `/docker-data/stacks/infrastructure-sjv/wmbusmeters` | staví jen image; službu nespouští |
+| `test-wmbusmeters.sh` | sestavený image a hostitelský `jq` | jednorázová kontrola smoke testu a veřejného telegramu; SJV telegramy zůstávají NEOVĚŘENO |
 | `update-env.sh` | stack s kopií `.env.example` | generuje hesla včetně `MQTT_*` |
 | ruční úprava `.env` | dokumentační hostname / zbylé `set_*` | bez ní `check-env` selže |
 | `check-env.sh` | runtime `.env` | nic nezapisuje |
@@ -513,7 +554,9 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | Skript | Účel | Kdy spustit | Opakovatelnost |
 | --- | --- | --- | --- |
 | `scripts/init.sh` | adresáře a kopie stacku bez tajemství | první instalace a po změně souborů v Gitu | ano, existující `.env` nemění |
-| `scripts/update-env.sh` | vytvoří nebo doplní runtime `.env` | po `init.sh` a po změně `.env.example` | ano, tajemství a uživatelské hodnoty nechá |
+| `scripts/build-wmbusmeters.sh` | sestaví vlastní image z runtime contextu | po `init.sh`, před testem image | ano, existující image nemaže a službu nespouští |
+| `scripts/test-wmbusmeters.sh` | jednorázová kontrola sestaveného image hostitelským `jq` | po úspěšném buildu image | ano, Compose službu nespouští |
+| `scripts/update-env.sh` | vytvoří nebo doplní runtime `.env` | po testu image a po změně `.env.example` | ano, tajemství a uživatelské hodnoty nechá |
 | `scripts/check-env.sh` | kontrola `.env` a práv, nic nezapisuje | před `deploy.sh` a kdykoli potom | ano |
 | `scripts/create-dashboard-user.sh` | heslo dashboardu mimo Git | před publikací dashboardu | ano, ostatní účty nechá |
 | `scripts/deploy.sh` | sítě, Traefik, CrowdSec a `sjv-backup` | první instalace těchto služeb a jejich aktualizace | ano, cizí sítě a kontejnery nemaže |

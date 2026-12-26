@@ -16,6 +16,9 @@
 # helpers read the Restic repository through a one-shot sjv-backup container
 # and create or remove only containers named sjv-n4-restic-*, sjv-n4-restore-*
 # or sjv-n4-dump-*. They do not mount the live PGDATA or the live repository.
+# wmbusmeters build and one-shot image checks use only the fixed helpers
+# docker_build_wmbusmeters and docker_wmbusmeters_*. Callers cannot choose
+# the image, the tag, the build context or extra Docker options.
 
 docker_require_managed_name() {
     case "$1" in
@@ -119,6 +122,12 @@ docker_restart() {
 docker_cli_available() {
     command -v docker >/dev/null 2>&1 || return 1
     docker compose version >/dev/null 2>&1
+}
+
+# Engine check for the wmbusmeters image scripts. Compose is not required.
+docker_engine_available() {
+    command -v docker >/dev/null 2>&1 || return 1
+    docker info >/dev/null 2>&1
 }
 
 # TRAEFIK_PROXY_ADDRESS is computed at render time and is intentionally absent
@@ -1017,4 +1026,71 @@ docker_n4_remove_owned() {
         return 1
     fi
     return 0
+}
+
+# Fixed custom image. Callers cannot pass another tag or context.
+SJV_WMBUSMETERS_IMAGE="infrastructure-sjv/wmbusmeters:3.1.1-sontex868"
+SJV_WMBUSMETERS_BASE_IMAGE="docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c"
+SJV_WMBUSMETERS_PUBLIC_TELEGRAM="AF46EE4D2827282716087A80000000_046D040A9F2A036E770000426CE1F7436E660000525900008288016C61258388016E0000008D8801EE1E3533FE00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005FF2D0000803F8520FF2D0000803F0259AD0A0265D8041259AD0A8310FD3100000082106C01018110FD610082206C9F2A0BFD0F01030102FF2C000002FD66AC08"
+
+docker_wmbusmeters_refuse_test_mode() {
+    [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Test mode refuses wmbusmeters Docker operations."
+}
+
+# Builds only from the synced runtime context. No caller arguments.
+docker_build_wmbusmeters() {
+    local context pins_file base_image image_name
+    [[ $# -eq 0 ]] || fail "docker_build_wmbusmeters accepts no arguments."
+    docker_wmbusmeters_refuse_test_mode
+    context="${STACK_DIR}/wmbusmeters"
+    [[ "${context}" == "${STACK_DIR}/wmbusmeters" ]] || fail "Refusing an unexpected wmbusmeters build context."
+    [[ -d "${context}" && ! -L "${context}" ]] || fail "wmbusmeters build context is missing. Run ./scripts/init.sh first."
+    pins_file="${context}/pins"
+    [[ -f "${pins_file}" && ! -L "${pins_file}" ]] || fail "wmbusmeters pins are missing. Run ./scripts/init.sh first."
+    base_image="$(sed -n 's/^BASE_IMAGE=//p' "${pins_file}")"
+    image_name="$(sed -n 's/^IMAGE_NAME=//p' "${pins_file}")"
+    [[ "${base_image}" == "${SJV_WMBUSMETERS_BASE_IMAGE}" ]] \
+        || fail "BASE_IMAGE is not the pinned Debian digest."
+    [[ "${image_name}" == "${SJV_WMBUSMETERS_IMAGE}" ]] \
+        || fail "IMAGE_NAME is not the approved wmbusmeters tag."
+    [[ "${base_image}" == *@sha256:* ]] || fail "BASE_IMAGE is a floating tag."
+    docker build \
+        --pull=false \
+        --build-arg "BASE_IMAGE=${base_image}" \
+        -t infrastructure-sjv/wmbusmeters:3.1.1-sontex868 \
+        "${context}"
+}
+
+docker_wmbusmeters_image_present() {
+    [[ $# -eq 0 ]] || fail "docker_wmbusmeters_image_present accepts no arguments."
+    docker_wmbusmeters_refuse_test_mode
+    docker image inspect infrastructure-sjv/wmbusmeters:3.1.1-sontex868 >/dev/null
+}
+
+docker_wmbusmeters_image_user() {
+    [[ $# -eq 0 ]] || fail "docker_wmbusmeters_image_user accepts no arguments."
+    docker_wmbusmeters_refuse_test_mode
+    docker image inspect -f '{{.Config.User}}' infrastructure-sjv/wmbusmeters:3.1.1-sontex868
+}
+
+# One-shot smoke and decode runs. The image, network, privileges and user
+# come from this helper. Extra Docker options are not accepted.
+docker_wmbusmeters_run() {
+    local arg
+    docker_wmbusmeters_refuse_test_mode
+    for arg in "$@"; do
+        case "${arg}" in
+            --help|--version|--listdrivers=sontex868|--format=json|--silent) ;;
+            "${SJV_WMBUSMETERS_PUBLIC_TELEGRAM}") ;;
+            MyHeatCoster|sontex868|27282728|NOKEY) ;;
+            *) fail "Refusing an unexpected wmbusmeters argument." ;;
+        esac
+    done
+    docker run --rm \
+        --network none \
+        --read-only \
+        --cap-drop ALL \
+        --security-opt no-new-privileges:true \
+        infrastructure-sjv/wmbusmeters:3.1.1-sontex868 \
+        "$@"
 }

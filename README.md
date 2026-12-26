@@ -4,7 +4,7 @@ Informační systém SJV: sběr odečtů měřidel (wM-Bus), aplikace pro členy
 
 **Výchozí bod pro pokračování práce:** [docs/project-state.md](docs/project-state.md) — co je hotové, otestované, nasazené, co chybí a nejbližší krok.
 
-Stav: etapa **A** na testovacím VPS. Historické označení B2 zůstává u instalačních postupů záloh. Testovací data se do produkce nepřenášejí. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose, ale deploy je nespouští. Include collectoru neznamená spuštění. Aktuální Alembic head kódu je `0032_building_entrances` · IZOLOVANĚ OVĚŘENO 22. 12. 2026. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, lokální příprava, full backup, denní snapshot, N2, `restic check` a `pgbackrest verify`. Obnova celého Restic snapshotu zůstává otevřená. Zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`) existuje; collector je IZOLOVANĚ OVĚŘENO a NENASAZENO. Decode worker chybí. Cesta příjmu končí `decode_queue`. Aplikační registrace měřidel chybí. Web se teď neimplementuje; UI až etapa D po etapě C. Cílová databáze je PostgreSQL 19.0. Aktuální evidence: [docs/project-state.md](docs/project-state.md). Stavy: IMPLEMENTOVÁNO · NEIMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO · PROVOZNĚ OVĚŘENO · NASAZENO · NEOVĚŘENO.
+Stav: etapa **A** na testovacím VPS. Historické označení B2 zůstává u instalačních postupů záloh. Testovací data se do produkce nepřenášejí. `deploy.sh` spouští Traefik, CrowdSec a `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose, ale deploy je nespouští. Include collectoru neznamená spuštění. Aktuální Alembic head kódu je `0033_meter_registry_api`. Živá testovací databáze `sjv` je na tomto headu · doloženo 26. 12. 2026. Historické izolované ověření `0032_building_entrances` zůstává datované 22. 12. 2026. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, lokální příprava, full backup, denní snapshot, N2, `restic check` a `pgbackrest verify`. Obnova celého Restic snapshotu zůstává otevřená. Zdroj `app/backend` (ingest, klíče, Alembic, `sjv_collector`) existuje; collector je IZOLOVANĚ OVĚŘENO a NENASAZENO. Decode worker chybí. Cesta příjmu končí `decode_queue`. Instalační integrace vlastního image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` je ve zdrojích. Image zůstává NESESTAVENO a NEOVĚŘENO. Aplikační registrace měřidel chybí. Web se teď neimplementuje; UI až etapa D po etapě C. Cílová databáze je PostgreSQL 19.0. Aktuální evidence: [docs/project-state.md](docs/project-state.md). Stavy: IMPLEMENTOVÁNO · NEIMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO · PROVOZNĚ OVĚŘENO · NASAZENO · NEOVĚŘENO.
 
 ## Dokumentace
 
@@ -33,6 +33,8 @@ Stav: etapa **A** na testovacím VPS. Historické označení B2 zůstává u ins
 
 ```bash
 sudo ./scripts/init.sh                  # adresáře a kopie souborů bez tajemství
+sudo ./scripts/build-wmbusmeters.sh     # vlastní image z runtime build contextu; službu nespouští
+sudo ./scripts/test-wmbusmeters.sh      # jednorázová kontrola sestaveného image
 sudo ./scripts/update-env.sh            # vytvoří nebo doplní runtime .env
 sudo ./scripts/check-env.sh             # ověří .env, nic nemění
 sudo ./scripts/create-dashboard-user.sh # heslo dashboardu, mimo Git

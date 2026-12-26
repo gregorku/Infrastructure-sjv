@@ -800,6 +800,131 @@ test_postgresql_build_context() {
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
 }
 
+wmbusmeters_in_deploy_items() {
+    local item found=0
+    for item in "${DEPLOY_ITEMS[@]}"; do
+        [[ "${item}" == "wmbusmeters" ]] && found=1
+    done
+    [[ "${found}" -eq 1 ]]
+}
+
+wmbusmeters_tree_matches_git() {
+    local src="${REPO_ROOT}/wmbusmeters"
+    local stack="${T_BASE}/stacks/infrastructure-sjv/wmbusmeters"
+    local rel copied expected
+    [[ -d "${stack}" && ! -L "${stack}" ]] || return 1
+    expected="$(cd -- "${src}" && find . -type f -print | sed 's|^\./||' | sort)"
+    copied="$(cd -- "${stack}" && find . -type f -print | sed 's|^\./||' | sort)"
+    [[ -n "${expected}" && "${copied}" == "${expected}" ]] || return 1
+    while IFS= read -r rel; do
+        [[ -n "${rel}" ]] || continue
+        [[ -f "${stack}/${rel}" && ! -L "${stack}/${rel}" ]] || return 1
+        cmp -s "${src}/${rel}" "${stack}/${rel}" || return 1
+        [[ "$(stat -c %a "${stack}/${rel}")" == "644" ]] || return 1
+    done <<< "${expected}"
+}
+
+wmbusmeters_named_files_match() {
+    local src="${REPO_ROOT}/wmbusmeters"
+    local stack="${T_BASE}/stacks/infrastructure-sjv/wmbusmeters"
+    local rel
+    for rel in Dockerfile build.sh pins .dockerignore drivers/sontex868.xmq; do
+        [[ -f "${src}/${rel}" && -f "${stack}/${rel}" && ! -L "${stack}/${rel}" ]] || return 1
+        cmp -s "${src}/${rel}" "${stack}/${rel}" || return 1
+    done
+}
+
+wmbusmeters_compose_is_profile_only() {
+    local compose="${T_BASE}/stacks/infrastructure-sjv/compose/70-wmbusmeters.yml"
+    [[ -f "${compose}" && ! -L "${compose}" ]] || return 1
+    grep -q 'image: infrastructure-sjv/wmbusmeters:3.1.1-sontex868' "${compose}" || return 1
+    grep -q 'pull_policy: never' "${compose}" || return 1
+    grep -A2 '^    profiles:' "${compose}" | grep -q 'wmbusmeters' || return 1
+    ! grep -Eq '^[[:space:]]*build:' "${compose}" || return 1
+    ! grep -Eq '^[[:space:]]*ports:' "${compose}" || return 1
+    grep -q 'network_mode: none' "${compose}" || return 1
+}
+
+wmbusmeters_repeat_leaves_files() {
+    local stack="${T_BASE}/stacks/infrastructure-sjv/wmbusmeters"
+    local before after
+    before="$(cd -- "${stack}" && find . -type f -printf '%P %i %T@\n' | sort)"
+    sleep 1
+    run_script init.sh
+    [[ "${T_RC}" -eq 0 ]] || return 1
+    after="$(cd -- "${stack}" && find . -type f -printf '%P %i %T@\n' | sort)"
+    [[ "${before}" == "${after}" ]] || return 1
+    [[ "${T_OUT}" == *"Unchanged wmbusmeters/Dockerfile"* ]] \
+        && [[ "${T_OUT}" == *"Unchanged wmbusmeters/build.sh"* ]] \
+        && [[ "${T_OUT}" == *"Unchanged wmbusmeters/pins"* ]]
+}
+
+test_wmbusmeters_build_context() {
+    print_section "wmbusmeters build context"
+    local docker_data_before stack
+    docker_data_before="$(docker_data_snapshot)"
+    t_check "wmbusmeters is a deployment item" wmbusmeters_in_deploy_items
+    infra_reset_base
+    run_script init.sh
+    t_check "init.sh copies the wmbusmeters build context" test "${T_RC}" -eq 0
+    t_check "the first copy reports the wmbusmeters Dockerfile" \
+        t_contains "${T_OUT}" "Synchronized wmbusmeters/Dockerfile"
+    t_check "Dockerfile, build.sh, pins, .dockerignore and driver match Git" \
+        wmbusmeters_named_files_match
+    t_check "the copied wmbusmeters tree matches Git" wmbusmeters_tree_matches_git
+    t_check "the compose fragment uses the custom image and stays profile-only" \
+        wmbusmeters_compose_is_profile_only
+    t_check "deploy.sh does not start wmbusmeters" \
+        bash -c '! grep -q wmbusmeters "$1" && ! grep -q -- "--build" "$1"' _ "${REPO_ROOT}/scripts/deploy.sh"
+    t_check "a repeated sync leaves identical wmbusmeters files unchanged" \
+        wmbusmeters_repeat_leaves_files
+    t_check "synchronizing wmbusmeters does not write into the data directory" \
+        test ! -e "${T_BASE}/infrastructure-sjv/wmbusmeters"
+    t_check "synchronizing wmbusmeters does not touch /docker-data" \
+        bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+
+    stack="${T_BASE}/stacks/infrastructure-sjv"
+    run_script build-wmbusmeters.sh --help
+    t_check "build-wmbusmeters.sh --help succeeds" test "${T_RC}" -eq 0
+    t_check "build-wmbusmeters.sh --help names the runtime context" \
+        t_contains "${T_OUT}" "wmbusmeters"
+
+    docker_data_before="$(docker_data_snapshot)"
+    run_script build-wmbusmeters.sh
+    t_check "test mode refuses the real wmbusmeters build" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"Test mode refuses the real wmbusmeters image build"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "refused test-mode build does not touch /docker-data" \
+        bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+
+    rm -f "${stack}/wmbusmeters/Dockerfile"
+    docker_data_before="$(docker_data_snapshot)"
+    run_script build-wmbusmeters.sh
+    t_check "a missing build context file asks for init.sh" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"Run ./scripts/init.sh first"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "rejected missing context does not touch /docker-data" \
+        bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+
+    run_script init.sh
+    t_check "init.sh restores the wmbusmeters build context" test "${T_RC}" -eq 0
+    printf 'changed\n' >> "${stack}/wmbusmeters/pins"
+    run_script build-wmbusmeters.sh
+    t_check "a build context that differs from Git asks for init.sh" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"Run ./scripts/init.sh first"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+
+    run_script test-wmbusmeters.sh --help
+    t_check "test-wmbusmeters.sh --help succeeds" test "${T_RC}" -eq 0
+    docker_data_before="$(docker_data_snapshot)"
+    run_script test-wmbusmeters.sh
+    t_check "test mode refuses wmbusmeters image checks" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"Test mode refuses wmbusmeters image checks"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "refused image checks do not touch /docker-data" \
+        bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+}
+
 mosquitto_conf_in_git_only() {
     local src="${REPO_ROOT}/configs/mosquitto"
     local stack="${T_BASE}/stacks/infrastructure-sjv/configs/mosquitto"
@@ -1226,6 +1351,7 @@ run_infra_tests() {
     test_infra_log_rotation
     test_backup_build_context
     test_postgresql_build_context
+    test_wmbusmeters_build_context
     test_postgresql_service
     test_mosquitto_layout_and_sync
     test_mosquitto_service

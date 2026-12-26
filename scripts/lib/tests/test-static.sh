@@ -115,6 +115,8 @@ static_docker_sh_unexpected_invocations() {
         # N2 restore test: fixed inspect/run/stop/rm against live read-only
         # checks and disposable sjv-n2-* containers only.
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+image[[:space:]]+inspect([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+info([[:space:]]|$) ]] && continue
+        [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+build([[:space:]]|$) ]] && continue
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+port([[:space:]]|$) ]] && continue
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+logs([[:space:]]|$) ]] && continue
         [[ "${line}" =~ ^[[:space:]]*docker[[:space:]]+stop([[:space:]]|$) ]] && continue
@@ -222,7 +224,7 @@ static_test_forbidden() {
 
     hits="$(static_docker_sh_unexpected_invocations "${REPO_ROOT}/scripts/lib/deploy/docker.sh")"
     if [[ -z "${hits}" ]]; then
-        t_pass "docker.sh only uses inspect, create, exec, restart, compose, mosquitto_passwd run and N2 restore helpers"
+        t_pass "docker.sh only uses inspect, create, exec, restart, compose, mosquitto_passwd run, N2 restore helpers and the fixed wmbusmeters build"
     else
         t_fail "docker.sh has an unexpected docker invocation"
         printf '    %s\n' "${hits}"
@@ -712,7 +714,7 @@ static_test_tool_packages() {
 # extra docker run.
 static_n4_docker_run_scope_ok() {
     local file="$1"
-    local approved=" docker_mosquitto_passwd_u docker_n2_restore_backup docker_n2_start_restore docker_n2_start_dump docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump "
+    local approved=" docker_mosquitto_passwd_u docker_n2_restore_backup docker_n2_start_restore docker_n2_start_dump docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump docker_wmbusmeters_run "
     local fn_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)\(\)'
     local end_re='^}[[:space:]]*$'
     local run_re='^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)'
@@ -765,6 +767,7 @@ static_test_backup_init() {
         /^docker_n4_restore_backup\(\)/ { in_fn=1 }
         /^docker_n4_start_restore\(\)/ { in_fn=1 }
         /^docker_n4_start_dump\(\)/ { in_fn=1 }
+        /^docker_wmbusmeters_run\(\)/ { in_fn=1 }
         in_fn && /^}/ { in_fn=0 }
         /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
     ' "${docker_sh}")"
@@ -885,6 +888,19 @@ EOF
         bash -c 'grep -q "^docker_compose_init_backup$" "$1" && ! grep -Eq "^[[:space:]]*docker([[:space:]]|$)" "$1"' _ "${init_sh}"
     t_check "deploy.sh starts backup without PostgreSQL" \
         bash -c '[[ "$(grep -c "^docker_compose " "$1")" -eq 1 ]] && grep -qx "docker_compose up -d traefik crowdsec sjv-backup" "$1"' _ "${deploy_sh}"
+    t_check "deploy.sh does not build or start wmbusmeters" \
+        bash -c '! grep -Eq "wmbusmeters|--build|docker_build_wmbusmeters" "$1"' _ "${deploy_sh}"
+    t_check "docker build stays inside docker_build_wmbusmeters" \
+        bash -c 'body="$(awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1")"; [[ "$body" == *"docker build"* ]] && [[ "$(grep -c "docker build" "$1")" -eq 1 ]] && ! awk "BEGIN{ok=1} /^docker_build_wmbusmeters\\(\\)/{skip=1} skip && /^}/{skip=0; next} !skip && /docker build/{ok=0} END{exit !ok}" "$1"' _ "${docker_sh}"
+    t_check "docker_build_wmbusmeters accepts no caller arguments" \
+        bash -c 'awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1" | grep -q "accepts no arguments" && ! awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1" | grep -Eq "\\\$[@*]|\\\$\\{?[0-9]"' _ "${docker_sh}"
+    t_check "docker_build_wmbusmeters pins the runtime context, digest and tag" \
+        bash -c 'body="$(awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1")"; [[ "$body" == *"\${STACK_DIR}/wmbusmeters"* ]] && [[ "$body" == *"infrastructure-sjv/wmbusmeters:3.1.1-sontex868"* ]] && [[ "$body" == *"BASE_IMAGE="* ]] && [[ "$body" == *"--pull=false"* ]]' _ "${docker_sh}"
+    t_check "new wmbusmeters scripts contain no direct Docker command" \
+        bash -c '! grep -Eq "^[[:space:]]*docker([[:space:]]|$)" "$1" && ! grep -Eq "^[[:space:]]*docker([[:space:]]|$)" "$2" && grep -q "docker_build_wmbusmeters" "$1" && grep -q "docker_wmbusmeters_run" "$2"' \
+        _ "${REPO_ROOT}/scripts/build-wmbusmeters.sh" "${REPO_ROOT}/scripts/test-wmbusmeters.sh"
+    t_check "wmbusmeters run helper keeps the one-shot isolation flags" \
+        bash -c 'body="$(awk "/^docker_wmbusmeters_run\\(\\)/,/^}/" "$1")"; [[ "$body" == *"--network none"* ]] && [[ "$body" == *"--read-only"* ]] && [[ "$body" == *"--cap-drop ALL"* ]] && [[ "$body" == *"no-new-privileges:true"* ]] && [[ "$body" == *"infrastructure-sjv/wmbusmeters:3.1.1-sontex868"* ]]' _ "${docker_sh}"
     hits="$(grep -nE '(^|[[:space:]])(forget|prune|--insecure-tls)([[:space:]]|$)' "${init_sh}" "${docker_sh}" || true)"
     t_check "initialization does not forget, prune or disable TLS" test -z "${hits}"
 }

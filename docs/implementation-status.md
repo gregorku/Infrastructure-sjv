@@ -12,7 +12,7 @@ Kontrola 2026-12-26. Tento dokumentační zápis testy, Docker ani PostgreSQL ne
 | Doložené výsledky izolovaného běhu | ověření indexu a jeho definice včetně negativních scénářů; integrační testy registru měřidel; souběžná registrace stejného požadavku; testy instalací, výměn a oprávnění; testy ingestu, CRC, deduplikace a ACK; testy retenčních procesů a denní historie; testy na izolovaných klonech s příponou `_r`; dvě prázdné databáze `sjv` a `sjv_repeat` |
 | Registr měřidel | aplikační funkce a databázová oprávnění jsou izolovaně ověřené. Provozní CLI, import a provozní registrace zůstávají otevřené |
 | Decode worker | **NEIMPLEMENTOVÁNO** jako runtime |
-| wmbusmeters 3.1.1 | základní verze laboratorně ověřená 26. 12. 2026. Zdrojový driver `sontex868` a build context jsou v repozitáři. Vlastní image není sestavený. Runtime decode worker **NEIMPLEMENTOVÁNO**. Dekódovací provoz **NENASAZENO**. Detail: [wmbusmeters-sontex.md](wmbusmeters-sontex.md) |
+| wmbusmeters 3.1.1 | základní verze laboratorně ověřená 26. 12. 2026. Zdrojový driver `sontex868` a build context jsou v repozitáři. Instalační skripty `build-wmbusmeters.sh` a `test-wmbusmeters.sh` jsou IMPLEMENTOVÁNO. Vlastní image zůstává **NESESTAVENO · NEOVĚŘENO**. Runtime decode worker **NEIMPLEMENTOVÁNO**. Dekódovací provoz **NENASAZENO**. Detail: [wmbusmeters-sontex.md](wmbusmeters-sontex.md) |
 | Collector | **NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | Provozní E2E s ESP32 | **NEOVĚŘENO** |
 
