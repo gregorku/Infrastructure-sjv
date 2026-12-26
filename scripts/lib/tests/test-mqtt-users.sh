@@ -8,7 +8,7 @@ MQTT_USERS_DOCKER="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
 
 # In-memory Dynsec stand-in used by the Python unit checks.
 mqtt_users_python() {
-    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/scripts/lib/mosquitto" python3 - "$@"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/scripts/lib/mosquitto" python3 "$@"
 }
 
 test_mqtt_users() {
