@@ -2,9 +2,12 @@
 #
 # Infrastructure-sjv
 #
-# Traefik, CrowdSec, the Restic client, PostgreSQL, Mosquitto and the MQTT
-# collector definition. This file does not start containers by itself.
+# Traefik, CrowdSec, the Restic client, PostgreSQL, Mosquitto, the MQTT
+# collector definition and the future wmbusmeters fragment.
+# This file does not start containers by itself.
 # deploy.sh starts only Traefik, CrowdSec and the backup client.
+# The wmbusmeters fragment defines no runnable service: the custom image
+# is not built yet. Include does not start a decode worker.
 #
 ###############################################################################
 
@@ -19,3 +22,4 @@ include:
   - compose/40-postgresql.yml
   - compose/50-mosquitto.yml
   - compose/60-collector.yml
+  - compose/70-wmbusmeters.yml

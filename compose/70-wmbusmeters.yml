@@ -1,0 +1,25 @@
+###############################################################################
+#
+# Future wmbusmeters decode tool. Included by compose.yml so the stack copy
+# carries the fragment. This file does not define a runnable service.
+#
+# The custom sontex868 image is not built yet. This repository has no
+# Dockerfile and no build context for that image. The official laboratory
+# image wmbusmeters/wmbusmeters:release-3.1.1 is not the final image of the
+# modified driver and is not referenced here as a service image.
+#
+# deploy.sh does not start a wmbusmeters service. Include does not start
+# containers. This fragment is not the decode worker.
+# Laboratory record: docs/wmbusmeters-sontex.md
+#
+###############################################################################
+
+# Compose ignores this extension field for container startup.
+# A real optional profile may be added only after the custom image exists.
+x-sjv-wmbusmeters-future:
+  status: custom-image-not-built
+  required_version: "3.1.1"
+  future_profile: wmbusmeters
+  publishes_ports: false
+  started_by_deploy: false
+  decode_worker: false

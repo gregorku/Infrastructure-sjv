@@ -12,6 +12,7 @@ Kontrola 2026-12-26. Tento dokumentační zápis testy, Docker ani PostgreSQL ne
 | Doložené výsledky izolovaného běhu | ověření indexu a jeho definice včetně negativních scénářů; integrační testy registru měřidel; souběžná registrace stejného požadavku; testy instalací, výměn a oprávnění; testy ingestu, CRC, deduplikace a ACK; testy retenčních procesů a denní historie; testy na izolovaných klonech s příponou `_r`; dvě prázdné databáze `sjv` a `sjv_repeat` |
 | Registr měřidel | aplikační funkce a databázová oprávnění jsou izolovaně ověřené. Provozní CLI, import a provozní registrace zůstávají otevřené |
 | Decode worker | **NEIMPLEMENTOVÁNO** jako runtime |
+| wmbusmeters 3.1.1 | základní verze laboratorně ověřená 26. 12. 2026. Vlastní úpravy `sontex868` jsou rozpracované. Runtime decode worker **NEIMPLEMENTOVÁNO**. Dekódovací provoz **NENASAZENO**. Detail: [wmbusmeters-sontex.md](wmbusmeters-sontex.md) |
 | Collector | **NENASAZENO · PROVOZNĚ NEOVĚŘENO** |
 | Provozní E2E s ESP32 | **NEOVĚŘENO** |
 
@@ -215,7 +216,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | --- | --- |
 | Stav | ČÁSTEČNĚ · M1–M3 + R31 schema HOTOVO v kódu · writer enqueue PLÁNOVÁNO |
 | Implementováno | Alembic **0017** je dílčí historický stav etapy R31 schema, ne aktuální Alembic head. Dále: readings/provenience; daily + trigger; fronta + enqueue; `raw_telegram_daily`; **M3** close; **R31** instalace/výměny/ověření; 0032 vchody a mapování bytů; 0033 databázová podpora registru |
-| Chybí | Runtime decode worker; AES v provozu; writer reading+enqueue; provozní close scheduler; `GRANT SELECT` na `raw_telegrams` pro `sjv_worker` v migracích není; hodinová historie záměrně **není** cílem. Keeper má v SQL 36měsíční `sjv_retain_raw_telegram_daily`. Scheduler `maintenance.sh` chybí |
+| Chybí | Runtime decode worker; AES v provozu; writer reading+enqueue; provozní close scheduler; `GRANT SELECT` na `raw_telegrams` pro `sjv_worker` v migracích není; hodinová historie záměrně **není** cílem. Keeper má v SQL 36měsíční `sjv_retain_raw_telegram_daily`. Scheduler `maintenance.sh` chybí. Základní wmbusmeters 3.1.1 je laboratorně ověřený; vlastní úpravy `sontex868` jsou rozpracované; vlastní image není hotový. Viz [wmbusmeters-sontex.md](wmbusmeters-sontex.md) |
 | Další krok | Etapa A: registrace měřidel, decode worker, writer reading→enqueue, provozní close, údržba. Historické interní názvy Etapa D/I nejsou aktuální plán. R31 schema je v `f792256` |
 | Závislosti | `sjv_keys`, app-kek; plán [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md); Q11 A; R31 |
 | Retence telegramů | **Schválené R39:** poslední telegram dne / **36 měsíců** (+ keeper). **SQL dnes:** unikáty `raw_telegrams` stále 24m (`sjv_retain_ingest_month`) — otevřený implementační nesoulad. Keeper `raw_telegram_daily` má 36měsíční funkci `sjv_retain_raw_telegram_daily`. Scheduler `maintenance.sh` **NEIMPLEMENTOVÁNO**. Odečty, denní historie, instalace/výměny/ověření = trvale |

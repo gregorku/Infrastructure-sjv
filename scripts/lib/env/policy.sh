@@ -37,6 +37,7 @@ declare -gA ENV_POLICY=(
     [POSTGRES_IMAGE]=framework
     [PGBACKREST_VERSION]=framework
     [MOSQUITTO_IMAGE]=framework
+    [WMBUSMETERS_VERSION]=framework
 
     [PG_DB]=framework
     [PG_BOOTSTRAP_USER]=framework

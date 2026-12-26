@@ -233,7 +233,7 @@ Postup podle priority:
 | stejný obsah, důvěryhodný čas, mimo `dedup_window`, do 60 dní | `suspect_replay`, vlastní příjem, bez odečtu, alarm. Ke staršímu telegramu se nepřipojí |
 | `server_only` nebo nejistota větší než okno, shoda obsahu do 60 dní | `probable_duplicate`: nový telegram `ambiguous`, kandidáti v `ingest_dedup_candidates`, bez odečtu a bez připojení |
 | `server_only` a žádná shoda do 60 dní | `needs_review`: rámec se uloží, odečet nevznikne |
-| stejný obsah starší než 60 dní | `too_old`. U pozdější kopie, která se tváří jako čerstvá, ji zachytí kontrola monotónnosti kumulativní hodnoty a maximálního průtoku při dekódování |
+| stejný obsah starší než 60 dní | `too_old`. U pozdější kopie monotónního měřidla, která se tváří jako čerstvá, ji zachytí kontrola monotónnosti kumulativní hodnoty a maximálního průtoku při dekódování. Pokles ročního čítače Sontex `current_consumption_hca` se za tuto kontrolu automaticky nepovažuje |
 | podvržená zpráva ze sítě | TLS a autentizace každého zařízení nebo koncového bodu. Účet zařízení smí publikovat jen do svých topiců |
 | rádiový replay (nahraný a znovu vyslaný telegram) | stejný rámec = stejný `frame_hash`. V okně s důvěryhodnou kotvou se sloučí. Mimo okno je to `suspect_replay`, ne potvrzená duplicita |
 
@@ -929,16 +929,23 @@ Každé měřidlo má v každém okamžiku právě jeden přiřazený stream (`m
 
 ## Dekódování
 
+Stav 26. 12. 2026: základní wmbusmeters **3.1.1** je laboratorně ověřený. Vlastní úpravy driveru `sontex868` jsou rozpracované. Runtime decode worker **NEIMPLEMENTOVÁNO**. Žádný dekódovací provoz není nasazený. Cesta příjmu končí `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue`. Laboratorní výsledky, CRC, Sontex profil, datum bez roku a požadované úpravy ovladače: [wmbusmeters-sontex.md](wmbusmeters-sontex.md).
+
 - Worker bere `decode_queue` přes `FOR UPDATE SKIP LOCKED` a volá zafixovaný `wmbusmeters` jako podproces s hex telegramem, driverem a klíčem z dešifrovaného úložiště. Výstup je JSON. Řádek fronty vložil přijímající proces. Worker ho po vyčerpání pokusů smaže.
-- Klíč AES se dešifruje jen v paměti workeru a nedostane se do argumentů procesu ani do logů. Předá se přes stdin, nebo přes dočasný soubor s právy `600` v tmpfs. Konkrétní způsob ověří PoC.
+- AES klíč se získá z `meters.aes_key_enc` prostřednictvím `sjv_keys.decrypt_meter_key` pouze v paměti workeru. Do wmbusmeters se předává přes stdin v paměti. Klíč nesmí být v argumentech příkazové řádky, souborech, tmpfs, `.env`, Compose, logu ani firmwaru. ESP32 klíč neobsahuje a telegram nedešifruje.
 - Čas odečtu (`measured_at`):
   - čas z hodin měřidla, pokud ho telegram obsahuje a je věrohodný (`time_basis = meter_clock`),
   - jinak `anchor_at` telegramu (`capture_estimate`).
-- **Kontroly věrohodnosti** proti efektivní řadě téhož streamu:
-  - kumulativní hodnota neklesá,
+- **Kontroly věrohodnosti** proti efektivní řadě téhož streamu se rozlišují podle druhu měřidla:
+  - u monotónních měřidel, například vodoměrů, kumulativní hodnota neklesá,
+  - Sontex `current_consumption_hca` je roční čítač a po novoročním resetu začíná znovu. Pokles tohoto ročního HCA čítače se automaticky nepovažuje za chybu ani za zápornou spotřebu,
+  - historické HCA hodnoty se ukládají jako samostatná měření,
+  - nulové hodnoty jsou platná měření,
   - přírůstek nepřekročí `max_flow_per_hour`.
 
-  Porušení znamená `quality = suspect`, příznak a anomálii. Odečet se uloží, ale do spotřeby se nezapočte, dokud administrátor nevyplní `accepted_at`. Hodnota se tím nemění.
+  Laboratorní evidence Sontex HCA je v [wmbusmeters-sontex.md](wmbusmeters-sontex.md). Provozní potvrzení resetu čeká na telegram 1. 1. 2027. Toto rozlišení nemění schválený datový kontrakt R39 ani databázové schéma a nezavádí novou aplikační logiku.
+
+  Porušení u monotónního měřidla nebo překročení `max_flow_per_hour` znamená `quality = suspect`, příznak a anomálii. Odečet se uloží, ale do spotřeby se nezapočte, dokud administrátor nevyplní `accepted_at`. Hodnota se tím nemění. Pokles ročního HCA čítače po resetu tuto automatickou klasifikaci nespouští.
 - `decoder_version` a u dat z adaptéru i `adapter_version` se ukládají k odečtu v okamžiku, kdy hodnota vznikla. Opětovné dekódování je případ 5 v [Pět případů, které se nesmí slít](#pět-případů-které-se-nesmí-slít): druhý aktivní odečet nevznikne.
 - Výsledky: `decoded`, `no_key`, `failed`.
 
