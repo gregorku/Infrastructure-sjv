@@ -47,6 +47,7 @@ smoke="NEOVĚŘENO"
 decode="NEOVĚŘENO"
 sjv="NEOVĚŘENO"
 
+# shellcheck disable=SC2119 # helper accepts no arguments; CLI options are refused above
 if ! docker_wmbusmeters_image_present; then
     error "Image build: NEOVĚŘENO. Image ${WMBUS_IMAGE} is missing. Run ./scripts/build-wmbusmeters.sh first."
     error "Runtime smoke test: NEOVĚŘENO"
@@ -56,6 +57,7 @@ if ! docker_wmbusmeters_image_present; then
 fi
 ok "Image build: image ${WMBUS_IMAGE} is present."
 
+# shellcheck disable=SC2119 # helper accepts no arguments; CLI options are refused above
 image_user="$(docker_wmbusmeters_image_user)"
 [[ "${image_user}" == "wmbusmeters" || "${image_user}" == "10003" || "${image_user}" == "10003:10003" ]] \
     || fail "The image user is not the unprivileged wmbusmeters account."
@@ -91,6 +93,7 @@ jq_json_true '.current_consumption_hca == 119' || fail "Public telegram current 
 jq_json_true '.set_date == "01.07."' || fail "Public telegram set_date is not 01.07."
 jq_json_true '.consumption_at_set_date_hca == 102' || fail "Public telegram set-date HCA is not 102."
 jq_json_true '.set_year_code_counter == 127' || fail "Public telegram year code is not 127."
+# shellcheck disable=SC2016 # jq evaluates this literal filter; the shell must not expand $
 jq_json_true '
     ([keys[] | select(test("^history_[0-9]{2}_hca$"))] | length) == 17
     and ([keys[] | select(test("^history_[0-9]{2}_date$"))] | length) == 17
@@ -117,6 +120,7 @@ for history_index in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17; do
         || fail "Public telegram history_${history_index}_date is not a string."
 done
 
+# shellcheck disable=SC2016 # jq evaluates this literal filter; the shell must not expand $
 jq_json_true '
     [paths(scalars) as $p | getpath($p) | select(type == "string")
      | select(test("2127-07-01|2127-01-01"))] | length == 0

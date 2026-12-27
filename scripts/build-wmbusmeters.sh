@@ -90,6 +90,8 @@ command -v docker >/dev/null 2>&1 || fail "Docker CLI is not available."
 docker_engine_available || fail "Docker daemon is not available."
 ok "Docker Engine is available."
 
+# shellcheck disable=SC2119 # helper accepts no arguments; CLI options are refused above
 docker_build_wmbusmeters
+# shellcheck disable=SC2119 # helper accepts no arguments; CLI options are refused above
 docker_wmbusmeters_image_present || fail "The built image ${WMBUS_IMAGE} is missing."
 print_footer "wmbusmeters image build completed: ${WMBUS_IMAGE}"

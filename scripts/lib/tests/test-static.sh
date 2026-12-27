@@ -707,14 +707,53 @@ static_test_tool_packages() {
         bash -c '! grep -Eq "python3|shellcheck" "$1"' _ "${common_sh}"
 }
 
-# docker run in docker.sh may appear only inside the mosquitto helper, the N2
-# helpers and the four approved N4 helpers. Each approved N4 helper must start
-# the container with docker run -d. Function names are taken from the
-# definition line, so a rename or a move into another function cannot hide an
-# extra docker run.
+# General docker run allowlist for docker.sh. Direct docker run is allowed
+# only inside these fixed helpers.
+static_docker_run_allowlist() {
+    printf '%s\n' \
+        docker_mosquitto_passwd_u \
+        docker_mqtt_users \
+        docker_n2_restore_backup \
+        docker_n2_start_restore \
+        docker_n2_start_dump \
+        docker_n4_restic \
+        docker_n4_restore_backup \
+        docker_n4_start_restore \
+        docker_n4_start_dump \
+        docker_wmbusmeters_run
+}
+
+# Prints docker run commands that sit outside the general allowlist.
+static_docker_run_outside_allowlist() {
+    local file="$1"
+    local approved=""
+    local fn
+    while IFS= read -r fn; do
+        approved+=" ${fn}"
+    done < <(static_docker_run_allowlist)
+    approved+=" "
+    awk -v approved="${approved}" '
+        /^[A-Za-z_][A-Za-z0-9_]*\(\)/ {
+            fn=$0
+            sub(/\(\).*/, "", fn)
+            in_fn=1
+            current=fn
+        }
+        in_fn && /^}/ { in_fn=0; current="" }
+        /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ {
+            if (!in_fn || index(approved, " " current " ") == 0) {
+                print NR ":" $0
+            }
+        }
+    ' "${file}"
+}
+
+# N4 docker run may appear only inside the four approved N4 helpers, and each
+# of those helpers must start the container with docker run -d. Direct
+# docker run in other approved helpers is checked by the general allowlist.
 static_n4_docker_run_scope_ok() {
     local file="$1"
-    local approved=" docker_mosquitto_passwd_u docker_n2_restore_backup docker_n2_start_restore docker_n2_start_dump docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump docker_wmbusmeters_run "
+    local approved=" docker_n4_restic docker_n4_restore_backup docker_n4_start_restore docker_n4_start_dump "
     local fn_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)\(\)'
     local end_re='^}[[:space:]]*$'
     local run_re='^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)'
@@ -729,11 +768,16 @@ static_n4_docker_run_scope_ok() {
         elif [[ "${line}" =~ ${end_re} ]]; then
             current=""
         elif [[ "${line}" =~ ${run_re} ]]; then
-            if [[ -z "${current}" || "${approved}" != *" ${current} "* ]]; then
+            if [[ -z "${current}" ]]; then
                 return 1
             fi
-            if [[ "${line}" =~ ${run_d_re} ]]; then
-                has_run_d["${current}"]=1
+            if [[ "${current}" == docker_n4_* ]]; then
+                if [[ "${approved}" != *" ${current} "* ]]; then
+                    return 1
+                fi
+                if [[ "${line}" =~ ${run_d_re} ]]; then
+                    has_run_d["${current}"]=1
+                fi
             fi
         fi
     done < "${file}"
@@ -741,6 +785,31 @@ static_n4_docker_run_scope_ok() {
         [[ -n "${has_run_d[${fn}]+set}" ]] || return 1
     done
     return 0
+}
+
+# Exactly one real docker build command, and only inside docker_build_wmbusmeters.
+# Comments and diagnostic strings that merely mention docker build are ignored.
+static_docker_build_scope_ok() {
+    local file="$1"
+    local fn_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)\(\)'
+    local end_re='^}[[:space:]]*$'
+    local build_re='^[[:space:]]*docker[[:space:]]+build([[:space:]]|$)'
+    local current="" line="" count=0 inside=0
+
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        if [[ "${line}" =~ ${fn_re} ]]; then
+            current="${BASH_REMATCH[1]}"
+        elif [[ "${line}" =~ ${end_re} ]]; then
+            current=""
+        elif [[ "${line}" =~ ${build_re} ]]; then
+            count=$((count + 1))
+            if [[ "${current}" == "docker_build_wmbusmeters" ]]; then
+                inside=$((inside + 1))
+            fi
+        fi
+    done < "${file}"
+    [[ "${count}" -eq 1 && "${inside}" -eq 1 ]]
 }
 
 static_test_backup_init() {
@@ -756,21 +825,8 @@ static_test_backup_init() {
         bash -c '! printf "%s\n" "$1" | grep -Eq "\\\$[@*]|\\\$\\{?[0-9]"' _ "${body}"
     t_check "compose up remains the only general compose operation" \
         bash -c 'awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "up) ;;" && ! awk "/^docker_compose\\(\\)/,/^}/" "$1" | grep -q "run)"' _ "${docker_sh}"
-    # docker run is allowed only inside docker_mosquitto_passwd_u, the N2 helpers
-    # and the approved N4 helpers.
-    hits="$(awk '
-        /^docker_mosquitto_passwd_u\(\)/ { in_fn=1 }
-        /^docker_n2_restore_backup\(\)/ { in_fn=1 }
-        /^docker_n2_start_restore\(\)/ { in_fn=1 }
-        /^docker_n2_start_dump\(\)/ { in_fn=1 }
-        /^docker_n4_restic\(\)/ { in_fn=1 }
-        /^docker_n4_restore_backup\(\)/ { in_fn=1 }
-        /^docker_n4_start_restore\(\)/ { in_fn=1 }
-        /^docker_n4_start_dump\(\)/ { in_fn=1 }
-        /^docker_wmbusmeters_run\(\)/ { in_fn=1 }
-        in_fn && /^}/ { in_fn=0 }
-        /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
-    ' "${docker_sh}")"
+    # docker run is allowed only inside the fixed helpers on the general allowlist.
+    hits="$(static_docker_run_outside_allowlist "${docker_sh}")"
     t_check "docker.sh does not gain a general docker run" test -z "${hits}"
     t_check "N4 ownership checks both restore labels before removal" \
         bash -c 'own="$(awk "/^docker_n4_ownership\\(\\)/,/^}/" "$1")"; rm="$(awk "/^docker_n4_remove_owned\\(\\)/,/^}/" "$1")"; [[ "$own" == *"N4_LABEL_KEY"* && "$own" == *"N4_RUN_LABEL_KEY"* && "$rm" == *"docker_n4_ownership"* ]]' _ "${docker_sh}"
@@ -891,7 +947,7 @@ EOF
     t_check "deploy.sh does not build or start wmbusmeters" \
         bash -c '! grep -Eq "wmbusmeters|--build|docker_build_wmbusmeters" "$1"' _ "${deploy_sh}"
     t_check "docker build stays inside docker_build_wmbusmeters" \
-        bash -c 'body="$(awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1")"; [[ "$body" == *"docker build"* ]] && [[ "$(grep -c "docker build" "$1")" -eq 1 ]] && ! awk "BEGIN{ok=1} /^docker_build_wmbusmeters\\(\\)/{skip=1} skip && /^}/{skip=0; next} !skip && /docker build/{ok=0} END{exit !ok}" "$1"' _ "${docker_sh}"
+        static_docker_build_scope_ok "${docker_sh}"
     t_check "docker_build_wmbusmeters accepts no caller arguments" \
         bash -c 'awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1" | grep -q "accepts no arguments" && ! awk "/^docker_build_wmbusmeters\\(\\)/,/^}/" "$1" | grep -Eq "\\\$[@*]|\\\$\\{?[0-9]"' _ "${docker_sh}"
     t_check "docker_build_wmbusmeters pins the runtime context, digest and tag" \

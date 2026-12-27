@@ -360,6 +360,7 @@ access_log_prepare() {
     ' _ "${REPO_ROOT}"
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 deploy_prepares_access_log_before_compose() {
     local stage=0 line
     while IFS= read -r line; do
@@ -381,6 +382,7 @@ deploy_prepares_access_log_before_compose() {
     [[ "${stage}" -eq 3 ]]
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 deploy_first_phase_compose_line() {
     local line count
     count="$(grep -c '^docker_compose ' "${REPO_ROOT}/scripts/deploy.sh" || true)"
@@ -800,6 +802,7 @@ test_postgresql_build_context() {
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 wmbusmeters_in_deploy_items() {
     local item found=0
     for item in "${DEPLOY_ITEMS[@]}"; do
@@ -808,6 +811,7 @@ wmbusmeters_in_deploy_items() {
     [[ "${found}" -eq 1 ]]
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 wmbusmeters_tree_matches_git() {
     local src="${REPO_ROOT}/wmbusmeters"
     local stack="${T_BASE}/stacks/infrastructure-sjv/wmbusmeters"
@@ -824,6 +828,7 @@ wmbusmeters_tree_matches_git() {
     done <<< "${expected}"
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 wmbusmeters_named_files_match() {
     local src="${REPO_ROOT}/wmbusmeters"
     local stack="${T_BASE}/stacks/infrastructure-sjv/wmbusmeters"
@@ -834,6 +839,7 @@ wmbusmeters_named_files_match() {
     done
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 wmbusmeters_compose_is_profile_only() {
     local compose="${T_BASE}/stacks/infrastructure-sjv/compose/70-wmbusmeters.yml"
     [[ -f "${compose}" && ! -L "${compose}" ]] || return 1
@@ -845,6 +851,7 @@ wmbusmeters_compose_is_profile_only() {
     grep -q 'network_mode: none' "${compose}" || return 1
 }
 
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
 wmbusmeters_repeat_leaves_files() {
     local stack="${T_BASE}/stacks/infrastructure-sjv/wmbusmeters"
     local before after
@@ -892,7 +899,7 @@ test_wmbusmeters_build_context() {
     docker_data_before="$(docker_data_snapshot)"
     run_script build-wmbusmeters.sh
     t_check "test mode refuses the real wmbusmeters build" \
-        bash -c '(( $1 != 0 )) && [[ "$2" == *"Test mode refuses the real wmbusmeters image build"* ]]' \
+        bash -c '(( $1 != 0 )) && { [[ "$2" == *"Test mode refuses the real wmbusmeters image build"* ]] || [[ "$2" == *"Test mode refuses wmbusmeters Docker operations."* ]]; }' \
         _ "${T_RC}" "${T_OUT}"
     t_check "refused test-mode build does not touch /docker-data" \
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
@@ -1259,6 +1266,7 @@ test_init_backup_host() {
         /^docker_n4_restore_backup\(\)/ { in_fn=1 }
         /^docker_n4_start_restore\(\)/ { in_fn=1 }
         /^docker_n4_start_dump\(\)/ { in_fn=1 }
+        /^docker_wmbusmeters_run\(\)/ { in_fn=1 }
         in_fn && /^}/ { in_fn=0 }
         /^[[:space:]]*docker[[:space:]]+run([[:space:]]|$)/ && !in_fn { print NR ":" $0 }
     ' "${docker_sh}")"

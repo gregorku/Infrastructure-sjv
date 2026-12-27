@@ -6,6 +6,21 @@ MQTT_USERS_PY="${REPO_ROOT}/scripts/lib/mosquitto/dynsec_users.py"
 MQTT_USERS_SH="${REPO_ROOT}/scripts/mqtt-users.sh"
 MQTT_USERS_DOCKER="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
 
+# Checks executed commands in the one-time password helper. Comment text is
+# ignored so a comment that mentions diagnostics cannot fail the test.
+# shellcheck disable=SC2317,SC2329 # passed to t_check by name
+mqtt_users_one_time_helper_is_stdout_only() {
+    local file="$1" body
+    body="$(awk '/^mqtt_users_show_one_time_value\(\)/,/^}/' "${file}" | grep -v '^[[:space:]]*#')"
+    [[ "${body}" == *"printf 'One-time password"* ]] || return 1
+    [[ "${body}" != *">&2"* ]] || return 1
+    [[ "${body}" == *'one_time_value=""'* ]] || return 1
+    if printf '%s\n' "${body}" | grep -Eq '(^|[[:space:]])(warn|error|info|ok|fail)([[:space:]]|$)'; then
+        return 1
+    fi
+    return 0
+}
+
 # In-memory Dynsec stand-in used by the Python unit checks.
 mqtt_users_python() {
     PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="${REPO_ROOT}/scripts/lib/mosquitto" python3 "$@"
@@ -570,7 +585,7 @@ PY
     t_check "one-time password is shown before result formatting" \
         bash -c 'show=$(grep -n "mqtt_users_show_one_time_value" "$1" | tail -n 1 | cut -d: -f1); fmt=$(grep -n "mqtt_users_format_result" "$1" | tail -n 1 | cut -d: -f1); [[ -n "$show" && -n "$fmt" && "$show" -lt "$fmt" ]]' _ "${MQTT_USERS_SH}"
     t_check "one-time password helper does not send the value to diagnostics" \
-        bash -c 'body="$(awk "/^mqtt_users_show_one_time_value\\(\\)/,/^}/" "$1")"; [[ "$body" == *"One-time password"* && "$body" != *">&2"* && "$body" != *"warn"* && "$body" != *"error"* ]]' _ "${MQTT_USERS_SH}"
+        mqtt_users_one_time_helper_is_stdout_only "${MQTT_USERS_SH}"
 
     # Host-side request builder must keep the canary out of argv. The builder
     # itself is allowed to emit JSON on stdout; the shell tool never logs it.
