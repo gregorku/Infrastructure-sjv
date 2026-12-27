@@ -866,6 +866,18 @@ wmbusmeters_repeat_leaves_files() {
         && [[ "${T_OUT}" == *"Unchanged wmbusmeters/pins"* ]]
 }
 
+# The build script must reach the shared Docker helper. That helper refuses
+# test mode with its own message and a non-zero status, before any Docker probe.
+wmbusmeters_test_mode_build_refused() {
+    [[ "${T_RC}" -ne 0 ]] || return 1
+    [[ "${T_OUT}" == *"Runtime build context matches the checkout."* ]] || return 1
+    [[ "${T_OUT}" == *"Test mode refuses wmbusmeters Docker operations."* ]] || return 1
+    [[ "${T_OUT}" != *"Docker CLI is not available."* ]] || return 1
+    [[ "${T_OUT}" != *"Docker daemon is not available."* ]] || return 1
+    [[ "${T_OUT}" != *"Docker Engine is available."* ]] || return 1
+    [[ "${T_OUT}" != *"Refusing to build from the Git checkout."* ]] || return 1
+}
+
 test_wmbusmeters_build_context() {
     print_section "wmbusmeters build context"
     local docker_data_before stack
@@ -898,9 +910,11 @@ test_wmbusmeters_build_context() {
 
     docker_data_before="$(docker_data_snapshot)"
     run_script build-wmbusmeters.sh
-    t_check "test mode refuses the real wmbusmeters build" \
-        bash -c '(( $1 != 0 )) && { [[ "$2" == *"Test mode refuses the real wmbusmeters image build"* ]] || [[ "$2" == *"Test mode refuses wmbusmeters Docker operations."* ]]; }' \
-        _ "${T_RC}" "${T_OUT}"
+    if wmbusmeters_test_mode_build_refused; then
+        t_pass "test mode refuses the real wmbusmeters build"
+    else
+        t_fail "test mode refuses the real wmbusmeters build"
+    fi
     t_check "refused test-mode build does not touch /docker-data" \
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
 
@@ -989,82 +1003,82 @@ test_mosquitto_layout_and_sync() {
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
 }
 
+mosquitto_ports_block_is_exact() {
+    awk '
+        BEGIN { in_svc=0; in_ports=0; ports_blocks=0; items=0; bad=0 }
+        /^  sjv-mosquitto:[[:space:]]*$/ { in_svc=1; in_ports=0; next }
+        in_svc && /^  [^[:space:]#]/ { in_svc=0; in_ports=0 }
+        in_svc && /^    ports:[[:space:]]*$/ { ports_blocks++; in_ports=1; next }
+        in_svc && in_ports && /^    [^[:space:]#]/ { in_ports=0 }
+        in_svc && in_ports {
+            if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
+            if ($0 == "      - \"10.10.10.20:1883:1883\"") { items++; next }
+            bad=1
+        }
+        END { exit !(ports_blocks == 1 && items == 1 && bad == 0) }
+    ' "$1"
+}
+
+compose_service_joins_sjv_mqtt() {
+    awk -v file="$1" '
+        function netname(line) {
+            sub(/^[[:space:]]+-[[:space:]]+/, "", line)
+            sub(/[[:space:]]+#.*$/, "", line)
+            if (line ~ /^".*"$/ || line ~ /^'\''.*'\''$/) {
+                line = substr(line, 2, length(line) - 2)
+            }
+            return line
+        }
+        BEGIN { in_services=0; in_svc=0; in_nets=0; svc="" }
+        /^services:[[:space:]]*$/ { in_services=1; in_svc=0; in_nets=0; next }
+        in_services && /^[^[:space:]#]/ { in_services=0; in_svc=0; in_nets=0 }
+        in_services && /^  [A-Za-z0-9._-]+:[[:space:]]*$/ {
+            svc=$0
+            sub(/^  /, "", svc)
+            sub(/:.*/, "", svc)
+            in_svc=1
+            in_nets=0
+            next
+        }
+        in_svc && /^    networks:[[:space:]]*$/ { in_nets=1; next }
+        in_svc && in_nets && /^    [^[:space:]#]/ { in_nets=0 }
+        in_svc && in_nets {
+            line=$0
+            sub(/[[:space:]]+#.*$/, "", line)
+            if (line ~ /^[[:space:]]*$/) next
+            if (line ~ /^[[:space:]]+-[[:space:]]+/ && netname(line) == "sjv-mqtt") {
+                print file ":" svc
+            } else if (line ~ /^[[:space:]]+["'\'']?sjv-mqtt["'\'']?:/) {
+                print file ":" svc
+            }
+        }
+    ' "$1"
+}
+
+no_other_compose_service_joins_sjv_mqtt() {
+    local root="$1" file hits hit found=0
+    for file in \
+        "${root}/compose.yml" \
+        "${root}/compose.yaml" \
+        "${root}/compose/"*.yml \
+        "${root}/compose/"*.yaml
+    do
+        [[ -f "${file}" ]] || continue
+        hits="$(compose_service_joins_sjv_mqtt "${file}")"
+        [[ -n "${hits}" ]] || continue
+        while IFS= read -r hit; do
+            [[ -n "${hit}" ]] || continue
+            [[ "${hit}" == *":sjv-mosquitto" ]] && continue
+            found=1
+        done <<< "${hits}"
+    done
+    [[ "${found}" -eq 0 ]]
+}
+
 test_mosquitto_service() {
     print_section "Mosquitto service"
     local compose="${REPO_ROOT}/compose/50-mosquitto.yml"
     local conf="${REPO_ROOT}/configs/mosquitto/mosquitto.conf"
-
-    mosquitto_ports_block_is_exact() {
-        awk '
-            BEGIN { in_svc=0; in_ports=0; ports_blocks=0; items=0; bad=0 }
-            /^  sjv-mosquitto:[[:space:]]*$/ { in_svc=1; in_ports=0; next }
-            in_svc && /^  [^[:space:]#]/ { in_svc=0; in_ports=0 }
-            in_svc && /^    ports:[[:space:]]*$/ { ports_blocks++; in_ports=1; next }
-            in_svc && in_ports && /^    [^[:space:]#]/ { in_ports=0 }
-            in_svc && in_ports {
-                if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) next
-                if ($0 == "      - \"10.10.10.20:1883:1883\"") { items++; next }
-                bad=1
-            }
-            END { exit !(ports_blocks == 1 && items == 1 && bad == 0) }
-        ' "$1"
-    }
-
-    compose_service_joins_sjv_mqtt() {
-        awk -v file="$1" '
-            function netname(line) {
-                sub(/^[[:space:]]+-[[:space:]]+/, "", line)
-                sub(/[[:space:]]+#.*$/, "", line)
-                if (line ~ /^".*"$/ || line ~ /^'\''.*'\''$/) {
-                    line = substr(line, 2, length(line) - 2)
-                }
-                return line
-            }
-            BEGIN { in_services=0; in_svc=0; in_nets=0; svc="" }
-            /^services:[[:space:]]*$/ { in_services=1; in_svc=0; in_nets=0; next }
-            in_services && /^[^[:space:]#]/ { in_services=0; in_svc=0; in_nets=0 }
-            in_services && /^  [A-Za-z0-9._-]+:[[:space:]]*$/ {
-                svc=$0
-                sub(/^  /, "", svc)
-                sub(/:.*/, "", svc)
-                in_svc=1
-                in_nets=0
-                next
-            }
-            in_svc && /^    networks:[[:space:]]*$/ { in_nets=1; next }
-            in_svc && in_nets && /^    [^[:space:]#]/ { in_nets=0 }
-            in_svc && in_nets {
-                line=$0
-                sub(/[[:space:]]+#.*$/, "", line)
-                if (line ~ /^[[:space:]]*$/) next
-                if (line ~ /^[[:space:]]+-[[:space:]]+/ && netname(line) == "sjv-mqtt") {
-                    print file ":" svc
-                } else if (line ~ /^[[:space:]]+["'\'']?sjv-mqtt["'\'']?:/) {
-                    print file ":" svc
-                }
-            }
-        ' "$1"
-    }
-
-    no_other_compose_service_joins_sjv_mqtt() {
-        local root="$1" file hits hit found=0
-        for file in \
-            "${root}/compose.yml" \
-            "${root}/compose.yaml" \
-            "${root}/compose/"*.yml \
-            "${root}/compose/"*.yaml
-        do
-            [[ -f "${file}" ]] || continue
-            hits="$(compose_service_joins_sjv_mqtt "${file}")"
-            [[ -n "${hits}" ]] || continue
-            while IFS= read -r hit; do
-                [[ -n "${hit}" ]] || continue
-                [[ "${hit}" == *":sjv-mosquitto" ]] && continue
-                found=1
-            done <<< "${hits}"
-        done
-        [[ "${found}" -eq 0 ]]
-    }
 
     t_check "compose includes the mosquitto service" \
         grep -qx '  - compose/50-mosquitto.yml' "${REPO_ROOT}/compose.yml"
@@ -1072,8 +1086,11 @@ test_mosquitto_service() {
     t_check "the service uses the pinned Mosquitto image variable" \
         grep -q 'image: ${MOSQUITTO_IMAGE:?MOSQUITTO_IMAGE}' "${compose}"
     t_check "Mosquitto runs as uid 1883" grep -qx '    user: "1883:1883"' "${compose}"
-    t_check "Mosquitto publishes MQTT only as 10.10.10.20:1883:1883" \
-        mosquitto_ports_block_is_exact "${compose}"
+    if mosquitto_ports_block_is_exact "${compose}"; then
+        t_pass "Mosquitto publishes MQTT only as 10.10.10.20:1883:1883"
+    else
+        t_fail "Mosquitto publishes MQTT only as 10.10.10.20:1883:1883"
+    fi
     t_check "Mosquitto does not publish public port 8883" \
         bash -c '! grep -Eq "^[[:space:]]*-[[:space:]].*8883" "$1"' _ "${compose}"
     t_check "Mosquitto joins sjv-internal" \
@@ -1086,8 +1103,11 @@ test_mosquitto_service() {
         bash -c '! grep -qx "      - sjv-proxy" "$1"' _ "${compose}"
     t_check "Mosquitto is not attached to sjv-egress" \
         bash -c '! grep -qx "      - sjv-egress" "$1" && ! grep -q "sjv-egress" "$1"' _ "${compose}"
-    t_check "no other Compose service joins sjv-mqtt" \
-        no_other_compose_service_joins_sjv_mqtt "${REPO_ROOT}"
+    if no_other_compose_service_joins_sjv_mqtt "${REPO_ROOT}"; then
+        t_pass "no other Compose service joins sjv-mqtt"
+    else
+        t_fail "no other Compose service joins sjv-mqtt"
+    fi
     t_check "Mosquitto has no depends_on" \
         bash -c '! grep -q "depends_on:" "$1"' _ "${compose}"
     t_check "Mosquitto mounts the stack conf read-only" \

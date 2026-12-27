@@ -51,11 +51,24 @@ wmbus_require_regular_file() {
 wmbus_check_context() {
     local rel src dst found base_image image_name
     [[ "${WMBUS_CONTEXT}" == "${STACK_DIR}/wmbusmeters" ]] || fail "Refusing an unexpected build context."
-    case "${WMBUS_CONTEXT}" in
-        "${GIT_DIR}"|"${GIT_DIR}"/*)
-            fail "Refusing to build from the Git checkout. Run ./scripts/init.sh first."
-            ;;
-    esac
+    # Production runtime data must stay outside the Git checkout. Test stacks
+    # live under .test-tmp inside this checkout, but the Git source tree itself
+    # is still refused.
+    if [[ "${SJV_TEST_MODE}" -eq 0 ]]; then
+        case "${WMBUS_CONTEXT}" in
+            "${GIT_DIR}"|"${GIT_DIR}"/*)
+                fail "Refusing to build from the Git checkout. Run ./scripts/init.sh first."
+                ;;
+        esac
+    else
+        case "${WMBUS_CONTEXT}" in
+            "${GIT_DIR}/wmbusmeters"|"${GIT_DIR}/wmbusmeters"/*)
+                fail "Refusing to build from the Git checkout. Run ./scripts/init.sh first."
+                ;;
+        esac
+        [[ "${WMBUS_CONTEXT}" == "${TEST_TMP_ROOT}/"* ]] \
+            || fail "Refusing an unexpected build context."
+    fi
     [[ -d "${WMBUS_CONTEXT}" && ! -L "${WMBUS_CONTEXT}" ]] || wmbus_context_incomplete
     for rel in "${WMBUS_REQUIRED[@]}"; do
         wmbus_require_regular_file "${WMBUS_CONTEXT}/${rel}"
@@ -83,6 +96,10 @@ wmbus_check_context
 ok "Runtime build context matches the checkout."
 
 if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
+    # The shared helper refuses test mode before docker build. Do not probe the
+    # Docker CLI or daemon here, so test mode never contacts Docker.
+    # shellcheck disable=SC2119 # helper accepts no arguments; CLI options are refused above
+    docker_build_wmbusmeters
     fail "Test mode refuses the real wmbusmeters image build."
 fi
 
