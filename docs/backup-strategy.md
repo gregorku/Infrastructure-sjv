@@ -12,7 +12,8 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 - Zálohování je součást etapy A a musí být dokončené před produkčním přechodem. Samostatně se eviduje lokální příprava, Restic a skutečný obsah, pgBackRest full backup a archivace WAL, retenční politika, kontrola integrity, ověřená obnova a postup obnovy po výpadku.
 - Před produkčním přechodem je povinná **konzistentní a ověřitelná** záloha testovací databáze a ověřená obnova na testovacím prostředí. Testovací záloha se do produkce neobnovuje. Produkční databáze vznikne z projektových migrací. Historický požadavek R42 na obnovení testovací databáze v produkci je nahrazený rozhodnutím z 20. 12. 2026 v [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
 - Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co plánovaný produkční přechod podle R42 a etap A–D.
-- **Stav 20. 12. 2026:** PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Lokální příprava a denní Restic snapshoty jsou provozně doložené. `restic check` a `pgbackrest --stanza=sjv --repo=1 verify` jsou **PROVOZNĚ OVĚŘENO**. N2 restore test je **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**: run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`, fyzická obnova, `pg_amcheck` a logická obnova dumpu. N2 ani kontroly repository neověřují obnovu celého Restic snapshotu. Produkční záložní cíl ani postup přechodu **nejsou** hotové.
+- **Aktuální stav záloh 27. 12. 2026:** lokální příprava `20261227T203228Z-1087011-15826` a navazující Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` jsou doložené. Jde o úspěšnou tvorbu snapshotu a evidenci jeho identity. Není to test obnovy a neuzavírá DR testy. Detail: [Provozní evidence 27. 12. 2026](#provozní-evidence-27-12-2026).
+- **Stav 20. 12. 2026:** PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Lokální příprava a denní Restic snapshoty jsou provozně doložené. `restic check` a `pgbackrest --stanza=sjv --repo=1 verify` jsou **PROVOZNĚ OVĚŘENO**. N2 restore test je **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**: run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`, fyzická obnova, `pg_amcheck` a logická obnova dumpu. N2 ani kontroly repository neověřují obnovu celého Restic snapshotu. Produkční záložní cíl ani postup přechodu **nejsou** hotové. Tato evidence zůstává historická a používá starší přípravu než 27. 12. 2026.
 
 **Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Denní snapshoty, kontroly integrity a N2 restore test 20. 12. 2026 jsou doložené. Obnova celého Restic snapshotu, PITR na zvolený čas a DR test zůstávají k ověření.
 
@@ -23,7 +24,8 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 - **Cesta:** `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR` v `scripts/config.sh` a `.env.example`).
 - **Účel:** pgBackRest repo, lokální přípravy (`preparations/`), layout pro dumpy a soubory stacku.
 - **Ověřeno v kódu/docs:** cesta, layout, skripty `backup.sh` / `sjv-backup`, Compose mounty.
-- **Provozně doloženo 20. 12. 2026 na testovacím VPS:** lokální příprava, pgBackRest full backup, PostgreSQL dump, denní Restic snapshoty, N2 restore test zálohy `20261220-120257F` a `pgbackrest --stanza=sjv --repo=1 verify` PASS, **PROVOZNĚ OVĚŘENO**.
+- **Provozně doloženo 27. 12. 2026 na testovacím VPS:** lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16`. Jde o tvorbu snapshotu, ne o obnovu.
+- **Historicky doloženo 20. 12. 2026:** lokální příprava, pgBackRest full backup, PostgreSQL dump, denní Restic snapshoty, N2 restore test zálohy `20261220-120257F` a `pgbackrest --stanza=sjv --repo=1 verify` PASS, **PROVOZNĚ OVĚŘENO**.
 - **Neověřeno provozně:** obnova celého Restic snapshotu, PITR na zvolený čas a produkční obnova.
 
 ### B. Samostatný PC server — vzdálená Restic kopie
@@ -31,7 +33,8 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 - **Účel:** šifrovaná kopie mimo disk VPS (3-2-1 „mimo lokalitu“).
 - **Doložený návrh:** `domaPcServer` + MikroTik DNAT (E5) + `rest-server --append-only` (E6); klient VPS `sjv-backup`.
 - **Příklad URL v dokumentaci** (`rest:https://infrastructure-sjv@10.100.101.12:8000/…`) je **vzor**, ne potvrzená produkční adresa.
-- **Provozně doloženo 20. 12. 2026:** starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` s kompletní složkou backupu `20261220-120257F`. `restic check` PASS, 1116/1116 snapshotů, bez chyb. N2 restore test obnovil lokální pgBackRest zálohu `20261220-120257F`. To není ověřená obnova ze vzdálené Restic kopie ani obnova celého Restic snapshotu.
+- **Provozně doloženo 27. 12. 2026:** snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` s tagem `sjv-daily-prep-20261227T203228Z-1087011-15826`. To není ověřená obnova ze vzdálené Restic kopie.
+- **Historicky doloženo 20. 12. 2026:** starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` s kompletní složkou backupu `20261220-120257F`. `restic check` PASS, 1116/1116 snapshotů, bez chyb. N2 restore test obnovil lokální pgBackRest zálohu `20261220-120257F`. To není ověřená obnova ze vzdálené Restic kopie ani obnova celého Restic snapshotu.
 - **Neověřeno / k doplnění:** LAN IP PC, porty, že rest-server běží jako dlouhodobě ověřený cíl, ověřená obnova ze vzdálené kopie.
 - **Mimo správu projektu (rozhodnutí 4):** případná další domácí kopie nad rámec rest-server cíle.
 
@@ -162,8 +165,8 @@ Mimo VPS a mimo plánovanou zálohu `preparations/` se uchovává kopie šifrova
 
 | Tag | Kdy | Obsah | Spouští |
 | --- | --- | --- | --- |
-| `daily` | každý den v 03:15 | `pgbackrest/` a právě ověřená příprava z `preparations/current` | pouze `sjv-backup`, s tagy `daily` a `sjv-daily-prep-<preparation_id>` |
-| `wal` | běžně po 300 s | jen `pgbackrest/archive/` | `sjv-backup`. Po obsazeném zámku další pokus po 60 s. Dlouhá denní úloha interval protáhne |
+| `daily` | plánovač každý den v 03:15, nebo ruční `sjv-backup run daily` | `pgbackrest/` a právě ověřená příprava z `preparations/current` | pouze program `sjv-backup` v kontejneru, s tagy `daily` a `sjv-daily-prep-<preparation_id>` |
+| `wal` | běžně po 300 s, nebo ruční `sjv-backup run wal` | jen `pgbackrest/archive/` | `sjv-backup`. Po obsazeném zámku další pokus po 60 s. Dlouhá denní úloha interval protáhne |
 
 Zámky jsou v `/docker-data/infrastructure-sjv/backup-locks/` a stejný adresář je v kontejneru `/locks`. Stav úlohy je `state/sjv-backup-daily.json` a `state/sjv-backup-wal.json`; denní pokus navíc zapisuje `sjv-backup-last-attempt.json`, `sjv-backup-last-restorable.json` a čítač po sobě jdoucích selhání. Denní úloha nejprve ověří marker, manifest a skutečné soubory, potom bere `restic-job.lock` exkluzivně a `backup.lock` i `repo.lock` sdíleně, všechno bez čekání. `wal` bere `restic-job.lock` exkluzivně a `repo.lock` sdíleně, `backup.lock` nebere. Obě úlohy používají stejné fyzické soubory zámků; WAL nemění `current`.
 
@@ -175,9 +178,29 @@ Když úloha selže, JSON má `failed` a plánovač běží dál. Další `wal` 
 
 ### Odpovědnosti a stavové soubory
 
-Lokální přípravu vytváří jen `scripts/backup.sh run`. Skript provede pgBackRest backup, PostgreSQL dump a kopii recovery souborů a atomicky zveřejní `preparations/<id>` a `preparations/current`. Denní Restic nespouští.
+Lokální přípravu vytváří jen `sudo ./scripts/backup.sh run`. Příkaz provede pgBackRest FULL nebo podle dne diff, kontrolu WAL archivace, logický SQL dump a kopii potřebných runtime a recovery souborů. Zapíše manifest `backup-manifest.json` a atomicky zveřejní `preparations/<id>` přes `preparations/current`. Restic snapshot sám nevytváří.
 
-Denní Restic snapshot vytváří jen kontejner `sjv-backup`. Plánovač čte výhradně `preparations/current`, ověří manifest a soubory přípravy a zálohuje `/backup/pgbackrest` spolu s touto přípravou. Starší přípravu zpracuje jen tehdy, když na ni `current` stále ukazuje.
+`sudo ./scripts/backup.sh status` zobrazuje stav lokální přípravy. Pole `restic: not_run` je proto očekávané a není selháním vzdáleného Restic backupu.
+
+Denní Restic snapshot vytváří jen kontejner `sjv-backup`. Skutečný program v image je `/usr/local/bin/sjv-backup`. Zdrojový soubor v repozitáři je `backup/sjv-backup.sh`; v image cesta `/usr/local/bin/sjv-backup.sh` není.
+
+- `sjv-backup supervise` je trvale běžící plánovač.
+- `sjv-backup run daily` je jednorázové spuštění denního snapshotu.
+- `sjv-backup run wal` je jednorázové spuštění WAL snapshotu.
+
+Správné ruční spuštění denního snapshotu:
+
+```bash
+docker exec sjv-backup /usr/local/bin/sjv-backup run daily
+```
+
+Ruční běh používá prostředí kontejneru, jeho secrets, CA certifikát a interní zámky. Nepoužívá se ruční `docker exec restic` ani ruční předávání hesel.
+
+Plánovač čte výhradně `preparations/current`, ověří manifest a soubory přípravy a zálohuje `/backup/pgbackrest` spolu s touto přípravou. Starší přípravu zpracuje jen tehdy, když na ni `current` stále ukazuje.
+
+Denní plánovač má denní marker `sjv-backup-daily.date`. Pokud už v daný kalendářní den úspěšně vytvořil snapshot, pozdější vytvoření nové lokální přípravy samo o sobě nezaručuje nový denní snapshot. Při potřebě čerstvé zálohy po nové přípravě je nutné samostatně spustit `sjv-backup run daily`.
+
+Při kontrole se porovnává `preparations/current`, `backup-manifest.json`, `/state/sjv-backup-daily.json` a `/state/sjv-backup-last-restorable.json`. Rozhodující je shoda `preparation_id` a snapshot tagu. Samotné datum denního markeru ani `backup.sh status` nestačí.
 
 | Soubor | Kdo ho zapisuje | Co potvrzuje |
 | --- | --- | --- |
@@ -185,9 +208,10 @@ Denní Restic snapshot vytváří jen kontejner `sjv-backup`. Plánovač čte v�
 | `state/backup-last-success.json` | `scripts/backup.sh` | úspěšná lokální příprava, pgBackRest label a dump |
 | `state/backup-last-preparation.json` | `scripts/backup.sh` | zveřejněné preparation ID |
 | `state/backup-last-restic.json` | `scripts/backup.sh` | zkopírovaný předchozí `restic_finished_at`; scheduler ho neaktualizuje |
-| `state/sjv-backup-daily.json` | `sjv-backup` | poslední denní pokus |
-| `state/sjv-backup-last-attempt.json` | `sjv-backup` | poslední denní pokus včetně počtu selhání |
-| `state/sjv-backup-last-restorable.json` | `sjv-backup` | denní snapshot prošel kontrolou přítomnosti souborů přípravy a pgBackRest; název markeru zůstává kvůli kompatibilitě |
+| `state/sjv-backup-daily.json` | `sjv-backup` | poslední denní pokus včetně `preparation_id`, tagu, snapshot ID a `status` |
+| `state/sjv-backup-last-attempt.json` | `sjv-backup` | poslední denní pokus včetně počtu po sobě jdoucích selhání |
+| `state/sjv-backup-last-restorable.json` | `sjv-backup` | lokální stavová evidence úspěšně vytvořeného a zkontrolovaného snapshotu; název markeru zůstává kvůli kompatibilitě. Není náhradou za skutečný test obnovy |
+| `state/sjv-backup-daily.date` | plánovač `sjv-backup supervise` | kalendářní den posledního úspěšného naplánovaného denního snapshotu |
 | `state/sjv-backup-wal.json` | `sjv-backup` | poslední WAL úloha |
 
 `backup-last-restic.json` s prázdným `restic_finished_at` není důkaz selhání denního Resticu. Současná implementace tento soubor po úspěšném snapshotu nepřepisuje.
@@ -214,6 +238,42 @@ Denní běh rozlišuje tři úrovně:
 3. **Skutečná obnova.** N2 20. 12. 2026 je **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**: restore do samostatného clusteru, `pg_amcheck` a obnova dumpu z lokálního pgBackRest. Obnova celého Restic snapshotu, PITR na zvolený čas, obnova ze vzdálené kopie a produkční restore runbook s `restore.sh` zůstávají otevřené.
 
 Manifest přípravy už pole `pgbackrest_label` a `pgbackrest_type` obsahuje. Schéma zůstává `1`.
+
+### Provozní evidence 27. 12. 2026
+
+Provozní doložení na testovacím VPS. Tento dokumentační zápis zálohu, Docker ani VPS znovu nespouštěl. Evidence se neslučuje se snapshotem z 20. 12. 2026; ten používal starší přípravu.
+
+Lokální příprava:
+
+- Datum: 27. 12. 2026.
+- Preparation ID: `20261227T203228Z-1087011-15826`.
+- Manifest: `status=ready`.
+- pgBackRest label: `20261227-213228F`.
+- Typ: `full`.
+- WAL archivace: `ok`.
+- SQL dump: `sjv-20261227T203240Z.dump`.
+- Runtime config: `ok`.
+- `app_kek`: `not_required`.
+- ACME, dashboard htpasswd a CrowdSec bouncer key byly zkopírovány.
+- Dokončení přípravy: `2026-12-27T20:32:40Z`.
+
+Restic:
+
+- Spuštění: `2026-12-27T20:35:29Z`.
+- Dokončení: `2026-12-27T20:35:54Z`.
+- Preparation ID: `20261227T203228Z-1087011-15826`.
+- Tag: `sjv-daily-prep-20261227T203228Z-1087011-15826`.
+- Snapshot ID: `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16`.
+- Status: `ok`.
+- Exit code: `0`.
+- Zpracováno: 16 408 souborů, 625,036 MiB.
+- Přírůstek v repository po deduplikaci: 25,213 MiB.
+- `last-restorable` potvrzuje stejnou preparation ID, tag a snapshot ID.
+- `consecutive_failures=0`.
+
+Po ručním spuštění bylo ověřeno: kontejner `sjv-backup` zůstal `running`, health zůstal `healthy`, scheduler procesy nadále běžely a denní marker byl `2026-12-27`.
+
+Tato událost je úspěšná tvorba snapshotu a evidence jeho identity. Není to úspěšný test obnovy a neuzavírá DR ani restore testy. Obnova celého Restic snapshotu zůstává otevřená.
 
 ### Provozní evidence 20. 12. 2026
 

@@ -18,8 +18,8 @@ Před změnou HW/firmware/transportu/backendu/DB/UI načti [data-contract.md](da
 ## Pořadí práce na zálohách (N1 → N2 → Restic → obnova)
 
 1. **N1** — diagnostika příčiny (chybějící příprava, nečitelné zdroje, práva mountů). **Diagnostika HOTOVO 15. 12. 2026** podle [troubleshooting.md](troubleshooting.md#restic-daily-zero-files).
-2. **Lokální příprava** — `backup.sh run` vytvořil pgBackRest backup, PostgreSQL dump, recovery soubory a marker `preparations/current`. **Doloženo 20. 12. 2026:** příprava `20261220T065832Z-3913888-20855`. Marker sám obnovitelnost nedokazuje.
-3. **Denní Restic** — samostatná odpovědnost `sjv-backup`. **Doloženo 20. 12. 2026:** starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` vznikl kvůli oprávněním. Novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` vznikl po opravě přístupu ke skupině GID 999 a obsahuje kompletní složku backupu `20261220-120257F`, `backup.info`, `backup.info.copy`, `backup.history`, dump `sjv-20261220T110304Z.dump` a manifest. `backup-last-restic.json` scheduler neaktualizuje. Přítomnost souborů ve snapshotu není obnova celého Restic snapshotu.
+2. **Lokální příprava** — `sudo ./scripts/backup.sh run` vytváří jen lokální přípravu a Restic snapshot nespouští. `backup.sh status` s `restic: not_run` není selhání vzdálené zálohy. **Doloženo 27. 12. 2026:** příprava `20261227T203228Z-1087011-15826`. Historicky 20. 12. 2026: příprava `20261220T065832Z-3913888-20855`. Marker sám obnovitelnost nedokazuje.
+3. **Denní Restic** — samostatná odpovědnost `sjv-backup`. Ruční spuštění: `docker exec sjv-backup /usr/local/bin/sjv-backup run daily`. **Doloženo 27. 12. 2026:** snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16`, tag `sjv-daily-prep-20261227T203228Z-1087011-15826`. Jde o úspěšnou přípravu a vytvoření snapshotu, ne o uzavření DR/restore testů. Historicky 20. 12. 2026: starší částečný snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951` a novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015` se starší přípravou `20261220-120257F`. `backup-last-restic.json` scheduler neaktualizuje. Přítomnost souborů ve snapshotu není obnova celého Restic snapshotu.
 4. pgBackRest **full backup**. **Doloženo 20. 12. 2026:** label `20261220-075833F`. Stanza a WAL archivace full backup nenahrazují. Full backup obnovu nenahrazuje. N2 obnovil pozdější lokální zálohu `20261220-120257F`.
 5. Kontrola integrity repository. **PROVOZNĚ OVĚŘENO 20. 12. 2026:** `restic check` PASS, 1116/1116 snapshotů, bez chyb; `pgbackrest --stanza=sjv --repo=1 verify` PASS. Kontrola konkrétního WAL rozsahu v Restic snapshotu zůstává samostatná a tyto kontroly repository ji nenahrazují. Kontroly repository nejsou obnova.
 6. Ověření **obnovitelnosti** databáze. **N2 20. 12. 2026:** fyzická obnova zálohy `20261220-120257F`, `pg_amcheck` a logická obnova dumpu jsou **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**, run_id `20261220T132156Z-368518`. N2 neověřuje automaticky obnovu celého Restic snapshotu. Skutečná obnova celého Restic snapshotu do izolovaného prostředí, obnova ze vzdálené Restic kopie na domácím PC, PITR na zvolený čas a produkční `restore.sh` zůstávají otevřené.
@@ -40,7 +40,7 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 
 - **Stav:** v checkoutu **IMPLEMENTOVÁNO**. Není izolovaně ověřená a není provozně ověřená. Poslední známý head živé testovací DB zůstává `0033_meter_registry_api`. Migrace 0034 na živé DB dosud neproběhla.
 - **Hotovo v kódu:** `0034_provision_role`, role `sjv_provision`. Compose předává `POSTGRES_SJV_PROVISION_PASSWORD` z `PG_PROVISION_PASSWORD`. `.env.example` obsahuje `PG_PROVISION_PASSWORD`. Init kontrola proměnnou ověřuje.
-- **Není:** migrace 0034 na živé DB; schválený postup nastavení hesla existující role; dokončený provisioning `esp32-test`; samostatně ověřený společný endpoint `esp-mqtt`.
+- **Není:** migrace 0034 na živé DB; schválený postup nastavení hesla existující role; provozní kontrola migrace 0034; dokončený provisioning `esp32-test`; samostatně ověřený společný endpoint `esp-mqtt`. `PG_PROVISION_PASSWORD` v runtime `.env` heslo již inicializované role nemění.
 
 ## E2.2.7 — Migrace 0032
 
@@ -84,12 +84,13 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 Jediné aktuální pořadí etapy A:
 
 1. **Registrace měřidel** — aplikační funkce a databázová oprávnění izolovaně ověřené; provozní CLI, import a provozní registrace otevřené.
-2. **Decode worker a důvěryhodný čas `device_boots`** — souběžně. Decode worker: **NEIMPLEMENTOVÁNO** jako runtime.
-3. **Denní historie**.
-4. **Údržba a retence**.
-5. **Collector start a provozní E2E**. Collector: **NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Provozní E2E s ESP32: **NEOVĚŘENO**.
-6. **Obnova celého Restic snapshotu**.
-7. **Dokumentace provozu, instalace a obnovy**.
+2. **Migrace 0034 a provisioning přijímače** — schválení bezpečného postupu nastavení hesla existující role; provozní kontrola migrace 0034; ověření endpointu `esp-mqtt`; provisioning `esp32-test`. Head checkoutu je `0034_provision_role`. Živá testovací DB zůstává `0033_meter_registry_api`.
+3. **Decode worker a důvěryhodný čas `device_boots`** — souběžně. Decode worker: **NEIMPLEMENTOVÁNO** jako runtime.
+4. **Denní historie**.
+5. **Údržba a retence**.
+6. **Collector start a provozní E2E**. Collector: **NENASAZENO · PROVOZNĚ NEOVĚŘENO**. Provozní E2E s ESP32: **NEOVĚŘENO**.
+7. **Obnova celého Restic snapshotu**. Záloha 27. 12. 2026 je úspěšná příprava a vytvoření snapshotu, ne uzavření DR/restore testů.
+8. **Dokumentace provozu, instalace a obnovy**.
 
 Etapy B–D se nespouštějí, dokud etapa A není dokončená a schválená. Webovou administraci nyní nezačínat.
 
