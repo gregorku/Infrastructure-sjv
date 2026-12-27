@@ -29,7 +29,7 @@ test_infra_repository() {
     egress="$(deploy_network_internal_flag sjv-egress)"
     admin="$(deploy_network_internal_flag sjv-mqtt-admin)"
     t_check "sjv-internal and sjv-mqtt-admin are the internal networks" \
-        test "${internal}${proxy}${mqtt}${egress}${admin}" = "yesnonoyes"
+        test "${internal}${proxy}${mqtt}${egress}${admin}" = "yesnononoyes"
     address="$(env_address_after_gateway 172.30.10.0/24 172.30.10.1)"
     t_check "Traefik follows the proxy gateway" test "${address}" = "172.30.10.2"
     if env_address_after_gateway 172.30.10.0/24 172.30.10.254 >/dev/null; then

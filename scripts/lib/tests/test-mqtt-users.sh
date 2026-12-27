@@ -25,7 +25,7 @@ test_mqtt_users() {
 
     t_expect_ok "valid device username is accepted" \
         mqtt_users_python "${MQTT_USERS_PY}" validate esp32-test
-    t_expect_fail "empty username is rejected" "Username is not valid" \
+    t_expect_fail "empty username is rejected" "Username is empty." \
         mqtt_users_python "${MQTT_USERS_PY}" validate ""
     t_expect_fail "slash in username is rejected" "forbidden" \
         mqtt_users_python "${MQTT_USERS_PY}" validate 'esp/32'

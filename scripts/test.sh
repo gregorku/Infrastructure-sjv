@@ -59,6 +59,9 @@ T_RUN_DIR=""
 BACKEND_UNIT_TEST="${REPO_ROOT}/app/backend/tests/isolated-backend-unit-test.sh"
 BACKEND_UNIT_STATE=""
 BACKEND_UNIT_READY=0
+BACKEND_UNIT_PREPARE_RC=""
+# isolated-backend-unit-test.sh prepare: 0 ready, 2 local Docker unavailable.
+BACKEND_UNIT_DOCKER_UNAVAILABLE=2
 
 cleanup_backend_unit_image() {
     if [[ -n "${BACKEND_UNIT_STATE}" && -d "${BACKEND_UNIT_STATE}" && ! -L "${BACKEND_UNIT_STATE}" ]]; then
@@ -90,18 +93,32 @@ cleanup_run_dir() {
 }
 
 prepare_backend_unit_image() {
+    local rc=0
     if [[ "${BACKEND_UNIT_READY}" -eq 1 ]]; then
         return 0
     fi
-    [[ -x "${BACKEND_UNIT_TEST}" ]] || return 1
+    if [[ -n "${BACKEND_UNIT_PREPARE_RC}" ]]; then
+        return "${BACKEND_UNIT_PREPARE_RC}"
+    fi
+    if [[ ! -x "${BACKEND_UNIT_TEST}" ]]; then
+        BACKEND_UNIT_PREPARE_RC=1
+        return 1
+    fi
     if [[ -z "${BACKEND_UNIT_STATE}" ]]; then
         BACKEND_UNIT_STATE="${T_RUN_DIR}/backend-unit"
         mkdir -m 700 "${BACKEND_UNIT_STATE}"
     fi
-    if bash "${BACKEND_UNIT_TEST}" prepare "${BACKEND_UNIT_STATE}"; then
+    bash "${BACKEND_UNIT_TEST}" prepare "${BACKEND_UNIT_STATE}" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
         BACKEND_UNIT_READY=1
+        BACKEND_UNIT_PREPARE_RC=0
         return 0
     fi
+    if [[ "${rc}" -eq "${BACKEND_UNIT_DOCKER_UNAVAILABLE}" ]]; then
+        BACKEND_UNIT_PREPARE_RC="${BACKEND_UNIT_DOCKER_UNAVAILABLE}"
+        return "${BACKEND_UNIT_DOCKER_UNAVAILABLE}"
+    fi
+    BACKEND_UNIT_PREPARE_RC=1
     return 1
 }
 
@@ -122,9 +139,14 @@ run_ingest_contract_tests() {
 # cryptography from app/backend/uv.lock. They run in a temporary
 # Dockerfile.test container. Host python3 is not used for those imports.
 run_backend_unit_suite() {
-    local header="$1" name="$2" suite="$3"
+    local header="$1" name="$2" suite="$3" prepare_rc=0
     print_header "${header}"
-    if ! prepare_backend_unit_image; then
+    prepare_backend_unit_image || prepare_rc=$?
+    if [[ "${prepare_rc}" -eq "${BACKEND_UNIT_DOCKER_UNAVAILABLE}" ]]; then
+        t_skip "${name} skipped: local Docker CLI or daemon is not available. Nothing was run."
+        return
+    fi
+    if [[ "${prepare_rc}" -ne 0 ]]; then
         t_fail "${name} needs a temporary Dockerfile.test image built from app/backend/uv.lock. Host Python packages are not installed."
         return
     fi

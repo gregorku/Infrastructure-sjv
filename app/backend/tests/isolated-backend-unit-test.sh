@@ -16,6 +16,11 @@ LABEL_TEST_KEY="sjv.isolated-backend-unit-test"
 LABEL_TEST_VALUE="1"
 LABEL_RUN_KEY="sjv.isolated-backend-unit-test.run"
 
+# prepare uses these statuses so test.sh can map SKIP without grepping
+# diagnostic text. run and cleanup keep every failure as exit 1.
+EXIT_ERROR=1
+EXIT_DOCKER_UNAVAILABLE=2
+
 STATE_DIR=""
 RUN_ID=""
 TEST_IMAGE=""
@@ -32,7 +37,7 @@ usage() {
 
 die() {
     printf '%s\n' "$*" >&2
-    exit 1
+    exit "${EXIT_ERROR}"
 }
 
 if [[ "${REPO_ROOT}" == /docker-data || "${REPO_ROOT}" == /docker-data/* ]]; then
@@ -63,38 +68,38 @@ require_local_docker() {
     local ctx host ctx_env
     if ! command -v docker >/dev/null 2>&1; then
         printf '%s\n' "docker is required for the isolated backend unit tests." >&2
-        return 1
+        return "${EXIT_DOCKER_UNAVAILABLE}"
     fi
     ctx_env="${DOCKER_CONTEXT-}"
     if ! ctx="$(docker context show 2>/dev/null)"; then
         printf '%s\n' "docker context show failed." >&2
-        return 1
+        return "${EXIT_ERROR}"
     fi
     if [[ -n "${ctx_env}" && "${ctx_env}" != "${ctx}" ]]; then
         printf '%s\n' "Refusing ambiguous Docker context (DOCKER_CONTEXT=${ctx_env}, active=${ctx})." >&2
-        return 1
+        return "${EXIT_ERROR}"
     fi
     if ! host="$(docker context inspect -f '{{.Endpoints.docker.Host}}' "${ctx}" 2>/dev/null)"; then
         printf '%s\n' "docker context inspect failed for '${ctx}'." >&2
-        return 1
+        return "${EXIT_ERROR}"
     fi
     if ! is_local_docker_endpoint "${host}"; then
         printf '%s\n' "Refusing Docker context '${ctx}' with endpoint '${host}'." >&2
-        return 1
+        return "${EXIT_ERROR}"
     fi
     if [[ -n "${DOCKER_HOST-}" ]]; then
         if ! is_local_docker_endpoint "${DOCKER_HOST}"; then
             printf '%s\n' "Refusing non-local DOCKER_HOST=${DOCKER_HOST}" >&2
-            return 1
+            return "${EXIT_ERROR}"
         fi
         if [[ -n "${host}" && "${DOCKER_HOST}" != "${host}" ]]; then
             printf '%s\n' "Refusing ambiguous Docker endpoint (DOCKER_HOST=${DOCKER_HOST}, context host=${host})." >&2
-            return 1
+            return "${EXIT_ERROR}"
         fi
     fi
     if ! docker info >/dev/null 2>&1; then
         printf '%s\n' "docker daemon is not reachable." >&2
-        return 1
+        return "${EXIT_DOCKER_UNAVAILABLE}"
     fi
     return 0
 }
@@ -293,9 +298,12 @@ fail_prepare() {
 }
 
 cmd_prepare() {
-    local built_id=""
+    local built_id="" docker_rc=0
     require_state_dir "$1"
-    require_local_docker || exit 1
+    require_local_docker || docker_rc=$?
+    if [[ "${docker_rc}" -ne 0 ]]; then
+        exit "${docker_rc}"
+    fi
     if [[ -e "${STATE_DIR}/image.tag" || -e "${STATE_DIR}/image.id" || -e "${STATE_DIR}/run.id" ]]; then
         die "State directory already contains a prepared test image."
     fi
