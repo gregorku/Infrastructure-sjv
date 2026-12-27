@@ -112,7 +112,7 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
       ```
 
       Healthcheck Compose: odběr `$SYS/broker/version` na interním `1883` účtem healthcheck. Ověřený běh 16. 12. 2026 na VPS: kontejner `healthy`, Mosquitto 2.1.2, pluginy Dynamic Security + SQLite persistence načteny, účet healthcheck se opakovaně přihlásil. Tehdy historicky ověřený stav listeneru byl jen `1883` na `sjv-internal`. Aktuální Compose navíc připojuje `sjv-mqtt` a publikuje diagnostický port jen jako `10.10.10.20:1883`. Mosquitto není na `sjv-proxy`. Veřejný přístup ESP zůstává Traefik `:8883`.
-   6. ESP účty: později po jednom (`devices.code`); ne hromadně. Provisioning tooling zatím chybí.
+   6. ESP účty: po jednom (`devices.code`); ne hromadně. MQTT účet zakládá `./scripts/mqtt-users.sh`. Samotný MQTT účet přijímač v PostgreSQL neregistruje. Ruční registrace je v oddílu níže ([R43](decisions.md)).
    7. **Veřejný MQTT/TLS (K4, 16. 12. 2026) — ověřeno v uvedeném rozsahu:**
       1. Runtime: změnit jen `MQTT_HOSTNAME=sjv-mqtt.serveftp.org` (záloha `.env` před zápisem; obsah do docs nepatří; práva 600 root:root).
       2. `sudo ./scripts/deploy.sh --render-only` — Docker nespouští; `mqtt.yml` musí mít HostSNI nového jména; backend `sjv-mosquitto:1883`; entrypoint TCP `:8883`.
@@ -120,6 +120,43 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
       4. Externí stroj `testovaci`: OpenSSL na `sjv-mqtt.serveftp.org:8883` (TLS 1.3, CN shoda, Verification OK).
       5. MQTT účtem healthcheck: CONNECT + SUBSCRIBE `$SYS/broker/version` → verze brokeru; negativní MQTT 5 SUB/PUB mimo ACL → reason `0x87` (Not authorized).
       6. **Neověřeno K4 (16. 12. 2026):** ESP32, ESP ACL v provozu, ingest telegramů, provozní collector/ACK, E2E rádio→DB. Izolované MQTT testy collectoru 19. 12. 2026 K4 nenahrazují.
+
+## Ruční registrace přijímače
+
+Webové rozhraní zatím neexistuje. Před jeho vytvořením se přijímač registruje ručně ve dvou samostatných operacích. Podrobnosti rozhodnutí: [R43](decisions.md).
+
+### A. MQTT účet
+
+Používá se existující `./scripts/mqtt-users.sh`. Skript spravuje Mosquitto Dynamic Security, vytvoří MQTT účet a odpovídající oprávnění role `esp-device`. Do PostgreSQL nezapisuje. Nástroj nedostane databázové údaje. Samotné vytvoření MQTT účtu přijímač neregistruje.
+
+Ověřené příkazy nástroje:
+
+- `./scripts/mqtt-users.sh list`
+- `./scripts/mqtt-users.sh add USERNAME`
+- `./scripts/mqtt-users.sh disable USERNAME`
+- `./scripts/mqtt-users.sh enable USERNAME`
+- `./scripts/mqtt-users.sh password USERNAME`
+- `./scripts/mqtt-users.sh remove USERNAME`
+
+`add` a `password` zobrazí heslo jednou. Username musí splnit `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Detail příkazů je v [security.md](security.md#zařízení).
+
+Účet `esp32-test` už přes tento nástroj vznikl. Přijímač publikuje na `sjv/v1/dev/esp32-test/telegrams`.
+
+### B. PostgreSQL registrace
+
+Je nutné, aby existovaly:
+
+- právě jeden aktivní řádek `devices` s `code` shodným s MQTT identitou. Schéma vyžaduje `code`, `kind` (`esp32`, `concentrator`, `import_channel`) a `status` (`active`, `disabled`, `revoked`). `code` je unikátní. ESP přijímač v testovacích datech a v návrhu používá `kind = esp32`;
+- právě jeden `ingest_sources` s `kind = device` a `device_id` tohoto zařízení. `kind = device` vyžaduje `device_id` a `endpoint_id IS NULL`. `code` je unikátní. Na `device_id` platí unikátnost pro `kind = device`. Tabulka nemá sloupec `status`;
+- právě jeden aktivní společný `ingest_endpoints` s `code = esp-mqtt` a `transport = mqtt`. `status` je `planned`, `active` nebo `disabled`. Resolver vyžaduje `active`. `code` je unikátní.
+
+Endpoint je společný pro MQTT přijímače a nezakládá se znovu pro každý přijímač. Záznamy musí splnit současné constrainty schématu a pravidla `resolve_trusted_auth`. `device_credentials` resolver nečte; její naplnění není současnou podmínkou. Provisioning nesmí provádět `sjv_collector`. Migrace dávají collectorovi `SELECT` na `devices` a `ingest_endpoints` a `SELECT`/`INSERT` na `ingest_sources`; to není schválený postup registrace. `sjv_api` v současných migracích nemá `INSERT` na `devices`, `ingest_sources` ani `ingest_endpoints`. `sjv_owner` je vlastník schématu a dokumentace ho váže na Alembic. `sjv_bootstrap` je superuser použitý při doložené migraci 26. 12. 2026. Kontrolní čtení databáze `sjv` je v checkoutu popsané přes `docker exec -u postgres` do `sjv-postgresql` a `psql -d sjv`. Heslo se nevypisuje.
+
+Schválený provozní zápisový postup, včetně přesné role, připojení a SQL, v checkoutu není. Tento oddíl INSERT příkazy ani hodnoty `ingest_sources.code` nevymýšlí. Izolované testy vkládají tyto řádky v testovací databázi; to není provozní runbook. Dokud schválený postup není sepsaný a provedený, databázová registrace zůstává otevřený bod.
+
+### Stav `esp32-test`
+
+MQTT účet existuje a publikace na vlastní topic je oddělená od databázové registrace. Poslední známá read-only diagnostika živé testovací databáze `sjv` proběhla 27. 12. 2026 v 12:46:36 +01:00. Tehdy měly tabulky `devices`, `ingest_sources` a `ingest_endpoints` po 0 řádcích. V tom okamžiku nebyl registrován žádný přijímač ani společný endpoint `esp-mqtt` a `esp32-test` neměl databázovou registraci. Jde o poslední známý stav, nikoli o potvrzení aktuálního stavu při pozdějším čtení této dokumentace. Collector při chybějící registraci odmítá zprávy `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Aktualizace firmware a `pass_all` tuto aplikační chybu neřeší. Před pokračováním sběru je nutné dokončit ruční databázovou registraci. Tato dokumentační revize nové připojení k databázi neprovedla.
 
 ## Diagnostický MQTT přístup
 

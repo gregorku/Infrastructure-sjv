@@ -1,6 +1,6 @@
 # Databázový návrh
 
-PostgreSQL 19.0, databáze `sjv`, schéma `public`, je centrální a jediný dlouhodobý zdroj pravdy pro data SJV (rozhodnutí 15–30, R31, R33 a **R39** v [decisions.md](decisions.md)). Konkrétní model ACRIOS, jeho firmware ani protokol tvar tabulek nemění. ACRIOS je kód partnera a adaptéru, ne předpona tabulek.
+PostgreSQL 19.0, databáze `sjv`, schéma `public`, je centrální a jediný dlouhodobý zdroj pravdy pro data SJV (rozhodnutí 15–30, R31, R33 a **R39** v [decisions.md](decisions.md)). Přijímače jsou zařízení v `devices` podle [R43](decisions.md). `sjv_registry` registruje měřidla, ne přijímače. Konkrétní model ACRIOS, jeho firmware ani protokol tvar tabulek nemění. ACRIOS je kód partnera a adaptéru, ne předpona tabulek.
 
 **Datový kontrakt (pole, wire, retence R39):** [data-contract.md](data-contract.md).
 
@@ -386,6 +386,7 @@ Identita zařízení a identita měřidla jsou dvě osy. Měřidlo nemá sloupec
 - `adapter` je výchozí adaptér pro nové zprávy tohoto zařízení. Zpráva si verzí adaptéru uloženou na příjmu pamatuje, čím byla rozdělena. Pozdější změna adaptéru staré payloady nepřepisuje.
 - Jedno zařízení může mít víc transportů. Sloupec `protocol` ani `payload_kind` proto v tabulce není. Schopnosti jsou v `device_capabilities`.
 - Výměna hardwaru je nové `devices.id`. Staré zařízení se odvolá. Měřidla se nepřepisují, protože na koncentrátor vazbu nemají.
+- Přijímač je samostatné aplikační zařízení v `devices` ([R43](decisions.md)). Není to měřidlo a `sjv_registry` ho neregistruje. MQTT `devices.code` musí odpovídat MQTT username a Client ID.
 
 ### `device_external_ids` (historie identifikátorů)
 
@@ -438,6 +439,7 @@ EXCLUDE USING gist (
 - Příchozí tajemství je hash nebo otisk. Otevřená hodnota v tabulce není.
 - Metoda se vybírá podle toho, co daný kus hardwaru umí. ESP používá heslo MQTT. U ACRIOS metoda není vybraná, dokud ji neukáže PoC. Jedno zařízení může mít víc řádků.
 - Pravidla odvolání a rotace jsou v [security.md](security.md).
+- Současný resolver `sjv_ingest.auth_resolve.resolve_trusted_auth` tuto tabulku nečte. Současná MQTT autentizace přijímače je účet v Mosquitto Dynamic Security. Naplnění `device_credentials` proto není podmínkou současné ruční registrace přijímače ([R43](decisions.md)). Heslo se do této tabulky v plaintextu neukládá.
 
 ### `device_boots` (bez partitioningu, retence 60 dní)
 
@@ -469,6 +471,7 @@ EXCLUDE USING gist (
 
 - `config` popisuje vazbu bez tajemství: filtr topiců, cestu HTTP, interval dotazu, číslo portu. Hesla, tokeny a klíče jsou v `endpoint_credentials`.
 - Katalog počítá s kódy `esp-mqtt`, `esp-https`, `acrios-mqtt`, `acrios-udp`, `acrios-https`, `acrios-platform-api` a `import-csv`. Řádky ACRIOS zůstávají `planned`, dokud PoC nevyplní skutečnou konfiguraci. Prázdné topic názvy se nevymýšlejí.
+- MQTT přijímače sdílejí jeden endpoint `esp-mqtt` s `transport = mqtt`. Endpoint se nezakládá znovu pro každý přijímač. Resolver vyžaduje právě jeden aktivní řádek tohoto kódu ([R43](decisions.md)). Migrace tento řádek nezakládají.
 - Vypnutý koncový bod data nepřijímá. Pokus se zapíše do `ingest_rejections` s důvodem `endpoint_disabled`, pokud už spojení došlo tak daleko.
 
 ### `endpoint_credentials`
@@ -521,6 +524,7 @@ EXCLUDE USING gist (
 - `id` je identita příjmového zdroje. Po založení se nemění. Není to `devices.id` a nesmí se jím nahradit.
 - `CHECK ((kind = 'device' AND device_id IS NOT NULL AND endpoint_id IS NULL) OR (kind <> 'device' AND device_id IS NULL AND endpoint_id IS NOT NULL))`
 - Fyzické zařízení má právě jeden řádek `kind = device`. Unikátní index je `UNIQUE (device_id) WHERE kind = 'device'`. MQTT a HTTPS téhož zařízení sdílejí tento řádek jako původce, ne jako společný prostor `msg_key`.
+- Každý fyzický přijímač má vlastní `ingest_sources` typu `device`. Collector tento řádek při příjmu jen čte. Registraci přijímače collector nezakládá ([R43](decisions.md)).
 - `msg_key_scope = transport` je výchozí. `msg_key_namespace` v klíči zprávy je pak název transportu. Stejný text `msg_key` na MQTT a na HTTPS jsou dvě doručení.
 - `msg_key_scope = device` smí být jen u zdroje, jehož kontrakt prokáže jeden prostor identifikátorů napříč transporty. `msg_key_namespace` je potom konstanta `device`. Firmware ESP popisuje `msg_key` jako vlastnost záznamu fronty při opakovaném odeslání. Nepopisuje, že MQTT a HTTPS jsou jeden prostor. Dokud to firmware výslovně nezaručí, ESP zůstává `transport`.
 - Platforma a import mají povinné `endpoint_id`. Unikátní index je `UNIQUE (endpoint_id) WHERE kind <> 'device'`. Účet platformy není zařízení. Koncentrátor uvnitř odpovědi se na `devices` namapuje jen přes už uložené `device_external_ids` a na klíč idempotence se tím nepřesune.
@@ -945,8 +949,8 @@ Před fází 4 se dosadí skutečné hodnoty. Kdyby trvalé uchování všech od
 | --- | --- |
 | `sjv_bootstrap` | superuser z image. Doložená migrace 26. 12. 2026 se k databázi přihlásila jako `sjv_bootstrap` a sama provedla `SET ROLE sjv_owner` |
 | `sjv_owner` | vlastník schématu. Používá jen Alembic |
-| `sjv_api` | čtení podle udělených grantů. Zápis budov, bytů v rozsahu 0032, členství, instalací, výměn, metrologické historie, přiřazení zdrojů, alertů, uživatelů a relací podle migrací. INSERT do auditu a notifikací. U `meter_installations`, `meter_replacement_events` a `meter_verifications` smí `INSERT` a `UPDATE` a `DELETE` nemá. Podrobnosti jsou v odstavci Zákaz DELETE. Po 0033 má sloupcový `INSERT` a `SELECT` na `meters` a `meter_external_ids` a `SELECT (id, code)` na `source_streams`. `INSERT` na `meters` smí zapsat `aes_key_enc`. `SELECT` na `aes_key_enc` ani `aes_key_fingerprint` nemá. Obecný `UPDATE` ani `DELETE` na `meters` nemá. Zámky měřidel má přes `EXECUTE` na `public.sjv_registry_lock_meters(bigint[])`. Mapování bytů a `EXECUTE` `sjv_map_apartment_entrance` nemá. Do `decode_queue` smí jen `INSERT`. `secret_enc` a `aes_key_enc` nečte. Tabulka sama není hotová funkce správce |
-| `sjv_collector` | zápis do ingest tabulek včetně payloadů, fragmentů, kandidátů deduplikace a odmítnutí, `device_telemetry`, `ingest_sources` pro nově ověřené zařízení, `device_boots`, `unknown_meter_sightings`, `device_events`, pozorované schopnosti a firmware z heartbeatu, aktualizace `devices.last_seen_at`. Grant na `device_boots` není runtime zápis; aktuální collector `device_boots` nezapisuje. Do `decode_queue` smí jen `INSERT`, a jen ve stejné transakci jako telegram se stavem `pending`. Na `device_external_ids` má jen `SELECT` (žádné `UPDATE`). Cílové R37-O4: `EXECUTE` na `sjv_esp_p4_assert` a `sjv_esp_instance_register_free` (DEFINER, OWNER `sjv_owner`); široké ani sloupcové `UPDATE` na `device_external_ids` kvůli `FOR UPDATE` nedostane. Zařízení nezakládá, dekódování a odečty nezapisuje a `secret_enc` nečte |
+| `sjv_api` | čtení podle udělených grantů. Zápis budov, bytů v rozsahu 0032, členství, instalací, výměn, metrologické historie, přiřazení zdrojů, alertů, uživatelů a relací podle migrací. INSERT do auditu a notifikací. U `meter_installations`, `meter_replacement_events` a `meter_verifications` smí `INSERT` a `UPDATE` a `DELETE` nemá. Podrobnosti jsou v odstavci Zákaz DELETE. Po 0033 má sloupcový `INSERT` a `SELECT` na `meters` a `meter_external_ids` a `SELECT (id, code)` na `source_streams`. `INSERT` na `meters` smí zapsat `aes_key_enc`. `SELECT` na `aes_key_enc` ani `aes_key_fingerprint` nemá. Obecný `UPDATE` ani `DELETE` na `meters` nemá. Zámky měřidel má přes `EXECUTE` na `public.sjv_registry_lock_meters(bigint[])`. Mapování bytů a `EXECUTE` `sjv_map_apartment_entrance` nemá. Do `decode_queue` smí jen `INSERT`. `secret_enc` a `aes_key_enc` nečte. Migrace nedávají `sjv_api` `INSERT` na `devices`, `ingest_sources` ani `ingest_endpoints`. Granty registru měřidel nejsou oprávnění k registraci přijímačů. Tabulka sama není hotová funkce správce |
+| `sjv_collector` | zápis do ingest tabulek včetně payloadů, fragmentů, kandidátů deduplikace a odmítnutí, `device_telemetry`, `device_boots`, `unknown_meter_sightings`, `device_events`, pozorované schopnosti a firmware z heartbeatu, aktualizace `devices.last_seen_at`. Na `devices` má `SELECT` a sloupcové `UPDATE (last_seen_at)`, nikoli `INSERT`. Na `ingest_endpoints` má jen `SELECT`. Na `ingest_sources` má `SELECT` a `INSERT`. Tento existující `INSERT` grant není schválený provisioning přijímače a collector jím nezakládá kompletní registraci fyzického přijímače: bez řádku v `devices` a bez společného endpointu `esp-mqtt` registrace nevznikne a collector tyto řádky vytvářet nesmí. Resolver potřebné vazby jen čte. Provisioning přijímače je administrativní operace ([R43](decisions.md)). Grant na `device_boots` není runtime zápis; aktuální collector `device_boots` nezapisuje. Do `decode_queue` smí jen `INSERT`, a jen ve stejné transakci jako telegram se stavem `pending`. Na `device_external_ids` má jen `SELECT` (žádné `UPDATE`). Cílové R37-O4: `EXECUTE` na `sjv_esp_p4_assert` a `sjv_esp_instance_register_free` (DEFINER, OWNER `sjv_owner`); široké ani sloupcové `UPDATE` na `device_external_ids` kvůli `FOR UPDATE` nedostane. Dekódování a odečty nezapisuje a `secret_enc` nečte |
 | `sjv_worker` | `decode_queue` čte, bere `FOR UPDATE SKIP LOCKED`, aktualizuje sloupce pokusu a zámku a po vyčerpání pokusů řádek smaže. Řádek fronty nevkládá. `GRANT SELECT` na `raw_telegrams` v migracích není; runtime decode worker chybí. Timeout fragmentů, INSERT `meter_readings`, `notifications`, agregace jsou cíl role, ne běžící proces. Klíč AES by dešifroval jen v paměti. `secret_enc` nečte |
 | `sjv_maintenance` | partitions, retence, přepočty, INSERT auditu |
 | `sjv_readonly` | jen čtení, pro `restore-test.sh` a `backup-verify.sh`. Na `endpoint_credentials` čte jen `id`, `endpoint_id`, `kind`, `storage`, `created_at` a `revoked_at`. `secret_enc` nečte |

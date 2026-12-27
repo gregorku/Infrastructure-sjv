@@ -5,6 +5,8 @@ hardware. Nenahrazuje [firmware-design.md](firmware-design.md), který zůstáv�
 hlavní technickou specifikací chování a architektury firmware. Firmware a HTTPS API v tomto repozitáři nejsou. MQTT collector je ve
 zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026
 a E3 Application ACK publish 20. 12. 2026 prošly a v provozu nenasazený zůstává.
+Registrace přijímače je oddělená od firmware: MQTT účet a databázové záznamy
+podle [R43](decisions.md). `pass_all` databázovou registraci nenahrazuje.
 
 Závazné hodnoty protokolu jsou v
 [data-ingestion.md](data-ingestion.md). **Datový kontrakt a požadavky na HW/firmware:**
@@ -192,8 +194,12 @@ stejné údaje `rx`. `tx` a `age_ms` se mohou změnit podle okamžiku odeslání
 ESP filtruje podle **manufacturer ID v M-field** (EN 13757), ne podle seznamu
 výrobních čísel. Výhradní konfigurace je lokální YAML na přijímači:
 režim `pass_all` (výchozí) nebo `allowlist` s rozšiřitelným seznamem kódů
-výrobců. Vzdálená konfigurace přes SJV MQTT se pro tento filtr nepoužívá.
-Změna seznamu vyžaduje úpravu YAML, nové sestavení a nahrání firmware.
+výrobců. Aktuální nastavení druhého přijímače LILYGO T3S3 + SX1262 je
+`pass_all` s prázdným allowlistem; v tomto režimu prázdný allowlist výrobce
+neomezuje. Vzdálená konfigurace přes SJV MQTT se pro tento filtr nepoužívá.
+Změna režimu nebo allowlistu vyžaduje úpravu YAML, nové sestavení a nahrání
+firmware. Filtr není `forward_meters`. `publish_radio_raw` zůstává vypnutá
+diagnostika.
 Viz [firmware-design.md](firmware-design.md) a
 [architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh).
 Konkrétní měřidla (výrobce + ID) rozhoduje **server**.
@@ -214,21 +220,33 @@ bajty nemění.
 Laboratorní firmware LILYGO T3S3 + SX1262 (ESPHome, mimo tento repozitář)
 už tento první stupeň používá. Výhradní konfigurace je lokální
 `lilygo-sjv-test.yaml` (`manufacturer_filter_mode`, `manufacturer_allowlist`).
-Vzdálená SJV MQTT konfigurace se pro filtr nepoužívá. Při změně výrobců se
-upraví YAML, firmware se znovu sestaví a nahraje do ESP32, například přes
-OTA. Filtr běží po ověření integrity a CRC rámce a po bezpečném načtení
-M-field, ještě před SJV MQTT publikováním, aby se omezil objem přenášených
-dat. `pass_all` propustí všechny CRC-validní rámce včetně rámců
-s neurčitelným výrobcem. `allowlist` propustí jen výrobce uvedené v YAML.
-Prázdný allowlist odmítne všechny rámce a nečitelný M-field se odmítne.
-`manufacturer_allowlist` obsahuje třípísmenné kódy EN 13757; vstup se
+Aktuální schválené nastavení druhého přijímače je:
+
+```yaml
+manufacturer_filter_mode: pass_all
+manufacturer_allowlist: []
+```
+
+Vzdálená SJV MQTT konfigurace se pro filtr nepoužívá. Při změně režimu nebo
+allowlistu se upraví YAML, firmware se znovu sestaví a nahraje do ESP32,
+například přes OTA. Filtr běží po ověření integrity a CRC rámce a po
+bezpečném načtení M-field, ještě před SJV MQTT publikováním, aby se omezil
+objem přenášených dat. `pass_all` propustí všechny CRC-validní rámce včetně
+rámců s neurčitelným výrobcem. Prázdný allowlist v režimu `pass_all`
+výrobce neomezuje. `allowlist` propustí jen výrobce uvedené v YAML.
+Prázdný allowlist v režimu `allowlist` odmítne všechny rámce a nečitelný
+M-field se odmítne. `manufacturer_allowlist` obsahuje třípísmenné kódy
+EN 13757 z M-field, ne značku měřidla ani sériové číslo; vstup se
 normalizuje na velká písmena a neplatný kód je konfigurační chyba. Seznam
 je rozšiřitelný a není omezen jen na Apator a Sontex. Kódy se neodvozují
-z názvu značky. Odmítnutý rámec se neposílá na VPS. ESP32 nemá AES klíče
-a telegramy nedekóduje. Druhý stupeň na serveru dál rozhoduje konkrétní
-měřidla podle výrobce a A-field ID. Diagnostický RAW tap není běžnou SJV
-cestou telegramů. Cílový T-ETH-Elite firmware v tomto plánu zůstává
-samostatnou implementací.
+z názvu značky a kód výrobce Sontex se bez ověření nepředpokládá. Filtr
+výrobců není `forward_meters`. Odmítnutý rámec se neposílá na VPS. ESP32
+nemá AES klíče a telegramy nedekóduje. Druhý stupeň na serveru dál
+rozhoduje konkrétní měřidla podle výrobce a A-field ID. Diagnostický RAW
+tap `publish_radio_raw` není běžnou SJV cestou telegramů a v hlavní
+konfiguraci zůstává vypnutý. Datový kontrakt SJV ani identita přijímače se
+nemění. `pass_all` nenahrazuje databázovou registraci přijímače. Cílový
+T-ETH-Elite firmware v tomto plánu zůstává samostatnou implementací.
 
 ## 10. Lokální persistentní fronta
 
@@ -524,7 +542,7 @@ serveru a že transportní `tx.at` není autoritativní čas příjmu.
 - **Předpoklady:** validní rámce a ověřené dekódování M-field (EN 13757).
 - **Úkoly:** parser M-field, lokální YAML konfigurace, diagnostické počty, evidence neznámých kódů. Změna seznamu výrobců vyžaduje nové sestavení a nahrání firmware.
 - **Soubory:** `identity` / `manufacturer_filter`, config testy.
-- **Ověření:** `pass_all` propustí vše; allowlist propustí jen ověřené kódy; odmítnutý rámec nejde do fronty; povolený se nemění.
+- **Ověření:** `pass_all` propustí vše; allowlist propustí jen ověřené kódy; odmítnutý rámec nejde do fronty; povolený se nemění. Aktuální nastavení druhého přijímače je `pass_all` s prázdným allowlistem. Filtr není `forward_meters` a `publish_radio_raw` zůstává vypnutá diagnostika.
 - **Dokončení:** filtr nemění bajty / `msg_key` / CRC; AES není ve firmware.
 - **Závislosti:** Etapy 3–4.
 

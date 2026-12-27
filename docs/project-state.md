@@ -1,6 +1,20 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-26. Tento dokumentační zápis testy nespouštěl, Docker nespouštěl, PostgreSQL nespouštěl, backup ani restore nespouštěl a na VPS nic neměnil. Historické evidence níže nejsou aktuálním stavem.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-27. Tento dokumentační zápis testy nespouštěl, Docker nespouštěl, PostgreSQL nespouštěl, backup ani restore nespouštěl a na VPS nic neměnil. Nové připojení k živé databázi tato revize neprovedla. Poslední známá read-only diagnostika živé testovací databáze `sjv` je z 27. 12. 2026 v 12:46:36 +01:00. Historické evidence níže nejsou aktuálním stavem.
+
+## Aktuální stav 2026-12-27
+
+| Položka | Stav |
+| --- | --- |
+| Správa přijímačů | Schválené [R43](decisions.md). Přijímače jsou zařízení v `devices`, každý má `ingest_sources` typu `device`, MQTT přijímače sdílejí endpoint `esp-mqtt`. Collector identitu jen ověřuje. `sjv_registry` registruje měřidla, ne přijímače |
+| Webová administrace přijímačů | **NEIMPLEMENTOVÁNO**. Patří do etapy D. Není registrací měřidel |
+| Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Databázová registrace: ruční, provozní SQL postup **otevřený**. `device_credentials` současný resolver nečte |
+| MQTT účet `esp32-test` | vytvořen přes `mqtt-users.sh`. Přijímač publikuje na `sjv/v1/dev/esp32-test/telegrams` |
+| Poslední známá diagnostika živé DB `sjv` | 27. 12. 2026 v 12:46:36 +01:00: `devices` 0 řádků, `ingest_sources` 0 řádků, `ingest_endpoints` 0 řádků. V tom okamžiku nebyl registrován žádný přijímač ani společný endpoint `esp-mqtt`. Jde o poslední známý stav, nikoli o potvrzení stavu v okamžiku pozdějšího čtení této dokumentace |
+| PostgreSQL registrace `esp32-test` | MQTT účet existuje. V diagnostice 27. 12. 2026 v 12:46:36 +01:00 neměl databázovou registraci: chyběly odpovídající `devices`, `ingest_sources` i společný endpoint `esp-mqtt` |
+| Collector a `esp32-test` | při chybějící databázové registraci se zprávy odmítají `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Platnost tohoto závěru po diagnostice 12:46:36 +01:00 tato revize znovu neověřovala |
+| Firmware druhého přijímače | LILYGO T3S3 + SX1262: `manufacturer_filter_mode: pass_all`, `manufacturer_allowlist: []`. `pass_all` propouští CRC-validní rámce a prázdný allowlist v tomto režimu výrobce neomezuje. Aktualizace firmware registrační chybu neřeší |
+| Další krok sběru | dokončit ruční databázovou registraci přijímače. Samotný MQTT účet ani `pass_all` nestačí |
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **NEIMPLEMENTOVÁNO** · **IZOLOVANĚ OVĚŘENO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO** · **NEOVĚŘENO**. Starší zápisy mohou používat **IZOLOVANĚ OTESTOVÁNO**; v aktuálním stavu to znamená **IZOLOVANĚ OVĚŘENO**. Izolovaný PASS není provozní ověření ani nasazení. Existence kódu nebo testovacího souboru není důkaz úspěšného testu.
 

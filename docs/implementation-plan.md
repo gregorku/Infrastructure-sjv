@@ -8,13 +8,13 @@ Stav: aktuální rámec jsou etapy A–D. Historický úvodní stav fází 1–1
 
 **Aktuální plán (etapy A–D):**
 
-**Etapa A — dokončení datové části na testovacím VPS:** ověřené schéma, registrace měřidel, decode worker, odečty, denní historie, důvěryhodný čas, údržba a retence, provozní E2E, zálohy a obnova, dokumentace. Schéma `0032_building_entrances` je IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026. Ostatní body etapy A zůstávají otevřené.
+**Etapa A — dokončení datové části na testovacím VPS:** ověřené schéma, registrace měřidel, ruční registrace přijímačů, decode worker, odečty, denní historie, důvěryhodný čas, údržba a retence, provozní E2E, zálohy a obnova, dokumentace. Schéma `0033_meter_registry_api` je na živé testovací DB doložené 26. 12. 2026. Webové rozhraní v etapě A není. Přijímač se do té doby registruje ručně: nejdřív MQTT účet přes `scripts/mqtt-users.sh`, potom databázové záznamy `devices`, `ingest_sources` a společný `esp-mqtt` ([R43](decisions.md)). MQTT účet sám registraci nedokončí. Ostatní body etapy A zůstávají otevřené.
 
 **Etapa B — odstranění testovacího projektu a čistá instalace:** odstranění současné testovací instalace, nová instalace z repozitáře, ověření podle dokumentovaného postupu. Neprovedeno.
 
 **Etapa C — samostatný provozní VPS:** samostatné schválení, čistá instalace, žádný přenos testovacích dat, skutečný sběr až po schválení. Neprovedeno.
 
-**Etapa D — webová administrace:** backendové API a UI nad ověřenou datovou částí. UI se implementuje až po etapě C. Web se teď neimplementuje.
+**Etapa D — webová administrace:** backendové API a UI nad ověřenou datovou částí. UI se implementuje až po etapě C. Web se teď neimplementuje. Budoucí správa přijímačů (seznam, založení, MQTT identita, databázové vazby, jednorázové zobrazení údajů, deaktivace, aktivace, rotace hesla, poslední komunikace a audit) patří sem. Není to registrace měřidel a není implementovaná. Do etapy D zůstává ruční postup z etapy A.
 
 Fáze 1–13 níže jsou **historický fázový plán**. Nejsou aktuální plán, pokud jsou v rozporu s etapami A–D. Historické záznamy se nemažou. Úspěšný test na VPS není povolením produkčního spuštění. Detail: [decisions.md](decisions.md#doplnění-20-12-2026-dlouhodobé-etapy-ad) a [next-steps.md](next-steps.md).
 
@@ -120,7 +120,7 @@ Historický dílčí stav: K 20. 11. 2026 byla hotová jen první část: migrac
 
 ### 5. Ingest, čas a deduplikace
 
-**Stav 20. 12. 2026:** knihovna ingest, E2.3 MQTT rejection writer a MQTT collector E2.4.2-B/C jsou **IMPLEMENTOVÁNO**. Izolované schema testy včetně `mqtt_rejection_tests.py` a izolované MQTT testy P1–P10 a R7 19. 12. 2026 **IZOLOVANĚ OTESTOVÁNO**. **E3** Application ACK publish je **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026**. Fáze 5 **není uzavřená**: collector **NENASAZENO** a **PROVOZNĚ NEOVĚŘENO**, HTTPS ingest, heartbeat epocha a provozní E2E chybí. Izolovaný PASS není provozní dokončení. Závislosti: testovací PostgreSQL před nasazením collectoru; E2E až po ESP provisioning a běžícím collectorovi. Historické odstavce níže popisují dílčí stav k datu zápisu.
+**Stav 20. 12. 2026:** knihovna ingest, E2.3 MQTT rejection writer a MQTT collector E2.4.2-B/C jsou **IMPLEMENTOVÁNO**. Izolované schema testy včetně `mqtt_rejection_tests.py` a izolované MQTT testy P1–P10 a R7 19. 12. 2026 **IZOLOVANĚ OTESTOVÁNO**. **E3** Application ACK publish je **IMPLEMENTOVÁNO · IZOLOVANĚ OTESTOVÁNO 20. 12. 2026**. Fáze 5 **není uzavřená**: collector **NENASAZENO** a **PROVOZNĚ NEOVĚŘENO**, HTTPS ingest, heartbeat epocha a provozní E2E chybí. Izolovaný PASS není provozní dokončení. Závislosti: testovací PostgreSQL před nasazením collectoru; E2E až po ESP provisioning a běžícím collectorovi. Historické odstavce níže popisují dílčí stav k datu zápisu. Aktuální etapa A k 27. 12. 2026: MQTT účet a databázová registrace přijímače jsou dvě samostatné operace ([R43](decisions.md)). Webová správa přijímačů zůstává v etapě D.
 
 K 21. 11. 2026 ukládá `sjv_ingest.accept` podle R35 původní obálku a její položky jednou potvrzenou transakcí jako `sjv_collector`. `content_kind` je `opaque`, dokud formát není známý bez dalšího vyhodnocení. Bajty položky jsou v `ingest_payload_items.original` a bajty obálky nenahrazují. `proof_basis` zůstává prázdná (R37/O4: obecná `accept()` má NULL basis trvale; produkční ESP MQTT bázi nastaví `trusted_esp_accept`, T2). Vstupní `identifier_proven` se uloží a při načtení vrátí, klíč zprávy z něj nevznikne. Platná obálka po tomto kroku příjem nemá a čeká na vyhodnocení. `accepted` se pro neposouzené bajty nezapisuje. Prázdná obálka má nula položek a po druhé transakci jeden příjem `invalid` s `item_index = -1`. `load_envelope` z uloženého payloadu a položek složí původní `Envelope`. Samo nic nezapíše a identitu nerozhoduje.
 

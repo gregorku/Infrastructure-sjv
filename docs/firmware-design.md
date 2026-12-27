@@ -62,7 +62,7 @@ Wi-Fi zde není požadavek. HTTPS není transparentní failover MQTT.
    - Seznam povolených výrobců je **rozšiřitelný** (Apator/Sontex nejsou pevný strop architektury).
    - Konkrétní kódy ověřit dekódováním skutečných rámců / EN 13757; do allowlistu se zapisují až ověřené hodnoty. Podle značky měřiče se kódy neodhadují.
    - **Výchozí režim prvního nasazení:** `pass_all` (propustit všechny CRC-validní rámce včetně rámců s neurčitelným výrobcem), dokud není konfigurace ověřena; poté lze zapnout `allowlist`.
-   - `allowlist` propustí jen výrobce uvedené v lokálním YAML. Prázdný allowlist odmítne všechny rámce. Nečitelný M-field se v režimu `allowlist` odmítne.
+   - `allowlist` propustí jen výrobce uvedené v lokálním YAML. Prázdný allowlist v režimu `allowlist` odmítne všechny rámce. V režimu `pass_all` prázdný allowlist výrobce neomezuje. Nečitelný M-field se v režimu `allowlist` odmítne.
    - Změna seznamu výrobců vyžaduje úpravu lokálního YAML, nové sestavení firmware a nahrání do ESP32 (například OTA). Bez aktualizace firmware se seznam nemění.
    - Filtrace probíhá přímo na ESP32 před publikováním telegramů na SJV MQTT, aby se omezil objem přenášených dat.
    - Diagnostika: počty přijatých / povolených / odmítnutých podle výrobce; evidence neznámých manufacturer kódů (agregáty v telemetrii/heartbeatu — přesný JSON po schválení config kontraktu).
@@ -83,14 +83,18 @@ Produkční ESP-IDF firmware v tomto repozitáři stále není. Laboratorní ESP
 - při změně výrobců se upraví lokální YAML, firmware se znovu sestaví a nahraje do ESP32, například přes OTA; teprve potom filtr používá nový seznam;
 - filtr běží na ESP32 po úspěšném sestavení rámce a ověření DLL CRC, před publikováním na `sjv/v1/dev/esp32-test/telegrams`;
 - `pass_all` propustí všechny CRC-validní rámce včetně rámců s neurčitelným výrobcem;
-- `allowlist` propustí jen výrobce uvedené v lokálním YAML; prázdný allowlist odmítne všechny rámce a nečitelný M-field se odmítne;
-- kódy výrobců jsou tři písmena podle EN 13757, vstup se normalizuje na velká písmena, neplatný kód je konfigurační chyba;
+- `allowlist` propustí jen výrobce uvedené v lokálním YAML; prázdný allowlist v režimu `allowlist` odmítne všechny rámce a nečitelný M-field se odmítne;
+- aktuální schválené nastavení druhého přijímače LILYGO T3S3 + SX1262 je `manufacturer_filter_mode: pass_all` a `manufacturer_allowlist: []`. V režimu `pass_all` prázdný allowlist výrobce neomezuje;
+- kódy výrobců jsou tři písmena podle EN 13757 z M-field, ne podle značky měřidla ani sériového čísla. Vstup se normalizuje na velká písmena, neplatný kód je konfigurační chyba;
 - seznam je rozšiřitelný a není omezen jen na Apator a Sontex;
-- kódy se neodhadují z názvu značky; do allowlistu patří až hodnoty ověřené z přijatých telegramů;
+- kódy se neodhadují z názvu značky; kód výrobce Sontex se bez ověření z přijatého telegramu nepředpokládá;
+- změna režimu nebo allowlistu vyžaduje úpravu YAML, sestavení a nahrání firmware. Filtr není vzdáleně konfigurovaný přes MQTT;
+- filtr výrobců je samostatná funkce a nesmí se zaměňovat s `forward_meters`;
 - odmítnutý rámec se neposílá na VPS, nemění se bajty ani CRC povoleného rámce;
 - ESP32 nemá AES klíče měřidel a telegramy nedekóduje;
 - druhý stupeň filtrace konkrétních měřidel podle výrobce a A-field ID zůstává na serveru;
-- diagnostický RAW tap (`publish_radio_raw` / `wmbus_bridge/raw`) je předparserový debug výstup, ne běžná SJV cesta telegramů.
+- diagnostický RAW tap (`publish_radio_raw` / `wmbus_bridge/raw`) je předparserový debug výstup, ne běžná SJV cesta telegramů. V hlavní konfiguraci zůstává vypnutý;
+- datový kontrakt SJV, MQTT payload ani identita přijímače se touto konfigurací nemění. `pass_all` nenahrazuje databázovou registraci přijímače.
 
 ## Telemetrie
 
