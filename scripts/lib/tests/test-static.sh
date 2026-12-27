@@ -961,6 +961,149 @@ EOF
     t_check "initialization does not forget, prune or disable TLS" test -z "${hits}"
 }
 
+# Collapses continued shell lines so later checks see one docker exec command.
+static_collapse_shell_continuations() {
+    awk '
+        {
+            line = $0
+            sub(/[[:space:]]*\\$/, "", line)
+            if (cont != "") {
+                cont = cont " " line
+            } else {
+                cont = line
+            }
+            if ($0 ~ /\\$/) {
+                next
+            }
+            print cont
+            cont = ""
+        }
+        END {
+            if (cont != "") {
+                print cont
+            }
+        }
+    '
+}
+
+static_provision_password_helper_properties() {
+    local docker_sh="$1"
+    local body pipeline docker_argv
+    body="$(awk '/^docker_postgres_set_provision_password\(\)/,/^}/' "${docker_sh}" | grep -v '^[[:space:]]*#')"
+    pipeline="$(printf '%s\n' "${body}" | static_collapse_shell_continuations | awk '/docker exec / { print; exit }')"
+    [[ -n "${pipeline}" ]] || return 1
+    # The printf that feeds stdin is on the same continued pipeline. Inspect
+    # only the docker exec argv, otherwise ${first}/${second} on stdin look
+    # like process arguments.
+    [[ "${pipeline}" == *'| docker exec '* ]] || return 1
+    docker_argv="docker exec ${pipeline#*| docker exec }"
+    [[ "${docker_argv}" == "docker exec -i "* ]] || return 1
+    [[ "${docker_argv}" != *" -t"* && "${docker_argv}" != *" -it"* && "${docker_argv}" != *" -ti"* ]] || return 1
+    [[ "${docker_argv}" == *" sjv-postgresql "* ]] || return 1
+    [[ "${docker_argv}" == *"psql -d \"\${db}\" -U \"\${user}\""* ]] || return 1
+    [[ "${docker_argv}" == *"-c '\\password sjv_provision'"* ]] || return 1
+    [[ "${docker_argv}" != *"\${first}"* && "${docker_argv}" != *"\${second}"* ]] || return 1
+    [[ "${docker_argv}" != *"PASSWORD"* && "${docker_argv}" != *"PGPASSWORD"* ]] || return 1
+    [[ "${docker_argv}" != *provision_secret* ]] || return 1
+    [[ "${body}" != *'^[A-Za-z0-9_-]+$'* ]] || return 1
+    [[ "${body}" != *'${1}'* && "${body}" != *'$@'* && "${body}" != *'$*'* ]] || return 1
+    [[ "${body}" == *"IFS= read -r first"* && "${body}" == *"IFS= read -r second"* ]] || return 1
+    [[ "${body}" == *'printf '\''%s\n%s\n'\'' "${first}" "${second}"'* ]] || return 1
+    [[ "${body}" == *'| docker exec -i '* ]] || return 1
+    return 0
+}
+
+static_provision_password_script_properties() {
+    local script="$1"
+    local body help_block
+    body="$(grep -v '^[[:space:]]*#' "${script}")"
+    help_block="$(awk '/^case "\$\{1:-\}" in$/,/^esac$/' "${script}")"
+    [[ "${body}" == *"env_load_runtime"* ]] || return 1
+    [[ "${body}" == *'RUNTIME_ENV[PG_PROVISION_PASSWORD]'* ]] || return 1
+    [[ "${body}" != *"ENV_GENERATED_SECRET_RE"* && "${body}" != *"ENV_MIN_GENERATED_LENGTH"* ]] || return 1
+    [[ "${help_block}" == *'[[ $# -eq 1 ]] || fail "--help takes no additional arguments."'* ]] || return 1
+    printf '%s\n' "${body}" | awk '
+        /env_load_runtime/ { loaded = 1 }
+        /provision_secret=/ { if (!loaded) exit 1 }
+        /docker_postgres_set_provision_password/ { called = 1 }
+        END { exit !(loaded && called) }
+    ' || return 1
+    printf '%s\n' "${body}" | grep -Eq '^[[:space:]]*docker([[:space:]]|$)' && return 1
+    printf '%s\n' "${body}" | grep -Eq '(echo|info|ok|warn|error|fail).*provision_secret' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_set_provision_password[[:space:]]+"\$@"' || return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_provision_role_state[[:space:]]+"\$@"' || return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_set_provision_password[[:space:]]+.*provision_secret' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_provision_role_state[[:space:]]+.*provision_secret' && return 1
+    return 0
+}
+
+static_test_provision_password() {
+    print_section "Provision role password"
+    local docker_sh="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+    local script="${REPO_ROOT}/scripts/set-provision-password.sh"
+    local exec_body allow_body
+
+    t_check "set-provision-password.sh exists and is executable" test -x "${script}"
+    t_check "set-provision-password.sh keeps format validation in env_load_runtime" \
+        static_provision_password_script_properties "${script}"
+    t_check "password helper forwards two stdin lines and keeps the secret out of argv" \
+        static_provision_password_helper_properties "${docker_sh}"
+
+    exec_body="$(awk '/^docker_postgres_exec\(\)/,/^}/' "${docker_sh}")"
+    allow_body="$(awk '/^docker_require_service\(\)/,/^}/' "${docker_sh}")"
+    t_check "general postgres exec still refuses extra psql arguments" \
+        bash -c 'printf "%s\n" "$1" | grep -q "Refusing psql arguments" && ! printf "%s\n" "$1" | grep -q "\\\\password"' _ "${exec_body}"
+    t_check "postgresql stays off the general container allow-list" \
+        bash -c '[[ "$1" == *"sjv-traefik|sjv-crowdsec|sjv-backup"* && "$1" != *"sjv-postgresql"* ]]' _ "${allow_body}"
+
+    local canary_dir="${T_RUN_DIR}/provision-password-static"
+    mkdir -p "${canary_dir}"
+    cat > "${canary_dir}/helper-argv.sh" <<'EOF'
+docker_postgres_set_provision_password() {
+    IFS= read -r first
+    IFS= read -r second
+    docker exec -i -u postgres sjv-postgresql \
+        psql -d "${db}" -U "${user}" -c '\password sjv_provision' "${first}"
+}
+EOF
+    if static_provision_password_helper_properties "${canary_dir}/helper-argv.sh"; then
+        t_fail "a password helper that puts the secret in argv is refused"
+    else
+        t_pass "a password helper that puts the secret in argv is refused"
+    fi
+    cat > "${canary_dir}/helper-format.sh" <<'EOF'
+docker_postgres_set_provision_password() {
+    IFS= read -r first
+    IFS= read -r second
+    [[ "${first}" =~ ^[A-Za-z0-9_-]+$ ]] || fail "bad"
+    printf '%s\n%s\n' "${first}" "${second}" \
+        | docker exec -i -u postgres sjv-postgresql \
+            psql -d "${db}" -U "${user}" -c '\password sjv_provision'
+}
+EOF
+    if static_provision_password_helper_properties "${canary_dir}/helper-format.sh"; then
+        t_fail "a password helper with its own format regex is refused"
+    else
+        t_pass "a password helper with its own format regex is refused"
+    fi
+    cat > "${canary_dir}/script-help.sh" <<'EOF'
+case "${1:-}" in
+    --help|-h)
+        usage
+        exit 0
+        ;;
+esac
+env_load_runtime
+provision_secret="${RUNTIME_ENV[PG_PROVISION_PASSWORD]-}"
+docker_postgres_set_provision_password "$@"
+EOF
+    if static_provision_password_script_properties "${canary_dir}/script-help.sh"; then
+        t_fail "a help handler that ignores extra arguments is refused"
+    else
+        t_pass "a help handler that ignores extra arguments is refused"
+    fi
+}
+
 run_static_tests() {
     print_header "Static checks"
     static_test_syntax
@@ -970,4 +1113,5 @@ run_static_tests() {
     static_test_env_example
     static_test_tool_packages
     static_test_backup_init
+    static_test_provision_password
 }

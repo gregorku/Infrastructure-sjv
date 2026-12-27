@@ -46,6 +46,8 @@ source "${SCRIPT_DIR}/lib/tests/test-dynsec.sh"
 source "${SCRIPT_DIR}/lib/tests/test-dynsec-bootstrap.sh"
 # shellcheck source=scripts/lib/tests/test-mqtt-users.sh
 source "${SCRIPT_DIR}/lib/tests/test-mqtt-users.sh"
+# shellcheck source=scripts/lib/tests/test-provision-password.sh
+source "${SCRIPT_DIR}/lib/tests/test-provision-password.sh"
 # shellcheck source=scripts/lib/restore/n2.sh
 source "${SCRIPT_DIR}/lib/restore/n2.sh"
 # shellcheck source=scripts/lib/tests/test-restore-n2.sh
@@ -201,6 +203,7 @@ main() {
     run_dynsec_tests
     run_dynsec_bootstrap_tests
     run_mqtt_users_tests
+    run_provision_password_tests
     run_backup_tests
     run_backup_local_tests
     run_ingest_contract_tests
