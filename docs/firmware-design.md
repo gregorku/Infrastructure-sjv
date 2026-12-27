@@ -58,9 +58,13 @@ Wi-Fi zde není požadavek. HTTPS není transparentní failover MQTT.
 1. **radio_rx:** příjem rámce a RSSI. Ihned se zaznamená reference zachycení: `instance_id`, `boot_counter`, `rx_uptime_ms` a `rx_unix_ms`, ale `rx_unix_ms` jen při synchronizovaném čase.
 2. **frame_check:** předběžná kontrola délky a dostupnosti údajů z DLL hlavičky W-MBus (včetně M-field výrobce). Autoritativní validace a kanonizace CRC zůstává na VPS ([data-ingestion.md](data-ingestion.md)). Původní bajty se **nesmějí** měnit; posílá se původní podoba s `fmt` a `crc`. CRC W-MBus ≠ CRC32 záznamu fronty.
 3. **manufacturer_filter (1. stupeň):** konfigurovatelný filtr podle **manufacturer ID v M-field** hlavičky (EN 13757 → typicky 3písmenný kód), **ne** podle prefixu výrobního čísla a **ne** podle seznamu konkrétních A-field ID.
+   - Výhradní konfigurace je lokální ESPHome YAML na přijímači. Vzdálená konfigurace přes SJV MQTT `config` se pro tento filtr nepoužívá.
    - Seznam povolených výrobců je **rozšiřitelný** (Apator/Sontex nejsou pevný strop architektury).
-   - Konkrétní kódy ověřit dekódováním skutečných rámců / EN 13757; do allowlistu se zapisují až ověřené hodnoty.
-   - **Výchozí režim prvního nasazení:** `pass_all` (propustit všechny výrobce), dokud není konfigurace ověřena; poté lze zapnout `allowlist`.
+   - Konkrétní kódy ověřit dekódováním skutečných rámců / EN 13757; do allowlistu se zapisují až ověřené hodnoty. Podle značky měřiče se kódy neodhadují.
+   - **Výchozí režim prvního nasazení:** `pass_all` (propustit všechny CRC-validní rámce včetně rámců s neurčitelným výrobcem), dokud není konfigurace ověřena; poté lze zapnout `allowlist`.
+   - `allowlist` propustí jen výrobce uvedené v lokálním YAML. Prázdný allowlist odmítne všechny rámce. Nečitelný M-field se v režimu `allowlist` odmítne.
+   - Změna seznamu výrobců vyžaduje úpravu lokálního YAML, nové sestavení firmware a nahrání do ESP32 (například OTA). Bez aktualizace firmware se seznam nemění.
+   - Filtrace probíhá přímo na ESP32 před publikováním telegramů na SJV MQTT, aby se omezil objem přenášených dat.
    - Diagnostika: počty přijatých / povolených / odmítnutých podle výrobce; evidence neznámých manufacturer kódů (agregáty v telemetrii/heartbeatu — přesný JSON po schválení config kontraktu).
    - Odmítnutý rámec se **nezařazuje** do MQTT fronty; povolený se nemění.
    - Filtr **neobsahuje** AES ani dešifrování. Konkrétní výrobní čísla SJV filtruje **jen server**; neznámá ID server **odmítne a neukládá** (R7) — [architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh).
@@ -69,6 +73,24 @@ Wi-Fi zde není požadavek. HTTPS není transparentní failover MQTT.
 6. **ack_handler:** podle `msg_key` označí položky jako potvrzené. Všechny literály application ACK v [data-ingestion.md](data-ingestion.md#ack) (včetně `content_mismatch` a `invalid` dle [R37-O1](decisions.md)) končí potvrzením. MQTT PUBACK to nenahrazuje.
 
 **Nahrazeno:** dřívější náčrt device whitelistu konkrétních M+A (`config.meters`) jako autoritativní filtr měřidel na ESP. Per-meter evidence zůstává na VPS; ESP řeší jen výrobce.
+
+### Laboratorní firmware LILYGO T3S3 + SX1262
+
+Produkční ESP-IDF firmware v tomto repozitáři stále není. Laboratorní ESPHome firmware LILYGO T3S3 + SX1262 (mimo tento repozitář) už první stupeň filtrace podle M-field implementuje:
+
+- výhradní konfigurace je lokální `lilygo-sjv-test.yaml`: `manufacturer_filter_mode` a `manufacturer_allowlist`;
+- vzdálená konfigurace přes SJV MQTT se pro tento filtr nepoužívá;
+- při změně výrobců se upraví lokální YAML, firmware se znovu sestaví a nahraje do ESP32, například přes OTA; teprve potom filtr používá nový seznam;
+- filtr běží na ESP32 po úspěšném sestavení rámce a ověření DLL CRC, před publikováním na `sjv/v1/dev/esp32-test/telegrams`;
+- `pass_all` propustí všechny CRC-validní rámce včetně rámců s neurčitelným výrobcem;
+- `allowlist` propustí jen výrobce uvedené v lokálním YAML; prázdný allowlist odmítne všechny rámce a nečitelný M-field se odmítne;
+- kódy výrobců jsou tři písmena podle EN 13757, vstup se normalizuje na velká písmena, neplatný kód je konfigurační chyba;
+- seznam je rozšiřitelný a není omezen jen na Apator a Sontex;
+- kódy se neodhadují z názvu značky; do allowlistu patří až hodnoty ověřené z přijatých telegramů;
+- odmítnutý rámec se neposílá na VPS, nemění se bajty ani CRC povoleného rámce;
+- ESP32 nemá AES klíče měřidel a telegramy nedekóduje;
+- druhý stupeň filtrace konkrétních měřidel podle výrobce a A-field ID zůstává na serveru;
+- diagnostický RAW tap (`publish_radio_raw` / `wmbus_bridge/raw`) je předparserový debug výstup, ne běžná SJV cesta telegramů.
 
 ## Telemetrie
 
@@ -144,7 +166,7 @@ Kontrakt trvanlivosti, obnovy a plné fronty je v [R37-O2](decisions.md). Wire J
 - TLS s ověřením hostname. Kořenové CA ISRG Root X1 a X2 v aktualizovatelném balíčku, bez pinování konkrétního certifikátu.
 - AES klíče měřidel zařízení nemá a nepotřebuje.
 - OTA: jen podepsané image, rollback při neúspěšném startu. Kanál OTA (HTTPS z VPS) se navrhne při implementaci.
-- Žádný vzdálený shell ani obecné příkazy. Ze serveru jdou jen `config` (filtr výrobců / režim, intervaly, `replay_since`) a OTA.
+- Žádný vzdálený shell ani obecné příkazy. Ze serveru jdou jen `config` (intervaly, `replay_since`) a OTA. Filtr výrobců se přes vzdálený `config` nenastavuje; jeho seznam je lokální YAML a změna vyžaduje nové sestavení a nahrání firmware.
 - Watchdog pro všechny úlohy.
 
 ## Testy firmware (při implementaci)

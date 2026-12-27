@@ -103,7 +103,7 @@ Pravděpodobné moduly:
 - `wmbus`: režim příjmu a rámcový formát;
 - `frame_check`: délka, CRC příznak a zachování původních bajtů;
 - `identity`: `instance_id`, `boot_counter`, `seq`, `msg_key`;
-- `manufacturer_filter`: M-field výrobce, režim `pass_all` / allowlist z retained config;
+- `manufacturer_filter`: M-field výrobce, režim `pass_all` / allowlist z lokální konfigurace firmware; vzdálený retained `config` se pro tento filtr nepoužívá;
 - `queue`: LittleFS segmenty, CRC32, potvrzení a replay;
 - `uplink`: Ethernet/LTE výběr a MQTT/TLS;
 - `ack`: položkové výsledky a odstranění fronty;
@@ -190,9 +190,11 @@ stejné údaje `rx`. `tx` a `age_ms` se mohou změnit podle okamžiku odeslání
 ## 9. Filtr výrobce (1. stupeň) a canonical meter_key
 
 ESP filtruje podle **manufacturer ID v M-field** (EN 13757), ne podle seznamu
-výrobních čísel. Retained `config` nese režim `pass_all` (výchozí) nebo
-`allowlist` s rozšiřitelným seznamem kódů výrobců — viz
-[firmware-design.md](firmware-design.md) a
+výrobních čísel. Výhradní konfigurace je lokální YAML na přijímači:
+režim `pass_all` (výchozí) nebo `allowlist` s rozšiřitelným seznamem kódů
+výrobců. Vzdálená konfigurace přes SJV MQTT se pro tento filtr nepoužívá.
+Změna seznamu vyžaduje úpravu YAML, nové sestavení a nahrání firmware.
+Viz [firmware-design.md](firmware-design.md) a
 [architecture.md](architecture.md#dvoustupňové-filtrování-w-mbus-schválený-návrh).
 Konkrétní měřidla (výrobce + ID) rozhoduje **server**.
 
@@ -208,6 +210,25 @@ Firmware nesmí vytvářet záznam měřidla ani měnit serverový katalog. Pře
 rámce na canonical `meter_key` (normalizované M-field 2 B + A-field ID 4 B,
 celkem 6 B) na serveru zůstává deterministický a verzovaný; ESP původní
 bajty nemění.
+
+Laboratorní firmware LILYGO T3S3 + SX1262 (ESPHome, mimo tento repozitář)
+už tento první stupeň používá. Výhradní konfigurace je lokální
+`lilygo-sjv-test.yaml` (`manufacturer_filter_mode`, `manufacturer_allowlist`).
+Vzdálená SJV MQTT konfigurace se pro filtr nepoužívá. Při změně výrobců se
+upraví YAML, firmware se znovu sestaví a nahraje do ESP32, například přes
+OTA. Filtr běží po ověření integrity a CRC rámce a po bezpečném načtení
+M-field, ještě před SJV MQTT publikováním, aby se omezil objem přenášených
+dat. `pass_all` propustí všechny CRC-validní rámce včetně rámců
+s neurčitelným výrobcem. `allowlist` propustí jen výrobce uvedené v YAML.
+Prázdný allowlist odmítne všechny rámce a nečitelný M-field se odmítne.
+`manufacturer_allowlist` obsahuje třípísmenné kódy EN 13757; vstup se
+normalizuje na velká písmena a neplatný kód je konfigurační chyba. Seznam
+je rozšiřitelný a není omezen jen na Apator a Sontex. Kódy se neodvozují
+z názvu značky. Odmítnutý rámec se neposílá na VPS. ESP32 nemá AES klíče
+a telegramy nedekóduje. Druhý stupeň na serveru dál rozhoduje konkrétní
+měřidla podle výrobce a A-field ID. Diagnostický RAW tap není běžnou SJV
+cestou telegramů. Cílový T-ETH-Elite firmware v tomto plánu zůstává
+samostatnou implementací.
 
 ## 10. Lokální persistentní fronta
 
@@ -365,7 +386,9 @@ pole `kind`.
 `soc_percent` se neposílá, pokud jej zařízení neumí spolehlivě určit.
 
 Konfigurace zachovává `v`, `rev`, `heartbeat_s`, `telemetry_interval_s`,
-`batch_max`, `ack_timeout_s`, filtr výrobců a ostatní schválené parametry.
+`batch_max`, `ack_timeout_s` a ostatní schválené parametry retained `config`.
+Filtr výrobců do retained `config` nepatří; jeho seznam je lokální YAML
+a změna vyžaduje nové sestavení a nahrání firmware.
 Změny retained konfigurace podléhají existujícímu auditu.
 
 ## 15. Diagnostika a logování
@@ -397,7 +420,7 @@ Firmware:
 - neobsahuje AES klíče měřidel;
 - neprovádí dešifrování Wireless M-Bus;
 - nemá vzdálený shell ani obecné příkazy;
-- přijímá pouze config (filtr výrobců, intervaly, replay) a OTA;
+- přijímá pouze config (intervaly, replay) a OTA; filtr výrobců se mění jen lokálním YAML a novým firmware;
 - používá watchdog pro úlohy;
 - zachovává bezpečné chování při výpadku napájení během zápisu fronty.
 
@@ -499,7 +522,7 @@ serveru a že transportní `tx.at` není autoritativní čas příjmu.
 
 - **Cíl:** konfigurovatelný filtr výrobce (`pass_all` / allowlist); per-meter rozhodnutí zůstává na serveru.
 - **Předpoklady:** validní rámce a ověřené dekódování M-field (EN 13757).
-- **Úkoly:** parser M-field, retained config, diagnostické počty, evidence neznámých kódů.
+- **Úkoly:** parser M-field, lokální YAML konfigurace, diagnostické počty, evidence neznámých kódů. Změna seznamu výrobců vyžaduje nové sestavení a nahrání firmware.
 - **Soubory:** `identity` / `manufacturer_filter`, config testy.
 - **Ověření:** `pass_all` propustí vše; allowlist propustí jen ověřené kódy; odmítnutý rámec nejde do fronty; povolený se nemění.
 - **Dokončení:** filtr nemění bajty / `msg_key` / CRC; AES není ve firmware.
