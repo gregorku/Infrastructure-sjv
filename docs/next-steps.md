@@ -36,6 +36,12 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 - **Stav:** evidence ověření je v [project-state.md](project-state.md). Zbývající práce registrace je bod 1 v **Nejbližší úkoly**.
 - **Hotovo v kódu:** `0033_meter_registry_api`, knihovna `sjv_registry`.
 
+## E2.2.9 — Migrace 0034
+
+- **Stav:** v checkoutu **IMPLEMENTOVÁNO**. Není izolovaně ověřená a není provozně ověřená. Poslední známý head živé testovací DB zůstává `0033_meter_registry_api`. Migrace 0034 na živé DB dosud neproběhla.
+- **Hotovo v kódu:** `0034_provision_role`, role `sjv_provision`. Compose předává `POSTGRES_SJV_PROVISION_PASSWORD` z `PG_PROVISION_PASSWORD`. `.env.example` obsahuje `PG_PROVISION_PASSWORD`. Init kontrola proměnnou ověřuje.
+- **Není:** migrace 0034 na živé DB; schválený postup nastavení hesla existující role; dokončený provisioning `esp32-test`; samostatně ověřený společný endpoint `esp-mqtt`.
+
 ## E2.2.7 — Migrace 0032
 
 - **Stav:** **historicky IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026**. Před migrací 0033 byla živá DB na této revizi.
@@ -163,7 +169,7 @@ K1 start, migrace testovací PostgreSQL na `0031`, healthy PostgreSQL, stanza `s
 
 - Historicky sjednoceno na head `0007_source_time_uint` + PostgreSQL 19.0 (R33).
 - **Historický head pracovního stromu 2026-12-15:** `0018_close_meter_day_select` (R31); kotva main bez R31: `d6b219b` / `0011`.
-- **Aktuální head podle migračního řetězce:** `0033_meter_registry_api`. Historický head 22. 12. 2026 byl `0032_building_entrances`. Historický head 19.–20. 12. 2026 byl `0031_ingest_rejections_mqtt_delivery`.
+- **Aktuální head podle migračního řetězce:** `0034_provision_role`. Poslední známý head živé testovací DB: `0033_meter_registry_api`. Migrace 0034 na živé DB dosud neproběhla. Historický head 22. 12. 2026 byl `0032_building_entrances`. Historický head 19.–20. 12. 2026 byl `0031_ingest_rejections_mqtt_delivery`.
 - Záznam: [session-log.md](session-log.md).
 
 **Trvalé ověřovací pravidlo (po každé nové migraci / změně PG pinu):**  

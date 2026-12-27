@@ -130,7 +130,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0033_meter_registry_api",):
+        if version != ("0034_provision_role",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
@@ -354,6 +354,210 @@ def main():
             "INSERT INTO devices (code, kind, status) VALUES ('ESP-SJV-002', 'esp32', 'active')",
             "42501",
         )
+        expect_sqlstate(
+            conn,
+            "sjv_api",
+            "INSERT INTO devices (code, kind, status) VALUES ('ESP-SJV-API', 'esp32', 'active')",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_api",
+            "INSERT INTO ingest_sources (code, kind, device_id) "
+            "SELECT 'esp-sjv-api', 'device', id FROM devices WHERE code = 'ESP-SJV-001'",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_api",
+            "INSERT INTO ingest_endpoints (code, transport, status) "
+            "VALUES ('esp-mqtt', 'mqtt', 'active')",
+            "42501",
+        )
+
+        provision_role = conn.execute(
+            """
+            SELECT rolsuper, rolinherit, rolcreatedb, rolcreaterole, rolcanlogin, rolbypassrls
+            FROM pg_roles WHERE rolname = 'sjv_provision'
+            """
+        ).fetchone()
+        if provision_role != (False, False, False, False, True, False):
+            fail(f"sjv_provision attributes changed: {provision_role}")
+        provision_membership = conn.execute(
+            """
+            SELECT count(*)
+            FROM pg_auth_members AS membership
+            JOIN pg_roles AS member ON member.oid = membership.member
+            JOIN pg_roles AS granted ON granted.oid = membership.roleid
+            WHERE member.rolname = 'sjv_provision' OR granted.rolname = 'sjv_provision'
+            """
+        ).fetchone()[0]
+        if provision_membership != 0:
+            fail(f"sjv_provision has role membership: {provision_membership}")
+        provision_owners = conn.execute(
+            """
+            SELECT c.relname
+            FROM pg_class AS c
+            JOIN pg_roles AS owner ON owner.oid = c.relowner
+            WHERE owner.rolname = 'sjv_provision'
+              AND c.relkind IN ('r', 'p', 'S', 'v', 'm')
+            """
+        ).fetchall()
+        if provision_owners:
+            fail(f"sjv_provision owns objects: {provision_owners}")
+        provision_privileges = conn.execute(
+            """
+            SELECT
+                has_table_privilege('sjv_provision', 'devices', 'SELECT'),
+                has_table_privilege('sjv_provision', 'devices', 'INSERT'),
+                has_table_privilege('sjv_provision', 'devices', 'UPDATE'),
+                has_table_privilege('sjv_provision', 'devices', 'DELETE'),
+                has_table_privilege('sjv_provision', 'ingest_sources', 'SELECT'),
+                has_table_privilege('sjv_provision', 'ingest_sources', 'INSERT'),
+                has_table_privilege('sjv_provision', 'ingest_sources', 'UPDATE'),
+                has_table_privilege('sjv_provision', 'ingest_sources', 'DELETE'),
+                has_table_privilege('sjv_provision', 'ingest_endpoints', 'SELECT'),
+                has_table_privilege('sjv_provision', 'ingest_endpoints', 'INSERT'),
+                has_table_privilege('sjv_provision', 'ingest_endpoints', 'UPDATE'),
+                has_table_privilege('sjv_provision', 'ingest_endpoints', 'DELETE'),
+                has_table_privilege('sjv_provision', 'device_credentials', 'SELECT'),
+                has_table_privilege('sjv_provision', 'device_credentials', 'INSERT'),
+                has_table_privilege('sjv_provision', 'meters', 'SELECT'),
+                has_table_privilege('sjv_provision', 'meters', 'INSERT'),
+                has_table_privilege('sjv_provision', 'ingest_payloads', 'SELECT'),
+                has_table_privilege('sjv_provision', 'ingest_payloads', 'INSERT'),
+                has_table_privilege('sjv_collector', 'devices', 'INSERT'),
+                has_table_privilege('sjv_api', 'devices', 'INSERT'),
+                has_table_privilege('sjv_api', 'ingest_sources', 'INSERT'),
+                has_table_privilege('sjv_api', 'ingest_endpoints', 'INSERT')
+            """
+        ).fetchone()
+        if provision_privileges != (
+            True, True, False, False,
+            True, True, False, False,
+            True, False, False, False,
+            False, False,
+            False, False,
+            False, False,
+            False, False, False, False,
+        ):
+            fail(f"sjv_provision privileges are {provision_privileges}")
+        print("PASS sjv_provision attributes and grants")
+
+        with conn.transaction():
+            conn.execute("SET LOCAL ROLE sjv_provision")
+            device_id = conn.execute(
+                """
+                INSERT INTO devices (code, kind, status)
+                VALUES ('esp32-prov-001', 'esp32', 'active')
+                RETURNING id
+                """
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO ingest_sources (code, kind, msg_key_scope, device_id, endpoint_id)
+                VALUES ('esp32-prov-001', 'device', 'transport', %s, NULL)
+                """,
+                (device_id,),
+            )
+            registered = conn.execute(
+                """
+                SELECT devices.code, devices.kind, devices.status,
+                       ingest_sources.code, ingest_sources.kind,
+                       ingest_sources.msg_key_scope, ingest_sources.device_id,
+                       ingest_sources.endpoint_id
+                FROM devices
+                JOIN ingest_sources ON ingest_sources.device_id = devices.id
+                WHERE devices.code = 'esp32-prov-001'
+                  AND ingest_sources.kind = 'device'
+                """
+            ).fetchone()
+            if registered != (
+                "esp32-prov-001",
+                "esp32",
+                "active",
+                "esp32-prov-001",
+                "device",
+                "transport",
+                device_id,
+                None,
+            ):
+                fail(f"sjv_provision registration readback is {registered}")
+            endpoint = conn.execute(
+                """
+                SELECT code, transport, status
+                FROM ingest_endpoints
+                WHERE code = 'esp-https'
+                """
+            ).fetchone()
+            if endpoint != ("esp-https", "https", "active"):
+                fail(f"sjv_provision could not read ingest_endpoints: {endpoint}")
+        print("PASS sjv_provision inserts devices and ingest_sources")
+
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "UPDATE devices SET status = 'disabled' WHERE code = 'esp32-prov-001'",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "DELETE FROM devices WHERE code = 'esp32-prov-001'",
+            "42501",
+        )
+        expect_sqlstate(conn, "sjv_provision", "TRUNCATE devices", "42501")
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "UPDATE ingest_sources SET msg_key_scope = 'device' WHERE code = 'esp32-prov-001'",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "DELETE FROM ingest_sources WHERE code = 'esp32-prov-001'",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "INSERT INTO ingest_endpoints (code, transport, status) "
+            "VALUES ('esp-mqtt', 'mqtt', 'active')",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "UPDATE ingest_endpoints SET status = 'disabled' WHERE code = 'esp-https'",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "INSERT INTO ingest_payloads ("
+            "partition_month, ingest_source_id, transport, received_at, "
+            "content_kind, payload, origin"
+            ") VALUES ("
+            "date_trunc('month', now() AT TIME ZONE 'UTC')::date, 1, 'mqtt', now(), "
+            "'json', convert_to('{}', 'UTF8'), 'received'"
+            ")",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "SELECT id FROM device_credentials",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_provision",
+            "INSERT INTO meters (meter_key, medium, status) "
+            "VALUES (decode('0102030405060709', 'hex'), 'cold_water', 'active')",
+            "42501",
+        )
+        print("PASS sjv_provision is denied collector, endpoint and registry writes")
         expect_sqlstate(conn, "sjv_collector", "CREATE TABLE collector_forbidden (id integer)", "42501")
         expect_sqlstate(conn, "sjv_collector", "SELECT secret_enc FROM endpoint_credentials", "42501")
         expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meters", "42501")

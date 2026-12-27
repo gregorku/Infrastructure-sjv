@@ -542,6 +542,7 @@ n4_write_dump_env() {
         printf 'POSTGRES_SJV_WORKER_PASSWORD=%s\n' "${RUNTIME_ENV[PG_WORKER_PASSWORD]}"
         printf 'POSTGRES_SJV_MAINTENANCE_PASSWORD=%s\n' "${RUNTIME_ENV[PG_MAINTENANCE_PASSWORD]}"
         printf 'POSTGRES_SJV_READONLY_PASSWORD=%s\n' "${RUNTIME_ENV[PG_READONLY_PASSWORD]}"
+        printf 'POSTGRES_SJV_PROVISION_PASSWORD=%s\n' "${RUNTIME_ENV[PG_PROVISION_PASSWORD]}"
     } > "${env_file}"
     chmod 600 "${env_file}"
 }

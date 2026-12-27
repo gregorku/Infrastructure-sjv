@@ -9,6 +9,7 @@
 \getenv worker_password POSTGRES_SJV_WORKER_PASSWORD
 \getenv maintenance_password POSTGRES_SJV_MAINTENANCE_PASSWORD
 \getenv readonly_password POSTGRES_SJV_READONLY_PASSWORD
+\getenv provision_password POSTGRES_SJV_PROVISION_PASSWORD
 
 SELECT format(
     'CREATE ROLE sjv_owner LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS',
@@ -34,16 +35,20 @@ SELECT format(
     'CREATE ROLE sjv_readonly LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS',
     :'readonly_password'
 ) \gexec
+SELECT format(
+    'CREATE ROLE sjv_provision LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS',
+    :'provision_password'
+) \gexec
 
 CREATE ROLE pgbackrest LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 
 REVOKE ALL ON DATABASE sjv FROM PUBLIC;
-GRANT CONNECT ON DATABASE sjv TO sjv_owner, sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest;
+GRANT CONNECT ON DATABASE sjv TO sjv_owner, sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, pgbackrest;
 ALTER DATABASE sjv OWNER TO sjv_owner;
 
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA public TO sjv_owner;
-GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, pgbackrest;
+GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, pgbackrest;
 
 ALTER DEFAULT PRIVILEGES FOR ROLE sjv_owner IN SCHEMA public
     GRANT SELECT ON TABLES TO sjv_readonly;

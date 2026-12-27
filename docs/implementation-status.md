@@ -1,8 +1,19 @@
 # Stav implementace podle oblastí
 
-Kontrola 2026-12-26. Tento dokumentační zápis testy, Docker ani PostgreSQL nespouštěl. Níže je jediná aktuální evidence k tomuto dni. Historické kontroly 2026-12-22, 2026-12-21, 2026-12-20 a 2026-12-16 zůstávají v oddílech níže. Výchozí shrnutí projektu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / NEIMPLEMENTOVÁNO / IZOLOVANĚ OVĚŘENO / PROVOZNĚ OVĚŘENO / NASAZENO / NEOVĚŘENO. Starší zápisy HOTOVO, ČÁSTEČNĚ a IZOLOVANĚ OTESTOVÁNO zůstávají v historických oddílech; v aktuálním stavu znamenají IZOLOVANĚ OVĚŘENO. Izolovaný PASS není provozní ověření ani nasazení.
+Kontrola 2026-12-27. Tento dokumentační zápis testy, Docker ani PostgreSQL nespouštěl. Níže je aktuální evidence. Historické kontroly 2026-12-26, 2026-12-22, 2026-12-21, 2026-12-20 a 2026-12-16 zůstávají v oddílech níže. Výchozí shrnutí projektu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / NEIMPLEMENTOVÁNO / IZOLOVANĚ OVĚŘENO / PROVOZNĚ OVĚŘENO / NASAZENO / NEOVĚŘENO. Starší zápisy HOTOVO, ČÁSTEČNĚ a IZOLOVANĚ OTESTOVÁNO zůstávají v historických oddílech; v aktuálním stavu znamenají IZOLOVANĚ OVĚŘENO. Izolovaný PASS není provozní ověření ani nasazení.
 
-## Aktuální evidence 2026-12-26
+## Aktuální evidence 2026-12-27
+
+| Položka | Stav |
+| --- | --- |
+| Alembic head kódu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
+| Poslední známý head živé testovací DB | `0033_meter_registry_api` · doloženo 26. 12. 2026. Migrace 0034 na živé DB dosud neproběhla |
+| Role `sjv_provision` | v checkoutu **IMPLEMENTOVÁNO**. Není izolovaně ověřená a není provozně ověřená. Granty: `CONNECT`, `USAGE`, `INSERT`/`SELECT` na `devices` a `ingest_sources`, `SELECT` na `ingest_endpoints` |
+| Nová instalace PostgreSQL | init čte `POSTGRES_SJV_PROVISION_PASSWORD`. Compose předává `PG_PROVISION_PASSWORD` z runtime `.env`. Existující runtime `.env` musí proměnnou dostat přes `update-env.sh`. Název role je pevně `sjv_provision`; `PG_PROVISION_USER` se nezavádí |
+| Existující DB | migrace 0034 zakládá roli bez hesla. Schválený postup nastavení hesla existující role v projektu není. Init proměnná heslo již existující role nenastaví |
+| Provisioning `esp32-test` | **NEDOKONČENO**. MQTT účet existuje. Databázová registrace, společný `esp-mqtt` a provozní zápisový postup zůstávají otevřené |
+
+## Historická evidence 2026-12-26
 
 | Položka | Stav |
 | --- | --- |
@@ -24,7 +35,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | | |
 | --- | --- |
-| Stav | Viz aktuální evidence 2026-12-26 na začátku dokumentu |
+| Stav | Viz historická evidence 2026-12-26 na začátku dokumentu |
 | Implementováno | `0033_meter_registry_api` (`down_revision` `0032_building_entrances`); sloupcové granty `sjv_api` na `meters`, `meter_external_ids` a `source_streams`; funkce `public.sjv_registry_lock_meters(bigint[])`; částečný unikátní index `uq_audit_logs_meter_register_request_id` |
 | Chybí | provozní CLI; administrátorské UI; import měřidel; provozní registrace |
 | Nemění se | datový kontrakt, MQTT envelope, R7, R31, R39 |

@@ -9,19 +9,22 @@
 | Správa přijímačů | Schválené [R43](decisions.md). Přijímače jsou zařízení v `devices`, každý má `ingest_sources` typu `device`, MQTT přijímače sdílejí endpoint `esp-mqtt`. Collector identitu jen ověřuje. `sjv_registry` registruje měřidla, ne přijímače |
 | Trvalá identita přístrojů | Schválené [R44](decisions.md). Identita měřidla a přijímače zůstává trvale. Připravené měřidlo má `status = active` a dosud nemá žádnou instalaci. Aktivní měřidlo má `status = active` a otevřenou instalaci, i když už dříve instalaci mělo. Historické má `status = retired`, nebo `status = active`, již bylo instalováno a nyní nemá otevřenou instalaci. NULL nebo neplatný `status` se do těchto kategorií nezařadí. Denní historie spotřeby zůstává podle R39. Ostatní provozní a technická data mají vlastní cyklickou retenci. R39 se nemění. Administrativní operace vyřazení a pohledy evidence **NEIMPLEMENTOVÁNO** |
 | Webová administrace přijímačů | **NEIMPLEMENTOVÁNO**. Patří do etapy D. Není registrací měřidel |
-| Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Databázová registrace: ruční, provozní SQL postup **otevřený**. `device_credentials` současný resolver nečte |
+| Alembic head checkoutu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
+| Poslední známý head živé testovací DB | `0033_meter_registry_api` · doloženo 26. 12. 2026. Migrace 0034 na živé DB dosud neproběhla |
+| Role `sjv_provision` | v checkoutu **IMPLEMENTOVÁNO**. Není izolovaně ani provozně ověřená. Nová instalace vyžaduje `PG_PROVISION_PASSWORD` / `POSTGRES_SJV_PROVISION_PASSWORD`. Existující DB po migraci 0034 ještě nemá schválený postup nastavení hesla |
+| Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Databázová registrace: ruční, provozní SQL postup **otevřený**. Role `sjv_provision` sama provisioning `esp32-test` nedokončuje. `device_credentials` současný resolver nečte |
 | MQTT účet `esp32-test` | vytvořen přes `mqtt-users.sh`. Přijímač publikuje na `sjv/v1/dev/esp32-test/telegrams` |
 | Poslední známá diagnostika živé DB `sjv` | 27. 12. 2026 v 12:46:36 +01:00: `devices` 0 řádků, `ingest_sources` 0 řádků, `ingest_endpoints` 0 řádků. V tom okamžiku nebyl registrován žádný přijímač ani společný endpoint `esp-mqtt`. Jde o poslední známý stav, nikoli o potvrzení stavu v okamžiku pozdějšího čtení této dokumentace |
 | PostgreSQL registrace `esp32-test` | MQTT účet existuje. V diagnostice 27. 12. 2026 v 12:46:36 +01:00 neměl databázovou registraci: chyběly odpovídající `devices`, `ingest_sources` i společný endpoint `esp-mqtt` |
 | Collector a `esp32-test` | při chybějící databázové registraci se zprávy odmítají `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Platnost tohoto závěru po diagnostice 12:46:36 +01:00 tato revize znovu neověřovala |
 | Firmware druhého přijímače | LILYGO T3S3 + SX1262: `manufacturer_filter_mode: pass_all`, `manufacturer_allowlist: []`. `pass_all` propouští CRC-validní rámce a prázdný allowlist v tomto režimu výrobce neomezuje. Aktualizace firmware registrační chybu neřeší |
-| Další krok sběru | dokončit ruční databázovou registraci přijímače. Samotný MQTT účet ani `pass_all` nestačí |
+| Další krok sběru | dokončit ruční databázovou registraci přijímače. Samotný MQTT účet, role `sjv_provision` v checkoutu ani `pass_all` nestačí. Provisioning `esp32-test` není dokončen |
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **NEIMPLEMENTOVÁNO** · **IZOLOVANĚ OVĚŘENO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO** · **NEOVĚŘENO**. Starší zápisy mohou používat **IZOLOVANĚ OTESTOVÁNO**; v aktuálním stavu to znamená **IZOLOVANĚ OVĚŘENO**. Izolovaný PASS není provozní ověření ani nasazení. Existence kódu nebo testovacího souboru není důkaz úspěšného testu.
 
 Aktuální VPS `sjv-monitoring` je výhradně testovací prostředí. Není to budoucí produkční server. Platí etapy A–D: dokončit datovou část na testu, čistá reinstalace, samostatný provozní VPS, web až potom. Testovací data se do produkce nepřenášejí.
 
-## Aktuální stav 2026-12-26
+## Historická evidence 2026-12-26
 
 | Položka | Stav |
 | --- | --- |

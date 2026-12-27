@@ -54,6 +54,7 @@ declare -gA ENV_POLICY=(
     [PG_MAINTENANCE_PASSWORD]=generated
     [PG_READONLY_USER]=framework
     [PG_READONLY_PASSWORD]=generated
+    [PG_PROVISION_PASSWORD]=generated
 
     [MQTT_ADMIN_USER]=framework
     [MQTT_ADMIN_PASSWORD]=generated

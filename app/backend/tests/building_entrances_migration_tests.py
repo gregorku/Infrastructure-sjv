@@ -10,7 +10,7 @@ import uuid
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0033_meter_registry_api"
+HEAD = "0034_provision_role"
 FUNCTIONS = (
     "sjv_lock_building_entrances",
     "sjv_apartments_identity_protect",
