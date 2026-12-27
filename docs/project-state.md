@@ -7,6 +7,7 @@
 | Položka | Stav |
 | --- | --- |
 | Správa přijímačů | Schválené [R43](decisions.md). Přijímače jsou zařízení v `devices`, každý má `ingest_sources` typu `device`, MQTT přijímače sdílejí endpoint `esp-mqtt`. Collector identitu jen ověřuje. `sjv_registry` registruje měřidla, ne přijímače |
+| Trvalá identita přístrojů | Schválené [R44](decisions.md). Identita měřidla a přijímače zůstává trvale. Připravené měřidlo má `status = active` a dosud nemá žádnou instalaci. Aktivní měřidlo má `status = active` a otevřenou instalaci, i když už dříve instalaci mělo. Historické má `status = retired`, nebo `status = active`, již bylo instalováno a nyní nemá otevřenou instalaci. NULL nebo neplatný `status` se do těchto kategorií nezařadí. Denní historie spotřeby zůstává podle R39. Ostatní provozní a technická data mají vlastní cyklickou retenci. R39 se nemění. Administrativní operace vyřazení a pohledy evidence **NEIMPLEMENTOVÁNO** |
 | Webová administrace přijímačů | **NEIMPLEMENTOVÁNO**. Patří do etapy D. Není registrací měřidel |
 | Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Databázová registrace: ruční, provozní SQL postup **otevřený**. `device_credentials` současný resolver nečte |
 | MQTT účet `esp32-test` | vytvořen přes `mqtt-users.sh`. Přijímač publikuje na `sjv/v1/dev/esp32-test/telegrams` |

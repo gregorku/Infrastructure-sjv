@@ -1,12 +1,13 @@
 # Session log
 
 Chronologie významných milníků. Ne každá drobná úprava.  
-Aktualizace: 2026-12-26.
+Aktualizace: 2026-12-27.
 
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-27 | R44 trvalá identita přístrojů | Dokumentace zapsala R44 a téhož dne ho zpřesnila podle R39: identita měřidla a přijímače zůstává trvale; denní historie spotřeby drží poslední platnou hodnotu za den; ostatní provozní a technická data mají vlastní cyklickou retenci; připravené měřidlo bez instalace není historické; `ingest_sources.code = devices.code` je provozní konvence. R31, R39, R43 a retenční lhůty se nemění | Tento zápis testy, Docker, PostgreSQL, Git ani VPS nespouštěl. Živá DB se znovu nečetla | docs necommitnuto | provozní vyřazení a granty změny stavu; opětovná aktivace `retired`/`revoked`; SQL registrace přijímače |
 | 2026-12-26 | Instalační integrace wmbusmeters | Přibyly `scripts/build-wmbusmeters.sh` a `scripts/test-wmbusmeters.sh`. Sestavení jde jen z runtime contextu přes pevnou funkci v `docker.sh`. `init.sh` a `deploy.sh` image nestaví | Tento zápis build, test, Docker ani VPS nespouštěl. Image zůstává NESESTAVENO a NEOVĚŘENO | necommitnuto | skutečné sestavení a test na `sjv-monitoring`; SJV telegramy; decode worker |
 | 2026-12-26 | Vlastní image wmbusmeters 3.1.1 / sontex868 | Do repozitáře přibyl build context `wmbusmeters/` a zdrojový driver `sontex868.xmq`. Compose pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. `DEPLOY_ITEMS` kopíruje build context. Image se nestavěl | Zdrojové soubory jsou v checkoutu. Sestavení a ověření image neproběhlo | necommitnuto | sestavení a ověření přes nové instalační skripty na `sjv-monitoring`; decode worker; provozní potvrzení ročního resetu HCA po 1. 1. 2027 |
 | 2026-12-26 | Sontex 868 – specifikace a diagnostika Set day | Ověřen význam pole `426C`. Hodnota `E1F1` znamená `01.01.` každý rok. Provedena diagnostika surové hodnoty `61921`, pomocné pole znovu skryto | Shodná hodnota z telegramu, výpočet podle EN 13757-3:2018 a dokumentace Sontex. Původní laboratorní binárka zůstala nedotčená | docs necommitnuto | zdrojový převod Set day je v `sontex868.xmq`; ověření v sestaveném image zatím není; provozní potvrzení ročního resetu HCA po 1. 1. 2027 |

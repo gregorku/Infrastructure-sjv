@@ -106,6 +106,10 @@ Trusted ESP MQTT (`auth_resolve.py` + `trusted_esp.py`):
 - Topic MUST match `^sjv/v1/dev/([^/]+)/telegrams$` a segment = autentizovaný `device_code`.
 - Právě jedno aktivní `devices` s daným `code`.
 - Právě jeden `ingest_sources` (`kind = device`) pro zařízení.
+- Provozní konvence [R44](decisions.md): u fyzického přijímače `ingest_sources.code = devices.code`. `resolve_trusted_auth` `ingest_sources.code` nečte.
+- Identita zavedeného měřidla a přijímače zůstává trvale. Vyřazení mění provozní stav, nemaže `meters.id` ani `devices.id`.
+- Evidence měřidel rozlišuje vzájemně výlučné cílové kategorie budoucí administrace: připravené (`status = active` a dosud žádná instalace), aktivní (`status = active` a otevřená instalace `removed_at IS NULL`) a historické (`status = retired`, nebo `status = active`, již instalované a nyní bez otevřené instalace). Priorita: nejprve `retired` → historické; jinak `active` s otevřenou instalací → aktivní; jinak `active` bez instalace → připravené; jinak `active` s minulou instalací bez otevřené instalace → historické. Aktivní kategorie má přednost před historií předchozích instalací. `retired` má přednost před ostatními kategoriemi, i kdyby zůstala otevřená instalace. NULL nebo neplatný `status` se nezařadí do žádné z těchto kategorií. Nově registrované měřidlo bez instalace není historické. Pohledy budoucí administrace zatím nejsou implementované. U přijímače se `disabled` a `revoked` liší; ani jeden stav identitu nemaže.
+- Historická data spotřeby pro web se řídí R39: poslední platná hodnota za kalendářní den v `meter_daily_values`, včetně carry-forward, trvale. R44 R39 nemění. Telegramy, payloady, receipts, boot záznamy, telemetrie a diagnostické události mají vlastní schválenou cyklickou retenci. R39 a ostatní schválené retence zůstávají beze změny.
 - Právě jeden aktivní MQTT endpoint `code = esp-mqtt`.
 - Transport přepsán na `mqtt`; wire `proof_basis` / namespace se **zahazují**.
 

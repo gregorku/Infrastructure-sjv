@@ -304,7 +304,7 @@ Modul `sjv_ingest.wire_esp.parse_esp_telegrams_payload` převádí MQTT payload 
 - **`msg_key`:** text beze změny (bez normalizace); R37 kanon kontroluje až trusted TX1.
 - **`rx.instance`:** text beze změny; nekanonická hodnota **neořízne** envelope — položka zůstane s `proof_basis=None` a selže P3–P6. Bool/float/out-of-range u uint polí → `WireParseError` (shoda s `INVALID_TIME`).
 - **Důvěra:** JSON **MUST NOT** být zdrojem `device_id`, `ingest_source_id`, `endpoint_id`, `msg_key_namespace` ani `proof_basis`. Parser vždy nastaví `proof_basis=None`, `identifier_proven=False`, `msg_key_namespace=None`; namespace `mqtt` a bázi doplní až `trusted_esp_accept` / `build_trusted_envelope`.
-- **Identita před TX1:** `sjv_ingest.auth_resolve.assert_topic_matches_device` vyžaduje přesně `sjv/v1/dev/{device_code}/telegrams` shodný s autentizovaným MQTT `device_code`. `resolve_trusted_auth` načte právě jedno aktivní `devices` + právě jeden `ingest_sources` (`kind=device`) + právě jeden aktivní MQTT endpoint `code=esp-mqtt`; chybějící/nejednoznačné vazby fail-closed, bez oprav DB. `ingest_sources` nemá sloupec `status`. Resolver nečte `device_credentials`. Chybějící registrace skončí `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Collector zařízení ani endpointy nezakládá ([R43](decisions.md)). MQTT účet `esp32-test` existuje a publikuje na `sjv/v1/dev/esp32-test/telegrams`. Poslední známá read-only diagnostika živé testovací databáze `sjv` 27. 12. 2026 v 12:46:36 +01:00 našla v `devices`, `ingest_sources` i `ingest_endpoints` 0 řádků, takže tehdy chyběla databázová registrace tohoto přijímače i společný endpoint `esp-mqtt`. Jde o poslední známý stav, ne o potvrzení stavu při pozdějším čtení. Při chybějící registraci collector zprávy odmítá `AuthResolveError`. Firmware `pass_all` tuto chybu neřeší. Tato dokumentační revize nové připojení k databázi neprovedla.
+- **Identita před TX1:** `sjv_ingest.auth_resolve.assert_topic_matches_device` vyžaduje přesně `sjv/v1/dev/{device_code}/telegrams` shodný s autentizovaným MQTT `device_code`. `resolve_trusted_auth` načte právě jedno aktivní `devices` + právě jeden `ingest_sources` (`kind=device`) + právě jeden aktivní MQTT endpoint `code=esp-mqtt`; chybějící/nejednoznačné vazby fail-closed, bez oprav DB. `ingest_sources` nemá sloupec `status`. Resolver nečte `device_credentials` ani `ingest_sources.code`. Provozní konvence [R44](decisions.md) je `ingest_sources.code = devices.code`. `disabled` nebo `revoked` přijímač resolver odmítne, protože vyžaduje `devices.status = active`. Identita v databázi zůstane. Chybějící registrace skončí `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Collector zařízení ani endpointy nezakládá ([R43](decisions.md)). MQTT účet `esp32-test` existuje a publikuje na `sjv/v1/dev/esp32-test/telegrams`. Poslední známá read-only diagnostika živé testovací databáze `sjv` 27. 12. 2026 v 12:46:36 +01:00 našla v `devices`, `ingest_sources` i `ingest_endpoints` 0 řádků, takže tehdy chyběla databázová registrace tohoto přijímače i společný endpoint `esp-mqtt`. Jde o poslední známý stav, ne o potvrzení stavu při pozdějším čtení. Při chybějící registraci collector zprávy odmítá `AuthResolveError`. Firmware `pass_all` tuto chybu neřeší. Tato dokumentační revize nové připojení k databázi neprovedla.
 
 #### Pure ingest orchestrátor (T3-C.1)
 
@@ -526,20 +526,22 @@ Laboratorní LILYGO firmware provádí 1. stupeň na ESP32 podle M-field. Konfig
 ```text
 MQTT doručení (po ESP manufacturer_filter)
   → kontrola manufacturer_code + wmbus_id, active a otevřené instalace (před TX1)
-       ├─ aktuální (active + otevřená instalace) → TX1 / standardní zpracování
+       ├─ aktivní (active + otevřená instalace) → TX1 / standardní zpracování
        ├─ neznámé ID → odmítnout; žádný zápis do DB; ACK unknown_meter
-       └─ historické (bez otevřené instalace) → stejně odmítnout (bez standardního odečtu)
+       ├─ připravené (status = active, dosud žádná instalace) → odmítnout; není to historické měřidlo
+       └─ historické (retired, nebo status = active a už instalované bez otevřené instalace) → odmítnout; identita zůstává
 ```
 
 | Stav | Význam | Chování |
 | --- | --- | --- |
 | Neznámé | není v `meters` | Odmítnout před ingest envelope; **neukládat**; ACK `unknown_meter` (drain ESP fronty) |
-| Historické | v `meters`, bez otevřené instalace | Odmítnout příjem; řádek `meters` zůstává |
-| Aktuální | `status = active` + otevřená instalace | Povolit TX1 a další zpracování |
+| Připravené | `status = active` a dosud žádná instalace | Odmítnout příjem; řádek `meters` zůstává. Není to historické měřidlo ([R44](decisions.md)) |
+| Historické | `status = retired`, nebo `status = active`, už instalované a nyní bez otevřené instalace | Odmítnout příjem; řádek `meters`, identifikátory, odečty a provenience zůstanou ([R44](decisions.md)) |
+| Aktivní | `status = active` + otevřená instalace | Povolit TX1 a další zpracování. Starší ukončené instalace kategorii nemění |
 
 Pravidla:
 
-- Allowlist z DB: `meters` + `status=active` + evidované ID (+ cílově `manufacturer_code`) + otevřená `meter_installations`. Žádný druhý registr.
+- Allowlist z DB: `meters` + `status=active` + evidované ID (+ cílově `manufacturer_code`) + otevřená `meter_installations`. Žádný druhý registr. Zůstatek identifikátoru v `meters` nebo `meter_external_ids` připravené ani historické měřidlo znovu nepustí. `retired` skončí `REJECT_RETIRED` i kdyby zůstala otevřená instalace. Chybějící otevřená instalace skončí `REJECT_NOT_CURRENT`; to platí pro připravené měřidlo bez instalace i pro historické měřidlo bez současné otevřené instalace. NULL nebo neplatný `status` allowlist jako aktivní nepustí a do kategorií evidence se nezařadí. Kategorie evidence jsou cílové pohledy budoucí administrace ([R44](decisions.md)); allowlist je od nich oddělený.
 - ESP filtr výrobce a server filtr identity jsou oddělené. Změna seznamu měřidel SJV nemění firmware, pokud výrobce už prochází.
 - `unknown_meter_sightings` **neslouží** radio unknown evidence; nové plnění z radio ingressu se nezavádí.
 - Pro **povolená** měřidla: původní telegram včetně CRC (po CRC gate) → denní raw keeper 36 měsíců; dešifrované denní hodnoty trvale s carry-forward — [decisions.md](decisions.md) R39.
