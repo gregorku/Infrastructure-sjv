@@ -1104,6 +1104,287 @@ EOF
     fi
 }
 
+static_collector_deploy_script_properties() {
+    local file="$1" body
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    body="$(cat "${file}")"
+    printf '%s\n' "${body}" | grep -q '^docker_build_collector$' || return 1
+    printf '%s\n' "${body}" | grep -q '^docker_compose_up_collector$' || return 1
+    printf '%s\n' "${body}" | grep -q 'app/collector/Dockerfile' || return 1
+    printf '%s\n' "${body}" | grep -q '/docker-data/stacks/infrastructure-sjv' || return 1
+    printf '%s\n' "${body}" | grep -q 'cmp -s' || return 1
+    printf '%s\n' "${body}" | grep -q 'collector_compare_build_sources' || return 1
+    printf '%s\n' "${body}" | grep -Eq '^[[:space:]]*docker([[:space:]]|$)' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'compose[[:space:]]+down|compose[[:space:]]+rm' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker[[:space:]]+(volume|network|system)' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_restart|docker_compose[[:space:]]' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'deploy\.sh|mqtt-users\.sh|update-env\.sh' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'sjv-postgresql|sjv-mosquitto' && return 1
+    printf '%s\n' "${body}" | grep -Eq '(PASSWORD|SECRET|TOKEN)=' && return 1
+    awk '
+        /^docker_build_collector$/ { build=NR }
+        /^docker_compose_up_collector$/ { up=NR }
+        END { exit !(build > 0 && up > build) }
+    ' "${file}" || return 1
+    return 0
+}
+
+static_collector_helper_properties() {
+    local file="$1" allow_body build_body up_body
+    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    allow_body="$(awk '/^docker_require_service\(\)/,/^}/' "${file}")"
+    [[ "${allow_body}" == *"sjv-traefik|sjv-crowdsec|sjv-backup"* ]] || return 1
+    [[ "${allow_body}" != *"sjv-collector"* ]] || return 1
+    [[ "${allow_body}" != *"sjv-postgresql"* ]] || return 1
+    [[ "${allow_body}" != *"sjv-mosquitto"* ]] || return 1
+    build_body="$(awk '/^docker_build_collector\(\)/,/^}/' "${file}")"
+    up_body="$(awk '/^docker_compose_up_collector\(\)/,/^}/' "${file}")"
+    [[ -n "${build_body}" && -n "${up_body}" ]] || return 1
+    printf '%s\n' "${build_body}" | grep -q 'accepts no arguments' || return 1
+    printf '%s\n' "${up_body}" | grep -q 'accepts no arguments' || return 1
+    printf '%s\n' "${build_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' && return 1
+    printf '%s\n' "${up_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' && return 1
+    printf '%s\n' "${build_body}" | grep -q -- '--project-name "${STACK_NAME}"' || return 1
+    printf '%s\n' "${up_body}" | grep -q -- '--project-name "${STACK_NAME}"' || return 1
+    printf '%s\n' "${build_body}" | grep -q -- '--project-directory "${STACK_DIR}"' || return 1
+    printf '%s\n' "${up_body}" | grep -q -- '--project-directory "${STACK_DIR}"' || return 1
+    printf '%s\n' "${build_body}" | grep -q 'TRAEFIK_PROXY_ADDRESS' || return 1
+    printf '%s\n' "${up_body}" | grep -q 'TRAEFIK_PROXY_ADDRESS' || return 1
+    printf '%s\n' "${build_body}" | grep -q 'docker_read_proxy_address' || return 1
+    printf '%s\n' "${up_body}" | grep -q 'docker_read_proxy_address' || return 1
+    printf '%s\n' "${build_body}" | grep -q 'build sjv-collector' || return 1
+    printf '%s\n' "${up_body}" | grep -q 'up -d --no-deps sjv-collector' || return 1
+    printf '%s\n' "${build_body}" | grep -q 'up -d' && return 1
+    printf '%s\n' "${up_body}" | grep -q 'build sjv-collector' && return 1
+    printf '%s\n' "${build_body}" | grep -q 'Test mode refuses collector Docker operations' \
+        || awk '/^docker_build_collector\(\)/,/^}/' "${file}" | grep -q 'docker_collector_refuse_test_mode' \
+        || return 1
+    awk '/^docker_collector_refuse_test_mode\(\)/,/^}/' "${file}" \
+        | grep -q 'Test mode refuses collector Docker operations' || return 1
+    awk '/^docker_require_collector_name\(\)/,/^}/' "${file}" \
+        | grep -q 'SJV_COLLECTOR_CONTAINER' || return 1
+    grep -q 'SJV_COLLECTOR_CONTAINER="sjv-collector"' "${file}" || return 1
+    grep -q 'SJV_COLLECTOR_IMAGE="sjv-collector:local"' "${file}" || return 1
+    grep -q 'SJV_COLLECTOR_DOCKERFILE="app/collector/Dockerfile"' "${file}" || return 1
+    awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}" \
+        | grep -q 'app/collector/Dockerfile' || return 1
+    awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}" \
+        | grep -q 'sjv-collector:local' || return 1
+    awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}" \
+        | grep -q '${STACK_DIR}' || return 1
+    awk '/^docker_collector_require_dependencies\(\)/,/^}/' "${file}" \
+        | grep -q 'docker restart' && return 1
+    awk '/^docker_collector_require_dependencies\(\)/,/^}/' "${file}" \
+        | grep -q 'compose' && return 1
+    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'up) ;;' || return 1
+    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'build)' && return 1
+    return 0
+}
+
+static_test_collector_deploy() {
+    print_section "Collector build and deploy"
+    local docker_sh="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+    local script="${REPO_ROOT}/scripts/deploy-collector.sh"
+    local canary_dir hits
+
+    t_check "deploy-collector.sh exists and is executable" test -x "${script}"
+    t_check "collector helpers stay fixed and do not widen the general allow-list" \
+        static_collector_helper_properties "${docker_sh}"
+    t_check "deploy-collector.sh builds before start and stays on the helpers" \
+        static_collector_deploy_script_properties "${script}"
+    t_check "deploy-collector.sh contains no direct Docker command" \
+        bash -c '! grep -Eq "^[[:space:]]*docker([[:space:]]|$)" "$1"' _ "${script}"
+    t_check "general postgres exec helper still refuses extra services" \
+        bash -c 'awk "/^docker_require_service\\(\\)/,/^}/" "$1" | grep -q "sjv-traefik|sjv-crowdsec|sjv-backup" && ! awk "/^docker_require_service\\(\\)/,/^}/" "$1" | grep -q sjv-collector' _ "${docker_sh}"
+
+    hits="$(awk '/^docker_build_collector\(\)/,/^}/' "${docker_sh}"; awk '/^docker_compose_up_collector\(\)/,/^}/' "${docker_sh}")"
+    t_check "collector Compose start uses --no-deps and does not start PostgreSQL or Mosquitto" \
+        bash -c '[[ "$1" == *"up -d --no-deps sjv-collector"* ]] && [[ "$1" != *"sjv-postgresql"* ]] && [[ "$1" != *"sjv-mosquitto"* ]] && [[ "$1" != *"compose down"* ]]' _ "${hits}"
+
+    canary_dir="${T_RUN_DIR}/collector-deploy-static"
+    mkdir -p "${canary_dir}"
+    cat > "${canary_dir}/wide-allow.sh" <<'EOF'
+docker_require_service() {
+    case "$1" in
+        sjv-traefik|sjv-crowdsec|sjv-backup|sjv-collector) ;;
+        *) fail "Refusing to touch container ${1}." ;;
+    esac
+}
+EOF
+    if static_collector_helper_properties "${canary_dir}/wide-allow.sh"; then
+        t_fail "a general allow-list that includes sjv-collector is refused"
+    else
+        t_pass "a general allow-list that includes sjv-collector is refused"
+    fi
+    cat > "${canary_dir}/script-down.sh" <<'EOF'
+docker_build_collector
+docker compose down
+docker_compose_up_collector
+EOF
+    if static_collector_deploy_script_properties "${canary_dir}/script-down.sh"; then
+        t_fail "a collector script that runs compose down is refused"
+    else
+        t_pass "a collector script that runs compose down is refused"
+    fi
+    cat > "${canary_dir}/script-deps.sh" <<'EOF'
+docker_compose up -d sjv-postgresql sjv-mosquitto
+docker_build_collector
+docker_compose_up_collector
+EOF
+    if static_collector_deploy_script_properties "${canary_dir}/script-deps.sh"; then
+        t_fail "a collector script that starts PostgreSQL or Mosquitto is refused"
+    else
+        t_pass "a collector script that starts PostgreSQL or Mosquitto is refused"
+    fi
+
+    static_test_collector_content_sync
+}
+
+# Extracts the collector source comparison helpers into an isolated file.
+# Each source line is printed at most once.
+static_collector_sync_functions_file() {
+    local dest="$1"
+    awk '
+        BEGIN { emit=0 }
+        /^COLLECTOR_REQUIRED=\(/ { emit=1 }
+        /^COLLECTOR_DOCKERFILE_FILES=\(/ { emit=1 }
+        /^COLLECTOR_SYNC_TREES=\(/ { emit=1 }
+        /^usage\(\)/ { emit=0 }
+        /^collector_require_regular_file\(\)/ { emit=1 }
+        /^collector_check_runtime_stack\(\)/ { emit=0 }
+        emit { print }
+    ' "${REPO_ROOT}/scripts/deploy-collector.sh" > "${dest}"
+}
+
+static_collector_extracted_function_once() {
+    local file="$1" fn="$2" count
+    count="$(grep -c "^${fn}()" "${file}" || true)"
+    [[ "${count}" -eq 1 ]]
+}
+
+static_collector_seed_sync_tree() {
+    local root="$1"
+    mkdir -p "${root}/compose" \
+        "${root}/app/collector" \
+        "${root}/app/backend/sjv_ingest" \
+        "${root}/app/backend/sjv_collector"
+    printf 'name: infrastructure-sjv\n' > "${root}/compose.yml"
+    printf 'services: {}\n' > "${root}/compose/60-collector.yml"
+    printf 'FROM scratch\n' > "${root}/app/collector/Dockerfile"
+    printf '[project]\nname = "sjv"\n' > "${root}/app/backend/pyproject.toml"
+    printf 'lock\n' > "${root}/app/backend/uv.lock"
+    printf 'ingest\n' > "${root}/app/backend/sjv_ingest/__init__.py"
+    printf 'collector\n' > "${root}/app/backend/sjv_collector/__init__.py"
+}
+
+static_collector_run_sync() {
+    local fnfile="$1" git_root="$2" stack_root="$3"
+    (
+        # shellcheck disable=SC1090
+        source "${fnfile}"
+        collector_compare_build_sources "${git_root}" "${stack_root}"
+    )
+}
+
+static_collector_sync_then_build() {
+    local fnfile="$1" git_root="$2" stack_root="$3" marker="$4"
+    (
+        # shellcheck disable=SC1090
+        source "${fnfile}"
+        collector_compare_build_sources "${git_root}" "${stack_root}"
+        printf 'build\n' > "${marker}"
+    )
+}
+
+static_test_collector_content_sync() {
+    print_section "Collector source content sync"
+    local base="${T_RUN_DIR}/collector-content-sync"
+    local fnfile="${base}/sync-fns.sh"
+    local git_root stack_root marker
+    mkdir -p "${base}"
+    static_collector_sync_functions_file "${fnfile}"
+    t_check "extracted collector sync helpers parse with bash -n" bash -n "${fnfile}"
+    t_check "extracted COLLECTOR_REQUIRED is present" grep -q '^COLLECTOR_REQUIRED=(' "${fnfile}"
+    t_check "extracted COLLECTOR_DOCKERFILE_FILES is present" grep -q '^COLLECTOR_DOCKERFILE_FILES=(' "${fnfile}"
+    t_check "extracted COLLECTOR_SYNC_TREES is present" grep -q '^COLLECTOR_SYNC_TREES=(' "${fnfile}"
+    t_check "collector_require_regular_file is extracted once" \
+        static_collector_extracted_function_once "${fnfile}" collector_require_regular_file
+    t_check "collector_list_rel_paths is extracted once" \
+        static_collector_extracted_function_once "${fnfile}" collector_list_rel_paths
+    t_check "collector_compare_regular_file is extracted once" \
+        static_collector_extracted_function_once "${fnfile}" collector_compare_regular_file
+    t_check "collector_compare_tree is extracted once" \
+        static_collector_extracted_function_once "${fnfile}" collector_compare_tree
+    t_check "collector_compare_build_sources is extracted once" \
+        static_collector_extracted_function_once "${fnfile}" collector_compare_build_sources
+    t_check "collector_check_runtime_stack is not extracted" \
+        bash -c '! grep -q "^collector_check_runtime_stack()" "$1"' _ "${fnfile}"
+
+    git_root="${base}/identical/git"
+    stack_root="${base}/identical/stack"
+    static_collector_seed_sync_tree "${git_root}"
+    static_collector_seed_sync_tree "${stack_root}"
+    t_expect_ok "identical collector source trees pass" \
+        static_collector_run_sync "${fnfile}" "${git_root}" "${stack_root}"
+
+    git_root="${base}/content/git"
+    stack_root="${base}/content/stack"
+    static_collector_seed_sync_tree "${git_root}"
+    static_collector_seed_sync_tree "${stack_root}"
+    printf 'changed-runtime\n' > "${stack_root}/app/backend/sjv_collector/__init__.py"
+    t_expect_fail "same filename with different content is refused" \
+        "app/backend/sjv_collector/__init__.py" \
+        static_collector_run_sync "${fnfile}" "${git_root}" "${stack_root}"
+    t_run static_collector_run_sync "${fnfile}" "${git_root}" "${stack_root}"
+    t_check "content mismatch does not print file contents" \
+        t_not_contains "${T_OUT}" "changed-runtime"
+
+    git_root="${base}/missing/git"
+    stack_root="${base}/missing/stack"
+    static_collector_seed_sync_tree "${git_root}"
+    static_collector_seed_sync_tree "${stack_root}"
+    rm -f "${stack_root}/app/backend/sjv_ingest/__init__.py"
+    t_expect_fail "a missing runtime file is refused" \
+        "app/backend/sjv_ingest/__init__.py" \
+        static_collector_run_sync "${fnfile}" "${git_root}" "${stack_root}"
+
+    git_root="${base}/extra/git"
+    stack_root="${base}/extra/stack"
+    static_collector_seed_sync_tree "${git_root}"
+    static_collector_seed_sync_tree "${stack_root}"
+    printf 'extra\n' > "${stack_root}/app/collector/extra.txt"
+    t_expect_fail "an extra runtime file is refused" \
+        "app/collector/extra.txt" \
+        static_collector_run_sync "${fnfile}" "${git_root}" "${stack_root}"
+
+    git_root="${base}/symlink/git"
+    stack_root="${base}/symlink/stack"
+    static_collector_seed_sync_tree "${git_root}"
+    static_collector_seed_sync_tree "${stack_root}"
+    ln -s "__init__.py" "${git_root}/app/backend/sjv_ingest/alias.py"
+    t_expect_fail "a symlink in the source tree is refused" \
+        "app/backend/sjv_ingest/alias.py" \
+        static_collector_run_sync "${fnfile}" "${git_root}" "${stack_root}"
+
+    git_root="${base}/nobuild/git"
+    stack_root="${base}/nobuild/stack"
+    marker="${base}/nobuild/docker-build.marker"
+    static_collector_seed_sync_tree "${git_root}"
+    static_collector_seed_sync_tree "${stack_root}"
+    printf 'stale\n' > "${stack_root}/app/backend/uv.lock"
+    t_expect_fail "failed source sync does not start a Docker build" \
+        "app/backend/uv.lock" \
+        static_collector_sync_then_build "${fnfile}" "${git_root}" "${stack_root}" "${marker}"
+    t_check "failed source sync leaves no Docker build marker" test ! -e "${marker}"
+
+    t_check "deploy-collector.sh compares sources before docker_build_collector" \
+        bash -c 'awk "
+            /^collector_check_runtime_stack$/ { check=NR }
+            /^docker_build_collector$/ { build=NR }
+            END { exit !(check > 0 && build > check) }
+        " "$1"' _ "${REPO_ROOT}/scripts/deploy-collector.sh"
+}
+
 run_static_tests() {
     print_header "Static checks"
     static_test_syntax
@@ -1114,4 +1395,5 @@ run_static_tests() {
     static_test_tool_packages
     static_test_backup_init
     static_test_provision_password
+    static_test_collector_deploy
 }

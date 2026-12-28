@@ -25,6 +25,11 @@
 # wmbusmeters build and one-shot image checks use only the fixed helpers
 # docker_build_wmbusmeters and docker_wmbusmeters_*. Callers cannot choose
 # the image, the tag, the build context or extra Docker options.
+# Collector build and start use only the fixed helpers docker_build_collector,
+# docker_compose_up_collector, docker_collector_assert_compose,
+# docker_collector_running and docker_collector_logs. Those helpers accept
+# only container sjv-collector and image sjv-collector:local. They do not
+# widen docker_require_service.
 
 docker_require_managed_name() {
     case "$1" in
@@ -1145,6 +1150,148 @@ docker_wmbusmeters_image_user() {
     [[ $# -eq 0 ]] || fail "docker_wmbusmeters_image_user accepts no arguments."
     docker_wmbusmeters_refuse_test_mode
     docker image inspect -f '{{.Config.User}}' infrastructure-sjv/wmbusmeters:3.1.1-sontex868
+}
+
+# One-shot smoke and decode runs. The image, network, privileges and user
+# come from this helper. Extra Docker options are not accepted.
+
+# Fixed collector identity. Callers cannot pass a container, image, context,
+# Dockerfile, Compose service or extra Docker options.
+SJV_COLLECTOR_CONTAINER="sjv-collector"
+SJV_COLLECTOR_IMAGE="sjv-collector:local"
+SJV_COLLECTOR_DOCKERFILE="app/collector/Dockerfile"
+SJV_COLLECTOR_TEST_HOST="sjv-monitoring"
+
+docker_collector_refuse_test_mode() {
+    [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Test mode refuses collector Docker operations."
+}
+
+docker_require_collector_name() {
+    [[ "${1:-}" == "${SJV_COLLECTOR_CONTAINER}" ]] \
+        || fail "Refusing to touch container ${1:-<empty>}."
+}
+
+docker_collector_require_runtime_files() {
+    local dockerfile="${STACK_DIR}/${SJV_COLLECTOR_DOCKERFILE}"
+    [[ "${STACK_DIR}" == "${STACKS_DIR}/${STACK_NAME}" ]] \
+        || fail "STACK_DIR is not the project runtime stack."
+    [[ -d "${STACK_DIR}" && ! -L "${STACK_DIR}" ]] \
+        || fail "Runtime stack directory is missing. Run ./scripts/init.sh first."
+    [[ -f "${STACK_DIR}/compose.yml" && ! -L "${STACK_DIR}/compose.yml" ]] \
+        || fail "Runtime compose.yml is missing. Run ./scripts/init.sh first."
+    [[ -f "${STACK_DIR}/compose/60-collector.yml" && ! -L "${STACK_DIR}/compose/60-collector.yml" ]] \
+        || fail "Runtime collector Compose fragment is missing. Run ./scripts/init.sh first."
+    [[ -f "${dockerfile}" && ! -L "${dockerfile}" ]] \
+        || fail "Collector Dockerfile is missing. Run ./scripts/init.sh first."
+}
+
+docker_collector_require_test_host() {
+    local host=""
+    [[ "${SJV_TEST_MODE}" -eq 0 ]] || return 0
+    host="$(hostname -s 2>/dev/null || hostname)"
+    [[ "${host}" == "${SJV_COLLECTOR_TEST_HOST}" ]] \
+        || fail "Collector deploy is allowed only on the test VPS ${SJV_COLLECTOR_TEST_HOST}."
+}
+
+# Read-only Compose check. It does not print the rendered configuration.
+docker_collector_assert_compose() {
+    local address config="" block=""
+    [[ $# -eq 0 ]] || fail "docker_collector_assert_compose accepts no arguments."
+    docker_collector_refuse_test_mode
+    docker_collector_require_runtime_files
+    grep -q 'context: \.\.' "${STACK_DIR}/compose/60-collector.yml" \
+        || fail "Runtime collector Compose context is not .."
+    grep -q "dockerfile: ${SJV_COLLECTOR_DOCKERFILE}" "${STACK_DIR}/compose/60-collector.yml" \
+        || fail "Runtime collector Dockerfile is not ${SJV_COLLECTOR_DOCKERFILE}."
+    grep -q "image: ${SJV_COLLECTOR_IMAGE}" "${STACK_DIR}/compose/60-collector.yml" \
+        || fail "Runtime collector image is not ${SJV_COLLECTOR_IMAGE}."
+    grep -q "container_name: ${SJV_COLLECTOR_CONTAINER}" "${STACK_DIR}/compose/60-collector.yml" \
+        || fail "Runtime collector container is not ${SJV_COLLECTOR_CONTAINER}."
+    address="$(docker_read_proxy_address)"
+    config="$(
+        TRAEFIK_PROXY_ADDRESS="${address}" docker compose \
+            --project-name "${STACK_NAME}" \
+            --project-directory "${STACK_DIR}" \
+            -f "${STACK_DIR}/compose.yml" \
+            config
+    )" || fail "Unable to read the Compose configuration."
+    block="$(printf '%s\n' "${config}" | awk '
+        $0 ~ /^[[:space:]]*sjv-collector:[[:space:]]*$/ { in_svc=1; print; next }
+        in_svc && $0 ~ /^[[:space:]]*[A-Za-z0-9._-]+:[[:space:]]*$/ && $0 !~ /^[[:space:]]{4,}/ { exit }
+        in_svc { print }
+    ')"
+    [[ -n "${block}" ]] || fail "Compose configuration does not define sjv-collector."
+    printf '%s\n' "${block}" | grep -q "image: ${SJV_COLLECTOR_IMAGE}" \
+        || fail "Compose collector image is not ${SJV_COLLECTOR_IMAGE}."
+    printf '%s\n' "${block}" | grep -q "dockerfile: ${SJV_COLLECTOR_DOCKERFILE}" \
+        || fail "Compose collector Dockerfile is not ${SJV_COLLECTOR_DOCKERFILE}."
+    printf '%s\n' "${block}" | grep -Eq "context: ${STACK_DIR}$" \
+        || fail "Compose collector build context is not the runtime stack."
+}
+
+# PostgreSQL and Mosquitto must already run. This helper never starts or
+# restarts them and never adds them to docker_require_service.
+docker_collector_require_dependencies() {
+    local postgres_running="" mosquitto_running=""
+    [[ $# -eq 0 ]] || fail "docker_collector_require_dependencies accepts no arguments."
+    docker_collector_refuse_test_mode
+    postgres_running="$(docker inspect -f '{{.State.Running}}' sjv-postgresql 2>/dev/null || true)"
+    mosquitto_running="$(docker inspect -f '{{.State.Running}}' sjv-mosquitto 2>/dev/null || true)"
+    [[ "${postgres_running}" == true ]] || fail "sjv-postgresql is not running."
+    [[ "${mosquitto_running}" == true ]] || fail "sjv-mosquitto is not running."
+}
+
+docker_build_collector() {
+    local address
+    [[ $# -eq 0 ]] || fail "docker_build_collector accepts no arguments."
+    docker_collector_refuse_test_mode
+    docker_collector_require_test_host
+    docker_collector_require_runtime_files
+    docker_collector_assert_compose
+    address="$(docker_read_proxy_address)"
+    TRAEFIK_PROXY_ADDRESS="${address}" docker compose \
+        --project-name "${STACK_NAME}" \
+        --project-directory "${STACK_DIR}" \
+        -f "${STACK_DIR}/compose.yml" \
+        build sjv-collector
+}
+
+docker_compose_up_collector() {
+    local address
+    [[ $# -eq 0 ]] || fail "docker_compose_up_collector accepts no arguments."
+    docker_collector_refuse_test_mode
+    docker_collector_require_test_host
+    docker_collector_require_runtime_files
+    address="$(docker_read_proxy_address)"
+    TRAEFIK_PROXY_ADDRESS="${address}" docker compose \
+        --project-name "${STACK_NAME}" \
+        --project-directory "${STACK_DIR}" \
+        -f "${STACK_DIR}/compose.yml" \
+        up -d --no-deps sjv-collector
+}
+
+docker_collector_running() {
+    [[ $# -eq 0 ]] || fail "docker_collector_running accepts no arguments."
+    docker_collector_refuse_test_mode
+    docker_require_collector_name "${SJV_COLLECTOR_CONTAINER}"
+    docker inspect -f '{{.State.Running}}' "${SJV_COLLECTOR_CONTAINER}"
+}
+
+docker_collector_image() {
+    [[ $# -eq 0 ]] || fail "docker_collector_image accepts no arguments."
+    docker_collector_refuse_test_mode
+    docker_require_collector_name "${SJV_COLLECTOR_CONTAINER}"
+    docker inspect -f '{{.Config.Image}}' "${SJV_COLLECTOR_CONTAINER}"
+}
+
+# Last collector logs with secret-like lines removed. The raw stream is not printed.
+docker_collector_logs() {
+    [[ $# -eq 0 ]] || fail "docker_collector_logs accepts no arguments."
+    docker_collector_refuse_test_mode
+    docker_require_collector_name "${SJV_COLLECTOR_CONTAINER}"
+    docker logs --tail 80 "${SJV_COLLECTOR_CONTAINER}" 2>&1 \
+        | grep -Eiv 'password|passwd|secret|token|postgresql://|SJV_DATABASE_URL|MQTT_COLLECTOR_PASSWORD|PG_COLLECTOR_PASSWORD' \
+        || true
 }
 
 # One-shot smoke and decode runs. The image, network, privileges and user

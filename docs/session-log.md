@@ -1,12 +1,13 @@
 # Session log
 
 Chronologie významných milníků. Ne každá drobná úprava.  
-Aktualizace: 2026-12-27.
+Aktualizace: 2026-12-28.
 
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
 
 | Datum | Oblast | Změna | Ověření | Commit | Otevřené |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-28 | Řízený deploy collectoru | Přibyl `scripts/deploy-collector.sh` a pevné collector helpery v `docker.sh`. Build jde jen z runtime stacku `/docker-data/stacks/infrastructure-sjv` a Dockerfile `app/collector/Dockerfile`. Start je jen `sjv-collector` s `--no-deps`. Obecný seznam restartovatelných služeb se nerozšířil. Dokumentace uvádí pořadí: čistý Git checkout a commit, `init.sh`, kontrola synchronizovaných souborů, `deploy-collector.sh` | Tento zápis testy, Docker, Compose, Git ani VPS nespouštěl. Skutečný běh `deploy-collector.sh` na testovacím VPS zůstává NEOVĚŘENO. Provozní příjem telegramů zůstává otevřený | necommitnuto | spustit řízený postup na `sjv-monitoring` po `init.sh`; ověřit běžící collector; provozní příjem telegramu |
 | 2026-12-27 | R44 trvalá identita přístrojů | Dokumentace zapsala R44 a téhož dne ho zpřesnila podle R39: identita měřidla a přijímače zůstává trvale; denní historie spotřeby drží poslední platnou hodnotu za den; ostatní provozní a technická data mají vlastní cyklickou retenci; připravené měřidlo bez instalace není historické; `ingest_sources.code = devices.code` je provozní konvence. R31, R39, R43 a retenční lhůty se nemění | Tento zápis testy, Docker, PostgreSQL, Git ani VPS nespouštěl. Živá DB se znovu nečetla | docs necommitnuto | provozní vyřazení a granty změny stavu; opětovná aktivace `retired`/`revoked`; SQL registrace přijímače |
 | 2026-12-26 | Instalační integrace wmbusmeters | Přibyly `scripts/build-wmbusmeters.sh` a `scripts/test-wmbusmeters.sh`. Sestavení jde jen z runtime contextu přes pevnou funkci v `docker.sh`. `init.sh` a `deploy.sh` image nestaví | Tento zápis build, test, Docker ani VPS nespouštěl. Image zůstává NESESTAVENO a NEOVĚŘENO | necommitnuto | skutečné sestavení a test na `sjv-monitoring`; SJV telegramy; decode worker |
 | 2026-12-26 | Vlastní image wmbusmeters 3.1.1 / sontex868 | Do repozitáře přibyl build context `wmbusmeters/` a zdrojový driver `sontex868.xmq`. Compose pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. `DEPLOY_ITEMS` kopíruje build context. Image se nestavěl | Zdrojové soubory jsou v checkoutu. Sestavení a ověření image neproběhlo | necommitnuto | sestavení a ověření přes nové instalační skripty na `sjv-monitoring`; decode worker; provozní potvrzení ročního resetu HCA po 1. 1. 2027 |
