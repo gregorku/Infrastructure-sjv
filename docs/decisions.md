@@ -1074,15 +1074,17 @@ Schválené 28. 12. 2026. Cíl: žádný nepovolený přijímač ani telegram od
 
 ### Požadavek další implementační etapy
 
-Současný collector v `runtime.py` vkládá příchozí MQTT payload do `runtime.jobs` už v `_on_message`. Databázové ověření přijímače a filtr měřidel probíhají až následně v workeru. To R45 nesplňuje. Požadavek další etapy:
+Původní znění R45 popisovalo mezeru, kdy collector vkládal MQTT payload do `runtime.jobs` už v `_on_message`. Schválená architektura ve zdrojovém checkoutu tuto mezeru uzavírá takto:
 
-- ověření nepovolených dat musí proběhnout před jejich vložením do pracovní fronty;
+- `_on_message` zůstává krátký, bez DB a bez ACK, a vkládá zprávu jen do omezené `ingress_jobs`;
+- ingress worker ověří přijímač, topic, limity, obálku, `msg_key` a allowlist měřidel;
+- do `runtime.jobs` vstoupí jen dávka s alespoň jednou povolenou položkou;
 - MQTT callback nesmí být blokován dlouhými databázovými operacemi;
-- případná cache allowlistu musí mít bezpečnou aktualizaci a nesmí propustit zastarale povolené zařízení nebo měřidlo;
-- chyba nebo zastarání autoritativního registru nesmí být zaměněno za běžné odmítnutí;
-- odmítnuté položky nesmějí vyvolat restart collectoru.
+- cache allowlistu se nezavádí;
+- chyba nebo zastarání autoritativního registru zůstává fail-closed a nesmí se zaměnit za běžné odmítnutí;
+- odmítnuté položky collector nezastaví.
 
-Konkrétní implementační mechanismus se tímto rozhodnutím nevybírá. Přednačtená cache se nezavádí bez návrhu její invalidace, obnovy a chování při výpadku DB.
+Tato implementace zatím není izolovaně ověřená a na testovacím VPS není nasazená.
 
 ### Co R45 nemění
 
@@ -1093,7 +1095,7 @@ Konkrétní implementační mechanismus se tímto rozhodnutím nevybírá. Před
 - Schéma databáze. R45 nezavádí novou tabulku, archivní tabulku, evidenci odmítnutých rádiových telegramů, trvalé receipts pro nepovolené telegramy ani nový deduplikační mechanismus.
 - `unknown_meter_sightings` zůstává legacy tabulkou; radio ingress ji neplní.
 
-**Stav 28. 12. 2026:** rozhodnutí je zapsané. Filtr měřidel před TX1 a odmítnutí bez trvalého zápisu radio unknown už odpovídají R7. Položka bez platného `msg_key` se v collector cestě izoluje bez TX1, bez Application ACK a bez zastavení collectoru; po izolaci smí PUBACK ukončit MQTT doručení. Izolovaná položka se neukládá. Ostatní platné položky stejné dávky mohou pokračovat. MQTT PUBACK zůstává jen potvrzením MQTT doručení. Není Application ACK ani potvrzením odstranění zprávy z persistentní fronty ESP. Systémová chyba databáze nebo allowlistu zůstává odlišným fail-closed případem. Ověření nepovolených dat před pracovní frontou collectoru **není** implementované. Chování ESP firmware při PUBACK bez Application ACK zůstává provozně neověřené. V logu collectoru na testovacím VPS byly téhož dne pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
+**Stav 28. 12. 2026:** rozhodnutí je zapsané. Filtr měřidel před TX1 a odmítnutí bez trvalého zápisu radio unknown už odpovídají R7. Položka bez platného `msg_key` se v collector cestě izoluje bez TX1, bez Application ACK a bez zastavení collectoru; po izolaci smí PUBACK ukončit MQTT doručení. Izolovaná položka se neukládá. Ostatní platné položky stejné dávky mohou pokračovat. MQTT PUBACK zůstává jen potvrzením MQTT doručení. Není Application ACK ani potvrzením odstranění zprávy z persistentní fronty ESP. Systémová chyba databáze nebo allowlistu zůstává odlišným fail-closed případem. Ověření nepovolených dat před pracovní frontou collectoru je ve zdrojovém checkoutu **IMPLEMENTOVÁNO**, izolovaně **NEOVĚŘENO** a na testovacím VPS **NENASAZENO**. Chování ESP firmware při PUBACK bez Application ACK zůstává provozně neověřené. V logu collectoru na testovacím VPS byly téhož dne pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
 
 ## Doplnění 28. 12. 2026: evidence přijímačů `disabled` a `revoked`
 
@@ -1281,7 +1283,7 @@ Tento zápis není nové rozhodnutí. Zaznamenává implementační a provozní 
 - V logu collectoru byly pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK.
 - Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
 
-Úspěšné uložení platných produkčních telegramů, chování ESP firmware při PUBACK bez Application ACK a stabilita collectoru při vyšším zatížení zůstávají neověřené. Ověření nepovolených dat před pracovní frontou collectoru zůstává neimplementované.
+Úspěšné uložení platných produkčních telegramů, chování ESP firmware při PUBACK bez Application ACK a stabilita collectoru při vyšším zatížení zůstávají neověřené. Ověření nepovolených dat před pracovní frontou collectoru je ve zdrojovém checkoutu implementované a zůstává izolovaně i provozně neověřené.
 
 ## Otevřené body
 
@@ -1339,7 +1341,7 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | Konkrétní postup výjimečné opravy chybného `retired` nebo `revoked` | rozhodnutí vyžaduje výjimečný, samostatný a auditovaný administrativní postup. Role, schválení a podoba auditu nejsou určené. Operace se neimplementuje |
 | **R44** Zda smí být MQTT účet vyřazeného přijímače odstraněn `mqtt-users.sh remove` | databázová identita musí zůstat v každém případě |
 | **R44** Zákaz DELETE identity i pro vlastníka schématu a granty změny `meters.status` / `devices.status` | současné aplikační role DELETE identity nemají; vlastník a superuser tabulky vlastní |
-| **R45** Mechanismus ověření nepovolených dat před vložením do `runtime.jobs`, bez dlouhého blokování MQTT callbacku | R45 to vyžaduje; současný `_on_message` payload do fronty vkládá dřív, než worker ověří registr. Cache, invalidace, obnova a chování při výpadku DB nejsou vybrané |
+| **R45** Izolované a provozní ověření ingress brány před `runtime.jobs` | zdrojový checkout bránu implementuje; testy této etapy nebyly spuštěné a nasazený collector na testovacím VPS stále používá předchozí tok |
 | ~~**R45** Odmítnutý `raw_wmbus` bez `msg_key`: Application ACK položky ESP fronty vzniknout nemůže. Zda MQTT PUBACK smí doručení ukončit, nebo zda zůstává fail-closed bez PUBACK~~ | **Uzavřeno 28. 12. 2026:** chybějící nebo nekanonický `msg_key` položku izoluje bez TX1 a bez Application ACK. Collector se nezastaví. Po izolaci dávky smí MQTT PUBACK ukončit doručení. PUBACK není Application ACK. Platné položky stejné dávky se zpracují. Náhradní identita z hashe se nevytváří. Chování ESP firmware zůstává provozně neověřené |
 | **R45** Zda `AuthResolveError` (chybějící `ingest_sources`, duplicitní vazby, chybějící nebo duplicitní aktivní endpoint) je běžné odmítnutí nepovoleného přijímače, nebo systémová chyba registru | R45 tyto dvě třídy odděluje. Současný kód `AuthResolveError` zapisuje MQTT rejection a `UnknownDeviceError` nikoli. Jednoznačné zařazení vyžaduje další rozhodnutí |
 | **R45** PUBACK u běžného odmítnutí nepovoleného přijímače versus požadavek, že systémová chyba registru nesmí PUBACK vydat za verdikt | současný kód při `UnknownDeviceError` posílá PUBACK bez Application ACK; při `IngressFailClosedError` PUBACK neposílá. Hranice mezi neplatnou registrací a nedostupným registrem musí zůstat rozlišitelná |

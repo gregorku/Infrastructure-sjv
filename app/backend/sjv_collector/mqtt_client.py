@@ -77,31 +77,21 @@ def application_ack_topic(device_code: str) -> str:
     return f"sjv/v1/dev/{device_code}/ack"
 
 
-def publish_application_ack(
-    client: Client,
-    device_code: str,
-    application_ack,
-    *,
-    timeout: float = ACK_PUBLISH_TIMEOUT_S,
-) -> bool:
-    """Publish an already built Application ACK. Does not decide ACK statuses.
-
-    Waits for the broker QoS 1 confirmation with a finite timeout so a worker
-    cannot block indefinitely. Failure does not undo a durable TX2 COMMIT.
-    """
+def enqueue_application_ack(client: Client, device_code: str, application_ack):
+    """Queue an Application ACK on the Paho client. Does not wait for PUBACK."""
 
     if not isinstance(device_code, str) or not device_code or any(
         token in device_code for token in ("/", "+", "#")
     ):
         logger.error("event=application_ack_invalid_device")
-        return False
+        return None
     if application_ack is None:
-        return False
+        return None
     try:
         payload = json.dumps(application_ack.to_wire(), separators=(",", ":"))
     except Exception:
         logger.exception("event=application_ack_wire_failed device=%s", device_code)
-        return False
+        return None
     topic = application_ack_topic(device_code)
     try:
         info = client.publish(
@@ -112,10 +102,23 @@ def publish_application_ack(
         )
     except Exception:
         logger.exception("event=application_ack_publish_error topic=%s", topic)
-        return False
+        return None
     rc = getattr(info, "rc", info)
     if rc != MQTT_ERR_SUCCESS:
         logger.error("event=application_ack_publish_error topic=%s rc=%s", topic, rc)
+        return None
+    return info
+
+
+def confirm_application_ack_publish(
+    info,
+    *,
+    timeout: float = ACK_PUBLISH_TIMEOUT_S,
+    topic: str | None = None,
+) -> bool:
+    """Wait for the broker QoS 1 confirmation of an already queued publish."""
+
+    if info is None:
         return False
     try:
         info.wait_for_publish(timeout=timeout)
@@ -132,3 +135,26 @@ def publish_application_ack(
         return False
     logger.info("event=application_ack_published topic=%s qos=%s", topic, ACK_PUBLISH_QOS)
     return True
+
+
+def publish_application_ack(
+    client: Client,
+    device_code: str,
+    application_ack,
+    *,
+    timeout: float = ACK_PUBLISH_TIMEOUT_S,
+) -> bool:
+    """Publish an already built Application ACK. Does not decide ACK statuses.
+
+    Waits for the broker QoS 1 confirmation with a finite timeout so a worker
+    cannot block indefinitely. Failure does not undo a durable TX2 COMMIT.
+    """
+
+    info = enqueue_application_ack(client, device_code, application_ack)
+    if info is None:
+        return False
+    return confirm_application_ack_publish(
+        info,
+        timeout=timeout,
+        topic=application_ack_topic(device_code),
+    )

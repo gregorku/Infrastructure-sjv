@@ -10,6 +10,8 @@ DEFAULT_MQTT_HOST = "sjv-mosquitto"
 DEFAULT_MQTT_PORT = 1883
 DEFAULT_WORKERS = 2
 DEFAULT_QUEUE_SIZE = 8
+DEFAULT_INGRESS_WORKERS = 1
+DEFAULT_INGRESS_QUEUE_SIZE = 32
 SUBSCRIBE_TOPIC = "sjv/v1/dev/+/telegrams"
 SUBSCRIBE_QOS = 1
 
@@ -30,6 +32,8 @@ class CollectorConfig:
     queue_size: int
     heartbeat_path: str | None
     mqtt_keepalive: int = 60
+    ingress_worker_count: int = DEFAULT_INGRESS_WORKERS
+    ingress_queue_size: int = DEFAULT_INGRESS_QUEUE_SIZE
 
 
 def _require_env(name: str) -> str:
@@ -76,4 +80,10 @@ def load_config() -> CollectorConfig:
         worker_count=_positive_int("COLLECTOR_WORKERS", DEFAULT_WORKERS),
         queue_size=_positive_int("COLLECTOR_QUEUE_SIZE", DEFAULT_QUEUE_SIZE),
         heartbeat_path=heartbeat,
+        ingress_worker_count=_positive_int(
+            "COLLECTOR_INGRESS_WORKERS", DEFAULT_INGRESS_WORKERS
+        ),
+        ingress_queue_size=_positive_int(
+            "COLLECTOR_INGRESS_QUEUE_SIZE", DEFAULT_INGRESS_QUEUE_SIZE
+        ),
     )

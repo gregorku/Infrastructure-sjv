@@ -56,6 +56,8 @@ ACK_TOPIC = f"sjv/v1/dev/{DEVICE}/ack"
 INSTANCE = "9f3c51a07be2d410"
 MANUF = "TST"
 ALLOW_ID = f"{int(RUN[:6], 16) % 0xFFFFFF:06x}a1"[:8]
+HISTORICAL_ID = f"{int(RUN[:6], 16) % 0xFFFFFF:06x}b2"[:8]
+RETIRED_ID = f"{int(RUN[:6], 16) % 0xFFFFFF:06x}c3"[:8]
 UNKNOWN_ID = "00c0ffee"
 
 
@@ -1222,8 +1224,8 @@ def test_isolated_invalid_msg_key_puback_and_continue(conn):
 def test_e3_r7_all_reject_publish_failure_withholds_puback(conn):
     payloads = payload_count(conn)
     runtime = start_runtime(client_id=f"e3-r7-fail-{RUN}")
-    original_publish = runtime_mod.publish_application_ack
-    runtime_mod.publish_application_ack = lambda *args, **kwargs: False
+    original_enqueue = runtime_mod.enqueue_application_ack
+    runtime_mod.enqueue_application_ack = lambda *args, **kwargs: None
     raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=513)).encode("utf-8")
     acks = []
     original_ack = runtime._client.ack
@@ -1239,7 +1241,7 @@ def test_e3_r7_all_reject_publish_failure_withholds_puback(conn):
             fail("E3 R7 publish failure stopped ingress")
     finally:
         runtime._client.ack = original_ack
-        runtime_mod.publish_application_ack = original_publish
+        runtime_mod.enqueue_application_ack = original_enqueue
         stop_runtime(runtime)
     print("PASS E3 R7 all-reject withheld PUBACK after Application ACK publish failure")
 
@@ -1265,8 +1267,8 @@ def test_e3_pre_tx1_rejection_does_not_publish_ack(conn):
 def test_e3_publish_failure_keeps_tx2(conn):
     before_receipts = receipt_count(conn)
     runtime = start_runtime(client_id=f"e3-pubfail-{RUN}")
-    original_publish = runtime_mod.publish_application_ack
-    runtime_mod.publish_application_ack = lambda *args, **kwargs: False
+    original_enqueue = runtime_mod.enqueue_application_ack
+    runtime_mod.enqueue_application_ack = lambda *args, **kwargs: None
     raw = json.dumps(valid_body(e3_allow_frame(509).hex(), seq=509)).encode("utf-8")
     msg_key = f"{INSTANCE}-17-509"
     try:
@@ -1283,7 +1285,7 @@ def test_e3_publish_failure_keeps_tx2(conn):
         if any(event[0] == "application_ack" for event in runtime.events):
             fail("E3 recorded a successful Application ACK after publish failure")
     finally:
-        runtime_mod.publish_application_ack = original_publish
+        runtime_mod.enqueue_application_ack = original_enqueue
         stop_runtime(runtime)
     print("PASS E3 publish failure left TX2 committed")
 
@@ -1292,7 +1294,7 @@ def test_e3_fail_closed_race_can_publish_ack_after_tx2(conn):
     listener, received = start_ack_listener()
     before = payload_count(conn)
     raw_b = json.dumps(valid_body(e3_allow_frame(510).hex(), seq=510)).encode("utf-8")
-    raw_a = b'{"e3-fail-closed-race":true'
+    raw_a = json.dumps(valid_body(e3_allow_frame(511).hex(), seq=511)).encode("utf-8")
     b_entered = threading.Event()
     allow_b_tx1 = threading.Event()
     tx2_attempted = threading.Event()
@@ -1394,15 +1396,15 @@ def test_older_partition_hash_withholds_puback(conn):
         collector_conn.close()
 
     acks = []
-    original_process = runtime_mod.process_delivery
+    original_classify = runtime_mod.classify_ingress_delivery
 
     def boom(*args, **kwargs):
         raise WireParseError("older partition probe")
 
-    def process_without_writer(conn_worker, job):
-        return original_process(conn_worker, job, accept=boom)
+    def classify_without_writer(conn_worker, job):
+        return original_classify(conn_worker, job, classify=boom)
 
-    runtime_mod.process_delivery = process_without_writer
+    runtime_mod.classify_ingress_delivery = classify_without_writer
     runtime = start_runtime(client_id=f"older-{RUN}")
     original_ack = runtime._client.ack
 
@@ -1418,7 +1420,7 @@ def test_older_partition_hash_withholds_puback(conn):
             fail("older-only rejection hash produced a PUBACK")
     finally:
         runtime._client.ack = original_ack
-        runtime_mod.process_delivery = original_process
+        runtime_mod.classify_ingress_delivery = original_classify
         stop_runtime(runtime)
     print("PASS older partition hash withheld PUBACK")
 
@@ -1560,9 +1562,8 @@ def test_suback_refused_fails_startup():
 
 
 def test_full_queue_no_puback_redelivery(conn):
-    runtime = start_runtime(client_id=f"qfull-{RUN}", worker_count=1, queue_size=1)
     hold = threading.Event()
-    original = runtime_mod.process_delivery
+    original = runtime_mod.classify_ingress_delivery
     acks = []
 
     def slow(conn_worker, job, **kwargs):
@@ -1570,7 +1571,13 @@ def test_full_queue_no_puback_redelivery(conn):
             fail("queue-full hold was not released")
         return original(conn_worker, job, **kwargs)
 
-    runtime_mod.process_delivery = slow
+    runtime_mod.classify_ingress_delivery = slow
+    runtime = start_runtime(
+        client_id=f"qfull-{RUN}",
+        worker_count=1,
+        queue_size=1,
+        ingress_queue_size=1,
+    )
     original_ack = runtime._client.ack
     runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
     raws = [b'{"qfull":1', b'{"qfull":2', b'{"qfull":3']
@@ -1585,7 +1592,7 @@ def test_full_queue_no_puback_redelivery(conn):
     finally:
         stop_runtime(runtime)
         hold.set()
-        runtime_mod.process_delivery = original
+        runtime_mod.classify_ingress_delivery = original
 
     runtime = start_runtime(client_id=f"qfull-{RUN}", worker_count=1, queue_size=8)
     try:
@@ -1779,7 +1786,7 @@ def test_fail_closed_stops_ingress_and_skips_next_message(conn):
 def test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn):
     before = payload_count(conn)
     raw_b = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=401)).encode("utf-8")
-    raw_a = b'{"fail-closed-race":true'
+    raw_a = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=402)).encode("utf-8")
     b_entered = threading.Event()
     allow_b_tx1 = threading.Event()
     tx2_attempted = threading.Event()
@@ -1834,6 +1841,218 @@ def test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn):
     print("PASS FAIL_CLOSED race withheld PUBACK after inflight TX1 and still attempted TX2")
 
 
+def _wait_ingress_idle(runtime, timeout=10):
+    wait_until(
+        lambda: runtime.ingress_jobs.qsize() == 0
+        and not runtime._has_inflight(),
+        timeout=timeout,
+        message="ingress idle",
+    )
+
+
+def test_unauthorized_receiver_does_not_enter_main_queue(conn):
+    runtime = start_runtime(client_id=f"unauth-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=601)).encode("utf-8")
+    try:
+        publish(
+            "sjv/v1/dev/unknown-receiver/telegrams",
+            raw,
+            client_id=f"unauth-pub-{RUN}",
+        )
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("unauthorized receiver entered runtime.jobs")
+    finally:
+        stop_runtime(runtime)
+    print("PASS unauthorized receiver stayed off runtime.jobs")
+
+
+def test_unknown_meter_does_not_enter_main_queue(conn):
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"unkmeter-{RUN}")
+    raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=602)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"unkmeter-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("unknown meter entered runtime.jobs")
+        if payload_count(conn) != before:
+            fail("unknown meter created ingest_payloads")
+    finally:
+        stop_runtime(runtime)
+    print("PASS unknown meter stayed off runtime.jobs and created no payload")
+
+
+def test_allowed_meter_enters_main_queue(conn):
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"allowq-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=603)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"allowq-pub-{RUN}")
+        wait_until(lambda: payload_count(conn) >= before + 1, timeout=15, message="allowed TX1")
+    finally:
+        stop_runtime(runtime)
+    print("PASS allowed meter reached TX processing")
+
+
+def test_mixed_batch_allowed_item_uses_main_queue(conn):
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"mixq-{RUN}")
+    raw = json.dumps(mixed_body(allow_seq=604, unknown_seq=704)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"mixq-pub-{RUN}")
+        wait_until(lambda: payload_count(conn) >= before + 1, timeout=15, message="mixed TX1")
+    finally:
+        stop_runtime(runtime)
+    print("PASS mixed batch stored allowed item")
+
+
+def test_missing_msg_key_does_not_enter_main_queue(conn):
+    runtime = start_runtime(client_id=f"nomsg-{RUN}")
+    body = valid_body(format_b_frame(ALLOW_ID).hex(), seq=605)
+    body["items"][0].pop("msg_key", None)
+    raw = json.dumps(body).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"nomsg-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("isolated msg_key batch entered runtime.jobs")
+    finally:
+        stop_runtime(runtime)
+    print("PASS missing msg_key stayed off runtime.jobs")
+
+
+def test_noncanonical_msg_key_does_not_enter_main_queue(conn):
+    runtime = start_runtime(client_id=f"badkey-{RUN}")
+    body = valid_body(format_b_frame(ALLOW_ID).hex(), seq=606)
+    body["items"][0]["msg_key"] = "not-canonical"
+    raw = json.dumps(body).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"badkey-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("noncanonical msg_key batch entered runtime.jobs")
+    finally:
+        stop_runtime(runtime)
+    print("PASS noncanonical msg_key stayed off runtime.jobs")
+
+
+def test_disabled_receiver_does_not_enter_main_queue(conn):
+    bootstrap(conn, "UPDATE devices SET status = 'disabled' WHERE code = %s", (DEVICE,))
+    runtime = start_runtime(client_id=f"disabled-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=607)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"disabled-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("disabled receiver entered runtime.jobs")
+    finally:
+        stop_runtime(runtime)
+        bootstrap(conn, "UPDATE devices SET status = 'active' WHERE code = %s", (DEVICE,))
+    print("PASS disabled receiver stayed off runtime.jobs")
+
+
+def _seed_blocked_meter(conn, wmbus_id, *, status, meter_key, close_installation):
+    bootstrap(
+        conn,
+        """
+        INSERT INTO meters (meter_key, medium, status, wmbus_id, manufacturer_code)
+        VALUES (decode(%s, 'hex'), 'cold_water', %s, %s, 'TST')
+        """,
+        (meter_key, status, wmbus_id),
+    )
+    meter_id = bootstrap(
+        conn, "SELECT id FROM meters WHERE wmbus_id = %s", (wmbus_id,)
+    ).fetchone()[0]
+    apartment_id = bootstrap(
+        conn, "SELECT id FROM apartments WHERE unit_number = '1' ORDER BY id DESC LIMIT 1"
+    ).fetchone()[0]
+    user_id = bootstrap(
+        conn, "SELECT id FROM users WHERE email = %s", (f"col-{RUN}@sjv.test",)
+    ).fetchone()[0]
+    bootstrap(
+        conn,
+        """
+        INSERT INTO meter_installations (
+            meter_id, apartment_id, installed_at, initial_value, reason, created_by
+        ) VALUES (%s, %s, now(), 0, 'mqtt-collector-blocked', %s)
+        """,
+        (meter_id, apartment_id, user_id),
+    )
+    if close_installation:
+        bootstrap(
+            conn,
+            """
+            UPDATE meter_installations
+               SET removed_at = now(), final_value = 0
+             WHERE meter_id = %s AND removed_at IS NULL
+            """,
+            (meter_id,),
+        )
+
+
+def test_historical_meter_does_not_enter_main_queue(conn):
+    _seed_blocked_meter(
+        conn,
+        HISTORICAL_ID,
+        status="active",
+        meter_key=f"c1{RUN}0000000002"[:16],
+        close_installation=True,
+    )
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"hist-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(HISTORICAL_ID).hex(), seq=608)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"hist-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("historical meter entered runtime.jobs")
+        if payload_count(conn) != before:
+            fail("historical meter created ingest_payloads")
+    finally:
+        stop_runtime(runtime)
+    print("PASS historical meter stayed off runtime.jobs and created no payload")
+
+
+def test_retired_meter_does_not_enter_main_queue(conn):
+    _seed_blocked_meter(
+        conn,
+        RETIRED_ID,
+        status="retired",
+        meter_key=f"c2{RUN}0000000003"[:16],
+        close_installation=True,
+    )
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"retired-{RUN}")
+    raw = json.dumps(valid_body(format_b_frame(RETIRED_ID).hex(), seq=609)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"retired-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if runtime.jobs.qsize() != 0:
+            fail("retired meter entered runtime.jobs")
+        if payload_count(conn) != before:
+            fail("retired meter created ingest_payloads")
+    finally:
+        stop_runtime(runtime)
+    print("PASS retired meter stayed off runtime.jobs and created no payload")
+
+
+def test_rejected_meter_creates_no_ingest_payload(conn):
+    before = payload_count(conn)
+    runtime = start_runtime(client_id=f"nopayload-{RUN}")
+    raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=610)).encode("utf-8")
+    try:
+        publish(TOPIC, raw, client_id=f"nopayload-pub-{RUN}")
+        _wait_ingress_idle(runtime)
+        if payload_count(conn) != before:
+            fail("rejected meter created ingest_payloads")
+        if runtime.jobs.qsize() != 0:
+            fail("rejected meter entered runtime.jobs")
+    finally:
+        stop_runtime(runtime)
+    print("PASS rejected meter created no ingest_payloads")
+
+
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
@@ -1863,6 +2082,16 @@ def main():
         test_ingress_fail_closed_logs_safe_cause_diagnostics(conn)
         test_fail_closed_stops_ingress_and_skips_next_message(conn)
         test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn)
+        test_unauthorized_receiver_does_not_enter_main_queue(conn)
+        test_unknown_meter_does_not_enter_main_queue(conn)
+        test_allowed_meter_enters_main_queue(conn)
+        test_mixed_batch_allowed_item_uses_main_queue(conn)
+        test_missing_msg_key_does_not_enter_main_queue(conn)
+        test_noncanonical_msg_key_does_not_enter_main_queue(conn)
+        test_disabled_receiver_does_not_enter_main_queue(conn)
+        test_historical_meter_does_not_enter_main_queue(conn)
+        test_retired_meter_does_not_enter_main_queue(conn)
+        test_rejected_meter_creates_no_ingest_payload(conn)
         test_e3_application_ack_after_tx2(conn)
         test_e3_none_ack_does_not_publish(conn)
         test_e3_tx2_exception_does_not_publish(conn)

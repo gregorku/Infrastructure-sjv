@@ -76,8 +76,20 @@ PREVIOUS_MONTH = previous_utc_month(CURRENT_MONTH)
 OLDER_MONTH = date(2026, 10, 1)
 
 
+_DELIVERY_SEQ = 0
+
+
 def _job(**overrides):
-    data = dict(topic=TOPIC, raw=RAW, mid=7, qos=1, received_at=RECEIVED)
+    global _DELIVERY_SEQ
+    _DELIVERY_SEQ += 1
+    data = dict(
+        topic=TOPIC,
+        raw=RAW,
+        mid=7,
+        qos=1,
+        received_at=RECEIVED,
+        delivery_id=_DELIVERY_SEQ,
+    )
     data.update(overrides)
     return DeliveryJob(**data)
 
@@ -622,9 +634,13 @@ class RuntimeFailClosedTests(unittest.TestCase):
         self.acks = []
         self._original_puback = runtime_mod.send_puback
         runtime_mod.send_puback = lambda client, mid, qos: self.acks.append(mid) or True
+        self.runtime._client = SimpleNamespace(is_connected=lambda: True)
+        self.runtime._mqtt_io.start()
 
     def tearDown(self):
         runtime_mod.send_puback = self._original_puback
+        if self.runtime._mqtt_io._started:
+            self.runtime._mqtt_io.stop()
 
     def _handle(self, accept, conn=None):
         original = runtime_mod.process_delivery
@@ -839,8 +855,17 @@ class CallbackAndClientTests(unittest.TestCase):
         self.assertIsNotNone(on_message)
         text = ast.get_source_segment(source.read_text(encoding="utf-8"), on_message)
         self.assertIsNotNone(text)
-        for forbidden in ("accept_telegrams_delivery", "psycopg", "process_delivery"):
+        for forbidden in (
+            "accept_telegrams_delivery",
+            "psycopg",
+            "process_delivery",
+            "classify_ingress_delivery",
+            "client.ack",
+            "send_puback",
+        ):
             self.assertNotIn(forbidden, text)
+        self.assertIn("ingress_jobs.put_nowait", text)
+        self.assertNotIn("runtime.jobs.put_nowait", text)
 
     def test_sigterm_handler_stops_runtime(self):
         source = (
@@ -977,12 +1002,15 @@ class RuntimeApplicationAckTests(unittest.TestCase):
         self.runtime._accepting.set()
         self.client = FakeAckClient()
         self.runtime._client = self.client
+        self.runtime._mqtt_io.start()
         self._original_process = runtime_mod.process_delivery
         self._original_tx2 = runtime_mod.finish_tx2
 
     def tearDown(self):
         runtime_mod.process_delivery = self._original_process
         runtime_mod.finish_tx2 = self._original_tx2
+        if self.runtime._mqtt_io._started:
+            self.runtime._mqtt_io.stop()
 
     def _tx1_result(self, *, payload_id=11):
         return DeliveryResult(

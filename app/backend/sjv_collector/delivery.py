@@ -20,6 +20,7 @@ from sjv_ingest.meter_ingress_filter import (
     INGRESS_FAIL_CLOSED_UNCLASSIFIED,
     ISOLATED_REJECT_REASON_CODE,
     IngressFailClosedError,
+    RejectedIngressItem,
 )
 from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
@@ -30,13 +31,15 @@ from sjv_ingest.mqtt_rejection import (
 )
 from sjv_ingest.orchestrator import (
     AcceptedTelegramsDelivery,
+    ClassifiedTelegramsDelivery,
     EmptyTelegramsBatchError,
     EvaluatedTelegramsDelivery,
     accept_telegrams_delivery,
+    classify_telegrams_delivery,
     evaluate_accepted_telegrams_delivery,
 )
 from sjv_ingest.service import IngestRejected
-from sjv_ingest.wire_esp import WireParseError
+from sjv_ingest.wire_esp import WireParseError, stored_telegrams_payload
 
 logger = logging.getLogger("sjv_collector.delivery")
 
@@ -68,6 +71,7 @@ class DeliveryOutcome(Enum):
     UNAUTHORIZED_DEVICE = "unauthorized_device"
     ISOLATED_REJECT = "isolated_reject"
     FAIL_CLOSED = "fail_closed"
+    FORWARD_TX = "forward_tx"
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,31 @@ class DeliveryJob:
     mid: int
     qos: int
     received_at: datetime
+    connection_generation: int = 0
+    delivery_id: int = 0
+
+
+@dataclass(frozen=True)
+class TxDeliveryJob:
+    """TX-phase handoff. Contains only allowed frames plus reject metadata.
+
+    ``raw`` is the allowed-only envelope. Rejected telegram frames from the
+    original MQTT payload are not present. ``rejected`` keeps Application ACK
+    metadata for those omitted items.
+    """
+
+    topic: str
+    raw: bytes
+    mid: int
+    qos: int
+    received_at: datetime
+    connection_generation: int = 0
+    delivery_id: int = 0
+    rejected: tuple[RejectedIngressItem, ...] = ()
+    isolated_count: int = 0
+    batch_item_count: int = 0
+    allowed_msg_keys: tuple[str, ...] = ()
+    allowed_original_indexes: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,6 +115,7 @@ class DeliveryResult:
     accepted: AcceptedTelegramsDelivery | None = None
     evaluated: EvaluatedTelegramsDelivery | None = None
     error: BaseException | None = None
+    tx_job: TxDeliveryJob | None = None
 
 
 def allowlist_fail_closed_phase(exc: BaseException) -> str | None:
@@ -130,7 +160,7 @@ def ingress_fail_closed_diagnostics(exc: IngressFailClosedError) -> dict[str, ob
     }
 
 
-def _log_fail_closed(job: DeliveryJob, exc: BaseException) -> None:
+def _log_fail_closed(job: DeliveryJob | TxDeliveryJob, exc: BaseException) -> None:
     if isinstance(exc, IngressFailClosedError):
         diag = ingress_fail_closed_diagnostics(exc)
         logger.error(
@@ -165,15 +195,7 @@ def device_code_from_topic(topic: str) -> str:
     return match.group(1)
 
 
-def process_delivery(
-    conn,
-    job: DeliveryJob,
-    *,
-    accept=accept_telegrams_delivery,
-    evaluate=evaluate_accepted_telegrams_delivery,
-) -> DeliveryResult:
-    """Run existing ingest for one delivery. Does not send MQTT PUBACK."""
-
+def _job_precheck(job: DeliveryJob | TxDeliveryJob) -> DeliveryResult | None:
     if job.qos != 1:
         return DeliveryResult(
             outcome=DeliveryOutcome.FAIL_CLOSED,
@@ -186,19 +208,15 @@ def process_delivery(
             puback_allowed=False,
             error=TypeError("raw payload must be bytes"),
         )
+    return None
 
-    device_code = device_code_from_topic(job.topic)
-    try:
-        accepted = accept(
-            conn,
-            topic=job.topic,
-            device_code=device_code,
-            raw=job.raw,
-            received_at=job.received_at,
-        )
-    except UnknownDeviceError as exc:
+
+def _classify_exception_result(
+    conn, job: DeliveryJob | TxDeliveryJob, exc: BaseException
+) -> DeliveryResult:
+    if isinstance(exc, UnknownDeviceError):
         return _unauthorized_device_delivery(job, exc)
-    except CLASSIFIED_PRE_TX1 as exc:
+    if isinstance(exc, CLASSIFIED_PRE_TX1):
         # Orchestrator writes the rejection and re-raises only after COMMIT.
         try:
             durable = rejection_is_durable(conn, job.topic, job.raw, job.received_at)
@@ -237,14 +255,14 @@ def process_delivery(
             puback_allowed=True,
             error=exc,
         )
-    except FAIL_CLOSED as exc:
+    if isinstance(exc, FAIL_CLOSED):
         _log_fail_closed(job, exc)
         return DeliveryResult(
             outcome=DeliveryOutcome.FAIL_CLOSED,
             puback_allowed=False,
             error=exc,
         )
-    except psycopg.Error as exc:
+    if isinstance(exc, psycopg.Error):
         logger.error(
             "event=db_error topic=%s mid=%s sqlstate=%s",
             job.topic,
@@ -256,59 +274,195 @@ def process_delivery(
             puback_allowed=False,
             error=exc,
         )
-    except Exception as exc:
-        logger.exception("event=unclassified_error topic=%s mid=%s", job.topic, job.mid)
+    logger.exception("event=unclassified_error topic=%s mid=%s", job.topic, job.mid)
+    return DeliveryResult(
+        outcome=DeliveryOutcome.FAIL_CLOSED,
+        puback_allowed=False,
+        error=exc,
+    )
+
+
+def _uncommitted_batch_result(
+    conn,
+    job: DeliveryJob | TxDeliveryJob,
+    accepted: AcceptedTelegramsDelivery,
+    *,
+    evaluate=evaluate_accepted_telegrams_delivery,
+) -> DeliveryResult:
+    _log_isolated_reject(job, accepted)
+    if accepted.isolated_count and not accepted.rejected:
+        logger.info(
+            "event=isolated_reject topic=%s mid=%s reason_code=%s "
+            "batch_items=%s isolated_items=%s",
+            job.topic,
+            job.mid,
+            ISOLATED_REJECT_REASON_CODE,
+            accepted.batch_item_count,
+            accepted.isolated_count,
+        )
         return DeliveryResult(
-            outcome=DeliveryOutcome.FAIL_CLOSED,
+            outcome=DeliveryOutcome.ISOLATED_REJECT,
+            puback_allowed=True,
+            accepted=accepted,
+        )
+    evaluated = None
+    try:
+        evaluated = evaluate(conn, accepted)
+    except Exception as exc:
+        logger.exception(
+            "event=r7_all_reject_ack_build_failed topic=%s mid=%s",
+            job.topic,
+            job.mid,
+        )
+        return DeliveryResult(
+            outcome=DeliveryOutcome.R7_ALL_REJECT,
             puback_allowed=False,
+            accepted=accepted,
             error=exc,
         )
+    logger.info(
+        "event=r7_all_reject topic=%s mid=%s ack_built=%s",
+        job.topic,
+        job.mid,
+        evaluated.application_ack is not None,
+    )
+    return DeliveryResult(
+        outcome=DeliveryOutcome.R7_ALL_REJECT,
+        puback_allowed=evaluated.application_ack is not None,
+        accepted=accepted,
+        evaluated=evaluated,
+    )
+
+
+def classify_ingress_delivery(
+    conn,
+    job: DeliveryJob,
+    *,
+    classify=classify_telegrams_delivery,
+    evaluate=evaluate_accepted_telegrams_delivery,
+) -> DeliveryResult:
+    """Authorize one delivery before the TX queue. Does not run TX1 or PUBACK."""
+
+    precheck = _job_precheck(job)
+    if precheck is not None:
+        return precheck
+
+    device_code = device_code_from_topic(job.topic)
+    try:
+        classified = classify(
+            conn,
+            topic=job.topic,
+            device_code=device_code,
+            raw=job.raw,
+            received_at=job.received_at,
+        )
+    except Exception as exc:
+        return _classify_exception_result(conn, job, exc)
+
+    accepted = classified.as_uncommitted_accept()
+    if classified.has_allowed_items:
+        logger.info(
+            "event=ingress_forward topic=%s mid=%s allowed_items=%s "
+            "rejected_items=%s isolated_items=%s",
+            job.topic,
+            job.mid,
+            len(classified.allowed),
+            len(classified.rejected),
+            classified.isolated_count,
+        )
+        try:
+            tx_job = build_tx_delivery(job, classified)
+        except Exception as exc:
+            logger.exception(
+                "event=tx_handoff_failed topic=%s mid=%s error=%s",
+                job.topic,
+                job.mid,
+                type(exc).__name__,
+            )
+            return DeliveryResult(
+                outcome=DeliveryOutcome.FAIL_CLOSED,
+                puback_allowed=False,
+                error=exc,
+            )
+        return DeliveryResult(
+            outcome=DeliveryOutcome.FORWARD_TX,
+            puback_allowed=False,
+            accepted=accepted,
+            tx_job=tx_job,
+        )
+    return _uncommitted_batch_result(conn, job, accepted, evaluate=evaluate)
+
+
+def build_tx_delivery(
+    job: DeliveryJob,
+    classified: ClassifiedTelegramsDelivery,
+) -> TxDeliveryJob:
+    """Build a TX handoff that contains only allowed frames.
+
+    Original MQTT bytes may be reused only when every parsed item is allowed.
+    A mixed batch stores a safe envelope copied from allowed item objects;
+    frame hex including CRC is not rewritten.
+    """
+
+    allowed_indexes = tuple(item.index for item in classified.allowed)
+    filtered = stored_telegrams_payload(
+        classified.raw,
+        allowed_indexes,
+        parsed_item_count=len(classified.parsed.items),
+    )
+    allowed_keys = tuple(
+        item.msg_key for item in classified.allowed if item.msg_key is not None
+    )
+    return TxDeliveryJob(
+        topic=job.topic,
+        raw=filtered,
+        mid=job.mid,
+        qos=job.qos,
+        received_at=job.received_at,
+        connection_generation=job.connection_generation,
+        delivery_id=job.delivery_id,
+        rejected=classified.rejected,
+        isolated_count=classified.isolated_count,
+        batch_item_count=len(classified.parsed.items),
+        allowed_msg_keys=allowed_keys,
+        allowed_original_indexes=allowed_indexes,
+    )
+
+
+def process_delivery(
+    conn,
+    job: DeliveryJob | TxDeliveryJob,
+    *,
+    accept=accept_telegrams_delivery,
+    evaluate=evaluate_accepted_telegrams_delivery,
+) -> DeliveryResult:
+    """Run existing ingest for one delivery. Does not send MQTT PUBACK."""
+
+    precheck = _job_precheck(job)
+    if precheck is not None:
+        return precheck
+
+    device_code = device_code_from_topic(job.topic)
+    accept_kwargs = {
+        "topic": job.topic,
+        "device_code": device_code,
+        "raw": job.raw,
+        "received_at": job.received_at,
+    }
+    if isinstance(job, TxDeliveryJob):
+        accept_kwargs["ingress_rejected"] = job.rejected
+        accept_kwargs["ingress_isolated"] = job.isolated_count
+        if job.batch_item_count:
+            accept_kwargs["ingress_batch_item_count"] = job.batch_item_count
+    try:
+        accepted = accept(conn, **accept_kwargs)
+    except Exception as exc:
+        return _classify_exception_result(conn, job, exc)
 
     _log_isolated_reject(job, accepted)
 
     if not accepted.tx1_committed:
-        if accepted.isolated_count and not accepted.rejected:
-            logger.info(
-                "event=isolated_reject topic=%s mid=%s reason_code=%s "
-                "batch_items=%s isolated_items=%s",
-                job.topic,
-                job.mid,
-                ISOLATED_REJECT_REASON_CODE,
-                accepted.batch_item_count,
-                accepted.isolated_count,
-            )
-            return DeliveryResult(
-                outcome=DeliveryOutcome.ISOLATED_REJECT,
-                puback_allowed=True,
-                accepted=accepted,
-            )
-        evaluated = None
-        try:
-            evaluated = evaluate(conn, accepted)
-        except Exception as exc:
-            logger.exception(
-                "event=r7_all_reject_ack_build_failed topic=%s mid=%s",
-                job.topic,
-                job.mid,
-            )
-            return DeliveryResult(
-                outcome=DeliveryOutcome.R7_ALL_REJECT,
-                puback_allowed=False,
-                accepted=accepted,
-                error=exc,
-            )
-        logger.info(
-            "event=r7_all_reject topic=%s mid=%s ack_built=%s",
-            job.topic,
-            job.mid,
-            evaluated.application_ack is not None,
-        )
-        return DeliveryResult(
-            outcome=DeliveryOutcome.R7_ALL_REJECT,
-            puback_allowed=evaluated.application_ack is not None,
-            accepted=accepted,
-            evaluated=evaluated,
-        )
+        return _uncommitted_batch_result(conn, job, accepted, evaluate=evaluate)
 
     logger.info(
         "event=tx1_committed topic=%s mid=%s payload_id=%s",
@@ -323,7 +477,9 @@ def process_delivery(
     )
 
 
-def _log_isolated_reject(job: DeliveryJob, accepted: AcceptedTelegramsDelivery) -> None:
+def _log_isolated_reject(
+    job: DeliveryJob | TxDeliveryJob, accepted: AcceptedTelegramsDelivery
+) -> None:
     """Safe isolation diagnostics. Never logs payload, W-MBus ID, or msg_key."""
 
     if accepted.isolated_count <= 0:
@@ -341,7 +497,9 @@ def _log_isolated_reject(job: DeliveryJob, accepted: AcceptedTelegramsDelivery) 
     )
 
 
-def _unauthorized_device_delivery(job: DeliveryJob, exc: UnknownDeviceError) -> DeliveryResult:
+def _unauthorized_device_delivery(
+    job: DeliveryJob | TxDeliveryJob, exc: UnknownDeviceError
+) -> DeliveryResult:
     logger.info(
         "event=unauthorized_device topic=%s mid=%s error=%s",
         job.topic,
