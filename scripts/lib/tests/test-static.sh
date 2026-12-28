@@ -1129,54 +1129,98 @@ static_collector_deploy_script_properties() {
     return 0
 }
 
+static_collector_helper_fail() {
+    printf '    collector helper check failed: %s\n' "$1"
+    return 1
+}
+
 static_collector_helper_properties() {
-    local file="$1" allow_body build_body up_body
-    [[ -f "${file}" && ! -L "${file}" ]] || return 1
+    local file="$1" allow_body build_body up_body assert_body deps_body
+    [[ -f "${file}" && ! -L "${file}" ]] || static_collector_helper_fail "helper file is missing" || return 1
     allow_body="$(awk '/^docker_require_service\(\)/,/^}/' "${file}")"
-    [[ "${allow_body}" == *"sjv-traefik|sjv-crowdsec|sjv-backup"* ]] || return 1
-    [[ "${allow_body}" != *"sjv-collector"* ]] || return 1
-    [[ "${allow_body}" != *"sjv-postgresql"* ]] || return 1
-    [[ "${allow_body}" != *"sjv-mosquitto"* ]] || return 1
+    [[ "${allow_body}" == *"sjv-traefik|sjv-crowdsec|sjv-backup"* ]] \
+        || static_collector_helper_fail "general allow-list is not traefik/crowdsec/backup" || return 1
+    [[ "${allow_body}" != *"sjv-collector"* ]] \
+        || static_collector_helper_fail "sjv-collector is on the general allow-list" || return 1
+    [[ "${allow_body}" != *"sjv-postgresql"* ]] \
+        || static_collector_helper_fail "sjv-postgresql is on the general allow-list" || return 1
+    [[ "${allow_body}" != *"sjv-mosquitto"* ]] \
+        || static_collector_helper_fail "sjv-mosquitto is on the general allow-list" || return 1
     build_body="$(awk '/^docker_build_collector\(\)/,/^}/' "${file}")"
     up_body="$(awk '/^docker_compose_up_collector\(\)/,/^}/' "${file}")"
-    [[ -n "${build_body}" && -n "${up_body}" ]] || return 1
-    printf '%s\n' "${build_body}" | grep -q 'accepts no arguments' || return 1
-    printf '%s\n' "${up_body}" | grep -q 'accepts no arguments' || return 1
+    assert_body="$(awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}")"
+    deps_body="$(awk '/^docker_collector_require_dependencies\(\)/,/^}/' "${file}")"
+    [[ -n "${build_body}" && -n "${up_body}" ]] \
+        || static_collector_helper_fail "build and start helpers are not separate" || return 1
+    printf '%s\n' "${build_body}" | grep -q 'accepts no arguments' \
+        || static_collector_helper_fail "docker_build_collector does not refuse arguments" || return 1
+    printf '%s\n' "${up_body}" | grep -q 'accepts no arguments' \
+        || static_collector_helper_fail "docker_compose_up_collector does not refuse arguments" || return 1
+    printf '%s\n' "${build_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' \
+        && static_collector_helper_fail "docker_build_collector forwards caller arguments" || true
     printf '%s\n' "${build_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' && return 1
+    printf '%s\n' "${up_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' \
+        && static_collector_helper_fail "docker_compose_up_collector forwards caller arguments" || true
     printf '%s\n' "${up_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' && return 1
-    printf '%s\n' "${build_body}" | grep -q -- '--project-name "${STACK_NAME}"' || return 1
-    printf '%s\n' "${up_body}" | grep -q -- '--project-name "${STACK_NAME}"' || return 1
-    printf '%s\n' "${build_body}" | grep -q -- '--project-directory "${STACK_DIR}"' || return 1
-    printf '%s\n' "${up_body}" | grep -q -- '--project-directory "${STACK_DIR}"' || return 1
-    printf '%s\n' "${build_body}" | grep -q 'TRAEFIK_PROXY_ADDRESS' || return 1
-    printf '%s\n' "${up_body}" | grep -q 'TRAEFIK_PROXY_ADDRESS' || return 1
-    printf '%s\n' "${build_body}" | grep -q 'docker_read_proxy_address' || return 1
-    printf '%s\n' "${up_body}" | grep -q 'docker_read_proxy_address' || return 1
-    printf '%s\n' "${build_body}" | grep -q 'build sjv-collector' || return 1
-    printf '%s\n' "${up_body}" | grep -q 'up -d --no-deps sjv-collector' || return 1
+    printf '%s\n' "${build_body}" | grep -q -- '--project-name "${STACK_NAME}"' \
+        || static_collector_helper_fail "build helper does not pin STACK_NAME" || return 1
+    printf '%s\n' "${up_body}" | grep -q -- '--project-name "${STACK_NAME}"' \
+        || static_collector_helper_fail "start helper does not pin STACK_NAME" || return 1
+    printf '%s\n' "${build_body}" | grep -q -- '--project-directory "${STACK_DIR}"' \
+        || static_collector_helper_fail "build helper does not pin STACK_DIR" || return 1
+    printf '%s\n' "${up_body}" | grep -q -- '--project-directory "${STACK_DIR}"' \
+        || static_collector_helper_fail "start helper does not pin STACK_DIR" || return 1
+    printf '%s\n' "${build_body}" | grep -q 'TRAEFIK_PROXY_ADDRESS' \
+        || static_collector_helper_fail "build helper does not pass TRAEFIK_PROXY_ADDRESS" || return 1
+    printf '%s\n' "${up_body}" | grep -q 'TRAEFIK_PROXY_ADDRESS' \
+        || static_collector_helper_fail "start helper does not pass TRAEFIK_PROXY_ADDRESS" || return 1
+    printf '%s\n' "${build_body}" | grep -q 'docker_read_proxy_address' \
+        || static_collector_helper_fail "build helper does not read the proxy address" || return 1
+    printf '%s\n' "${up_body}" | grep -q 'docker_read_proxy_address' \
+        || static_collector_helper_fail "start helper does not read the proxy address" || return 1
+    printf '%s\n' "${build_body}" | grep -q 'build sjv-collector' \
+        || static_collector_helper_fail "build helper does not build sjv-collector" || return 1
+    printf '%s\n' "${up_body}" | grep -q 'up -d --no-deps sjv-collector' \
+        || static_collector_helper_fail "start helper does not use up -d --no-deps sjv-collector" || return 1
+    printf '%s\n' "${build_body}" | grep -q 'up -d' \
+        && static_collector_helper_fail "build helper starts a container" || true
     printf '%s\n' "${build_body}" | grep -q 'up -d' && return 1
+    printf '%s\n' "${up_body}" | grep -q 'build sjv-collector' \
+        && static_collector_helper_fail "start helper builds the image" || true
     printf '%s\n' "${up_body}" | grep -q 'build sjv-collector' && return 1
     printf '%s\n' "${build_body}" | grep -q 'Test mode refuses collector Docker operations' \
-        || awk '/^docker_build_collector\(\)/,/^}/' "${file}" | grep -q 'docker_collector_refuse_test_mode' \
-        || return 1
+        || printf '%s\n' "${build_body}" | grep -q 'docker_collector_refuse_test_mode' \
+        || static_collector_helper_fail "build helper does not refuse test mode" || return 1
     awk '/^docker_collector_refuse_test_mode\(\)/,/^}/' "${file}" \
-        | grep -q 'Test mode refuses collector Docker operations' || return 1
+        | grep -q 'Test mode refuses collector Docker operations' \
+        || static_collector_helper_fail "test mode refusal helper is missing" || return 1
     awk '/^docker_require_collector_name\(\)/,/^}/' "${file}" \
-        | grep -q 'SJV_COLLECTOR_CONTAINER' || return 1
-    grep -q 'SJV_COLLECTOR_CONTAINER="sjv-collector"' "${file}" || return 1
-    grep -q 'SJV_COLLECTOR_IMAGE="sjv-collector:local"' "${file}" || return 1
-    grep -q 'SJV_COLLECTOR_DOCKERFILE="app/collector/Dockerfile"' "${file}" || return 1
-    awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}" \
-        | grep -q 'app/collector/Dockerfile' || return 1
-    awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}" \
-        | grep -q 'sjv-collector:local' || return 1
-    awk '/^docker_collector_assert_compose\(\)/,/^}/' "${file}" \
-        | grep -q '${STACK_DIR}' || return 1
-    awk '/^docker_collector_require_dependencies\(\)/,/^}/' "${file}" \
-        | grep -q 'docker restart' && return 1
-    awk '/^docker_collector_require_dependencies\(\)/,/^}/' "${file}" \
-        | grep -q 'compose' && return 1
-    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'up) ;;' || return 1
+        | grep -q 'SJV_COLLECTOR_CONTAINER' \
+        || static_collector_helper_fail "collector name check is not pinned" || return 1
+    grep -q 'SJV_COLLECTOR_CONTAINER="sjv-collector"' "${file}" \
+        || static_collector_helper_fail "collector container is not sjv-collector" || return 1
+    grep -q 'SJV_COLLECTOR_IMAGE="sjv-collector:local"' "${file}" \
+        || static_collector_helper_fail "collector image is not sjv-collector:local" || return 1
+    grep -q 'SJV_COLLECTOR_DOCKERFILE="app/collector/Dockerfile"' "${file}" \
+        || static_collector_helper_fail "collector Dockerfile is not app/collector/Dockerfile" || return 1
+    [[ -n "${assert_body}" ]] \
+        || static_collector_helper_fail "compose assertion helper is missing" || return 1
+    printf '%s\n' "${assert_body}" | grep -Eq 'SJV_COLLECTOR_DOCKERFILE|app/collector/Dockerfile' \
+        || static_collector_helper_fail "compose assertion does not check the collector Dockerfile" || return 1
+    printf '%s\n' "${assert_body}" | grep -Eq 'SJV_COLLECTOR_IMAGE|sjv-collector:local' \
+        || static_collector_helper_fail "compose assertion does not check image sjv-collector:local" || return 1
+    printf '%s\n' "${assert_body}" | grep -q '${STACK_DIR}' \
+        || static_collector_helper_fail "compose assertion does not check the runtime STACK_DIR context" || return 1
+    printf '%s\n' "${deps_body}" | grep -q 'docker restart' \
+        && static_collector_helper_fail "dependency helper restarts a container" || true
+    printf '%s\n' "${deps_body}" | grep -q 'docker restart' && return 1
+    printf '%s\n' "${deps_body}" | grep -q 'compose' \
+        && static_collector_helper_fail "dependency helper starts Compose services" || true
+    printf '%s\n' "${deps_body}" | grep -q 'compose' && return 1
+    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'up) ;;' \
+        || static_collector_helper_fail "general compose helper is not limited to up" || return 1
+    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'build)' \
+        && static_collector_helper_fail "general compose helper allows build" || true
     awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'build)' && return 1
     return 0
 }

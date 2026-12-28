@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
+set -Eeuo pipefail
 # Builds and starts only the MQTT collector from the synced runtime stack.
 # Does not restart PostgreSQL or Mosquitto, change runtime env, or run the
 # general stack deploy. Never enable xtrace: Compose interpolation must not
 # land in logs.
-set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/config.sh
 source "${SCRIPT_DIR}/config.sh"

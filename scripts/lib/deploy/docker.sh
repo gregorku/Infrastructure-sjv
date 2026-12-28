@@ -1196,7 +1196,6 @@ docker_collector_require_test_host() {
 # Read-only Compose check. It does not print the rendered configuration.
 docker_collector_assert_compose() {
     local address config="" block=""
-    [[ $# -eq 0 ]] || fail "docker_collector_assert_compose accepts no arguments."
     docker_collector_refuse_test_mode
     docker_collector_require_runtime_files
     grep -q 'context: \.\.' "${STACK_DIR}/compose/60-collector.yml" \
