@@ -1,6 +1,6 @@
 # Provoz: instalace a konfigurace
 
-Stav: etapa A na testovacím VPS. Historické označení B2 zůstává v instalačních postupech záloh. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml`, `60-collector.yml` v `include:`), ale `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Řízený start collectoru je `sudo ./scripts/deploy-collector.sh` po `init.sh`; tento dokumentační zápis ho nespouštěl. `compose/70-wmbusmeters.yml` je v `include:` a pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Include službu nespouští. Instalační skripty `build-wmbusmeters.sh` a `test-wmbusmeters.sh` jsou ve zdrojích. Vlastní image zůstává NESESTAVENO a NEOVĚŘENO. `deploy.sh` image nestaví a wmbusmeters nespouští. Include nespouští decode worker. Základní wmbusmeters 3.1.1 je laboratorně ověřený. Zdrojový driver a build context jsou v repozitáři. Dekódovací provoz není nasazený. Viz [wmbusmeters-sontex.md](wmbusmeters-sontex.md). Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Aktuální Alembic head kódu i živé testovací databáze `sjv` je `0034_provision_role` · ověřeno 28. 12. 2026 dotazem na `alembic_version` na testovacím VPS `sjv-monitoring`. Historicky 26. 12. 2026 byla živá DB na `0033_meter_registry_api`. Předchozí živá revize před 0033 byla `0032_building_entrances`. `restore.sh` chybí. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu.
+Stav: etapa A na testovacím VPS. Historické označení B2 zůstává v instalačních postupech záloh. Popisuje přípravu adresářů, runtime `.env`, bezpečné přípravy záloh, trvalý plánovač Resticu, vykreslení Traefiku a postup pro CrowdSec. `scripts/backup.sh` vytváří pouze lokální přípravu; denní Restic snapshot vytváří výhradně `sjv-backup`. PostgreSQL, Mosquitto a collector jsou v Compose (`40-postgresql.yml`, `50-mosquitto.yml`, `60-collector.yml` v `include:`), ale `deploy.sh` je nespouští. Include collectoru neznamená spuštění. Řízený start collectoru je `sudo ./scripts/deploy-collector.sh` po `init.sh`. Dne 28. 12. 2026 collector na testovacím VPS běžel s `COLLECTOR_QUEUE_SIZE=64`. Tento dokumentační zápis deploy nespouštěl. `compose/70-wmbusmeters.yml` je v `include:` a pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Include službu nespouští. Instalační skripty `build-wmbusmeters.sh` a `test-wmbusmeters.sh` jsou ve zdrojích. Vlastní image zůstává NESESTAVENO a NEOVĚŘENO. `deploy.sh` image nestaví a wmbusmeters nespouští. Include nespouští decode worker. Základní wmbusmeters 3.1.1 je laboratorně ověřený. Zdrojový driver a build context jsou v repozitáři. Dekódovací provoz není nasazený. Viz [wmbusmeters-sontex.md](wmbusmeters-sontex.md). Veřejné MQTT TLS ukončuje Traefik (`:8883` → `sjv-mosquitto:1883`). Dynsec JSON zakládá ruční `scripts/init-mosquitto-dynsec.sh` (start brokeru je další krok). Zdroj `app/backend` existuje včetně `sjv_collector`. Izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Aktuální Alembic head kódu i živé testovací databáze `sjv` je `0034_provision_role` · ověřeno 28. 12. 2026 dotazem na `alembic_version` na testovacím VPS `sjv-monitoring`. Historicky 26. 12. 2026 byla živá DB na `0033_meter_registry_api`. Předchozí živá revize před 0033 byla `0032_building_entrances`. `restore.sh` chybí. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu.
 
 Aktuální souhrn stavu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md).
 
@@ -133,6 +133,8 @@ Pořadí:
 4. Spustit `sudo ./scripts/deploy-collector.sh`.
 
 `deploy-collector.sh` ověří prostředí, runtime stack, image `sjv-collector:local` a build context, sestaví image a teprve potom spustí jen `sjv-collector` přes Compose `up -d --no-deps`. PostgreSQL a Mosquitto musí už běžet; skript je nespouští ani nerestartuje. Nemění databázi, MQTT účty, persistent session, volumes, sítě ani `.env`. Nemaže staré image a nespouští `compose down` ani obecný `deploy.sh`. Stav a poslední logy vypíše bez tajných údajů. Testovací režim Docker operace odmítne.
+
+Dne 28. 12. 2026 byl na testovacím VPS `sjv-monitoring` nasazen collector s `COLLECTOR_QUEUE_SIZE=64`. Výchozí počet workerů zůstává 2. Po nasazení byl collector ověřen jako `running`, `healthy`, `Restarts=0`. Během následného pozorování se neobjevilo `queue_full` ani `ingress_stopped`. Collector zůstal v běhu bez restartu. Zvětšení fronty je provozní mitigace, nikoli definitivní řešení backpressure. Krátkodobé ověření není důkazem stability při libovolném zatížení. V logu collectoru byly pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů. Tento dokumentační zápis deploy nespouštěl.
 
 ## Ruční registrace přijímače
 
@@ -374,17 +376,19 @@ Test potvrzuje funkčnost resolveru a topic guardu, nikoliv skutečný příjem 
 
 ### F. Co následuje
 
-Následující kroky zůstávají samostatné a dosud neověřené. Tento zápis je nepopisuje jako dokončené:
+Dne 28. 12. 2026 collector v logu zpracoval izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. To není kompletní provozní ověření přijímače. Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
 
-1. aktuální připojení fyzického ESP32 k MQTT brokeru;
-2. autentizace fyzického přijímače;
-3. publikování na `sjv/v1/dev/esp32-test/telegrams`;
-4. přijetí a zpracování telegramu collectorem;
-5. ověření výsledných záznamů v databázi.
+Následující kroky zůstávají samostatné. Tento zápis je nepopisuje jako dokončené:
+
+1. aktuální připojení fyzického ESP32 k MQTT brokeru jako samostatně ověřený stav vedle izolovaných logů collectoru;
+2. autentizace fyzického přijímače jako samostatně ověřený stav;
+3. publikování platných produkčních telegramů na `sjv/v1/dev/esp32-test/telegrams`;
+4. přijetí a zpracování platných produkčních telegramů collectorem;
+5. ověření výsledných záznamů platných telegramů v databázi.
 
 ### Stav `esp32-test`
 
-Dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` je MQTT účet podle `mqtt-users.sh list` `enabled`. Společný endpoint `esp-mqtt` existuje. Databázová registrace `esp32-test` je ověřená: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`. Přímé vyhodnocení identity resolverem a topic guardem v kontejneru `sjv-collector` skončilo `RESULT: SUCCESS`. Přijímač tím není kompletně provozně ověřen. Ověřena je databázová registrace a přímé vyhodnocení identity resolverem.
+Dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` je MQTT účet podle `mqtt-users.sh list` `enabled`. Společný endpoint `esp-mqtt` existuje. Databázová registrace `esp32-test` je ověřená: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`. Přímé vyhodnocení identity resolverem a topic guardem v kontejneru `sjv-collector` skončilo `RESULT: SUCCESS`. Později téhož dne byly v logu collectoru pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. Přijímač tím není kompletně provozně ověřen. Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
 
 Dřívější read-only kontrola téhož dne ještě našla chybějící endpoint a chybějící registraci. Ten stav pozdější založení a registrace nahradily. Historicky 27. 12. 2026 v 12:46:36 +01:00 měly tabulky `devices`, `ingest_sources` a `ingest_endpoints` po 0 řádcích. Collector při chybějící registraci odmítá zprávy `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Aktualizace firmware a `pass_all` registrační vazby nenahrazují. Collector zařízení ani endpoint nevytváří. Tato dokumentační revize nové připojení k databázi neprovedla.
 
@@ -392,13 +396,15 @@ Dřívější read-only kontrola téhož dne ještě našla chybějící endpoin
 
 Účel: MQTT Explorer na administračním notebooku čte topic `sjv/v1/dev/esp32-test/telegrams` bez veřejné MQTT/TLS cesty přes Traefik. ESP32 zůstává připojené vlastním Client ID `esp32-test` přes `:8883`.
 
+Každý současně připojený MQTT klient musí mít unikátní Client ID. Při připojení druhého klienta se stejným ID Mosquitto ukončí předchozí spojení (`session taken over`). Automatické opakované připojování obou klientů se stejným ID může způsobit cyklus vzájemného odpojování. Diagnostické instance MQTT Exploreru musí používat vlastní ID. Diagnostický klient nesmí používat produkční ID `sjv-collector`. Kolize Client ID Explorerů se nesmí zaměňovat za restart collectoru.
+
 Cesta spojení:
 
 ```text
 MQTT Explorer → WireGuard → 10.100.101.1:1883 → DNAT na VPS → 10.10.10.20:1883 → Docker → Mosquitto
 ```
 
-Veřejný MQTT/TLS přístup ESP je `MQTT_HOSTNAME:8883` a končí v Traefiku. Diagnostická cesta je plain MQTT `1883` a smí jít jen přes WireGuard. Projekt Infrastructure-sjv DNAT ani firewall VPS nespravuje. Předpoklad mimo Compose, sladěný s E8: DNAT `10.100.101.1:1883` na `10.10.10.20:1883`; firewall povolí diagnostický TCP port `1883` pouze při vstupu přes WireGuard rozhraní `wg1`; zdrojová síť musí být `10.100.101.0/24`; veřejné rozhraní `ens3` nesmí port `1883` přijímat ani přesměrovávat; ostatní přístupové cesty k diagnostickému portu mají být standardně zakázány, pokud nejsou samostatně výslovně schváleny; veřejný DNAT `8883` zůstává beze změny. Dostupnost přes WireGuard zatím není provozně ověřena a vyžaduje kontrolu vstupního rozhraní `wg1`, zdrojové sítě a zákazu přístupu z `ens3`. Viz [external-changes.md](external-changes.md#e8-diagnostický-mqtt-přes-wireguard).
+Veřejný MQTT/TLS přístup ESP je `MQTT_HOSTNAME:8883` a končí v Traefiku. Diagnostická cesta je plain MQTT `1883` a smí jít jen přes WireGuard. Projekt Infrastructure-sjv DNAT ani firewall VPS nespravuje. Předpoklad mimo Compose, sladěný s E8: DNAT `10.100.101.1:1883` na `10.10.10.20:1883`; firewall povolí diagnostický TCP port `1883` pouze při vstupu přes WireGuard rozhraní `wg1`; zdrojová síť musí být `10.100.101.0/24`; veřejné rozhraní `ens3` nesmí port `1883` přijímat ani přesměrovávat; ostatní přístupové cesty k diagnostickému portu mají být standardně zakázány, pokud nejsou samostatně výslovně schváleny; veřejný DNAT `8883` zůstává beze změny. Dne 28. 12. 2026 po ponechání pouze jednoho Exploreru uživatel potvrdil načítání telegramů. Úplná kontrola vstupního rozhraní `wg1`, zdrojové sítě a zákazu přístupu z `ens3` tím není uzavřená. Viz [external-changes.md](external-changes.md#e8-diagnostický-mqtt-přes-wireguard).
 
 Checkout připravuje Compose tak, aby publikoval jen `10.10.10.20:1883:1883`. Mosquitto zůstává na `sjv-internal` a `sjv-mqtt-admin` a je připojené k `sjv-mqtt`, protože Docker na tomto serveru port z čistě interních sítí nepublikoval. `sjv-mqtt` je samostatná neinterní síť jen pro tuto publikaci. Mosquitto není na `sjv-proxy`, takže s Traefikem, backendem ani webem tuto síť nesdílí. Neinterní síť umožňuje odchozí konektivitu, kterou interní sítě nemají. Bind `10.10.10.20:1883` omezuje adresu publikace, nikoli zdrojové adresy klientů. Skutečné omezení na WireGuard musí zajistit firewall a DNAT VPS podle E8: vstup jen přes `wg1`, zdrojová síť `10.100.101.0/24` a zákaz příjmu i přesměrování `1883` na `ens3`. Traefik a collector dál používají `sjv-mosquitto:1883` na `sjv-internal`. Veřejná MQTT/TLS cesta ESP přes Traefik `:8883` zůstává beze změny.
 
@@ -406,10 +412,10 @@ Tyto čtyři stavy se nesmějí zaměnit:
 
 - změna v checkoutu: Compose a dokumentace jsou v pracovním stromu;
 - nasazení Compose: samostatný krok na VPS, tento zápis ho neprovádí;
-- ověření publikace portu přes `sjv-mqtt`: samostatná provozní kontrola, dosud neprovedená tímto zápisem;
-- ověření WireGuard DNAT a firewallu: samostatná kontrola mimo tento repozitář, dosud neprovedená tímto zápisem.
+- ověření publikace portu přes `sjv-mqtt`: samostatná provozní kontrola, dosud neuzavřená tímto zápisem;
+- ověření WireGuard DNAT a firewallu: samostatná kontrola mimo tento repozitář, dosud neuzavřená tímto zápisem.
 
-Žádný z těchto provozních kroků tento dokument neoznačuje za ověřený.
+Dne 28. 12. 2026 Mosquitto zaznamenal opakované `session taken over` u Client ID `mqtt-explorer-sjv-01` a po ponechání pouze jednoho Exploreru uživatel potvrdil načítání telegramů. To není úplné ověření publikace portu, DNAT ani firewallu.
 
 Dynamická konfigurace je v `/docker-data/infrastructure-sjv/mosquitto/data/dynamic-security.json`. Existující uživatele a role tento postup nepřepisuje. Bootstrap `init-mosquitto-dynsec.sh` účet `sjv-monitor` nezakládá.
 
@@ -454,6 +460,8 @@ MQTT Explorer:
 - Username: `sjv-monitor`
 - Client ID: `mqtt-explorer-sjv-01`
 - Topic: `sjv/v1/dev/esp32-test/telegrams`
+
+Dne 28. 12. 2026 Mosquitto zaznamenal opakované `session taken over` u Client ID `mqtt-explorer-sjv-01`. Collector přitom zůstal `running`, `healthy`, `Restarts=0`. Po ponechání pouze jednoho Exploreru uživatel potvrdil normální chování a načítání telegramů.
 
 Negativní kontrola: účet smí zprávy jen přijímat. Publikace `sjv-monitor` na stejný topic se nesmí dostat k odběrateli. U MQTT 3.1.1 samotný PUBACK doručení nedokazuje, proto se kontroluje skutečné doručení autorizovaným pozorovatelem. Odběr jiného topicu musí selhat.
 
@@ -789,7 +797,7 @@ Doložené výsledky dřívější kontroly:
 5. V okamžiku této dřívější kontroly endpoint `esp-mqtt` v `ingest_endpoints` chyběl. Migrace 0034 ho nezakládá. `sjv_provision` má na `ingest_endpoints` pouze SELECT, proto je vytvoření endpointu samostatná administrativní operace.
 6. MQTT účet `esp32-test` byl podle `mqtt-users.sh list` enabled. V okamžiku této dřívější kontroly databázová registrace ještě chyběla: chyběl `devices.code='esp32-test'` i odpovídající `ingest_sources`.
 
-Později téhož dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` byl společný endpoint `esp-mqtt` založen a `esp32-test` byl zaregistrován v `devices` a `ingest_sources`. Ověřený výsledek: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`, `active_devices = 1`, `device_sources = 1`, `active_esp_mqtt = 1`. Resolver a topic guard byly přímo ověřeny v kontejneru `sjv-collector`. Fyzický příjem telegramu zůstává samostatným neověřeným krokem. Podrobnosti jsou v oddílu [Ruční registrace přijímače](#ruční-registrace-přijímače). Schválený opakovatelný zápisový runbook vytvoření endpointu zůstává otevřený, protože přesný SQL příkaz založení není doložený. Ověření se týká testovacího VPS.
+Později téhož dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` byl společný endpoint `esp-mqtt` založen a `esp32-test` byl zaregistrován v `devices` a `ingest_sources`. Ověřený výsledek: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`, `active_devices = 1`, `device_sources = 1`, `active_esp_mqtt = 1`. Resolver a topic guard byly přímo ověřeny v kontejneru `sjv-collector`. Ještě později téhož dne collector v logu zpracoval izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. Úspěšné uložení platných produkčních telegramů zůstává neověřené. Podrobnosti jsou v oddílu [Ruční registrace přijímače](#ruční-registrace-přijímače). Schválený opakovatelný zápisový runbook vytvoření endpointu zůstává otevřený, protože přesný SQL příkaz založení není doložený. Ověření se týká testovacího VPS.
 
 ## Spouštění a diagnostika služeb
 
@@ -801,14 +809,14 @@ Později téhož dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` byl spole�
 | Stav kontejnerů | `docker compose -f /docker-data/stacks/infrastructure-sjv/compose.yml ps` (z working dir stacku dle zvyklosti hostitele) |
 | Logy plánovače | `docker logs sjv-backup` |
 | Stav zálohy | lokální příprava: `sudo ./scripts/backup.sh status`, `state/backup.json`, `backup-last-success.json`, `backup-last-preparation.json`; denní Restic: `docker exec sjv-backup /usr/local/bin/sjv-backup run daily`, `state/sjv-backup-*.json` a `sjv-backup-daily.date`. `backup.sh status` s `restic: not_run` není selhání vzdálené zálohy. `backup-last-restic.json` scheduler neaktualizuje. `sjv-backup-last-restorable.json` je evidence úspěšného snapshotu, nikoli test obnovy |
-| PostgreSQL / Mosquitto / collector / wmbusmeters | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Collector: řízený postup [Sestavení a nasazení collectoru](#sestavení-a-nasazení-collectoru); `deploy.sh` ho nespouští; tento zápis `deploy-collector.sh` nespouštěl. wmbusmeters: include `compose/70-wmbusmeters.yml` s profilem `wmbusmeters`; instalační skripty image jsou ve zdrojích; vlastní image zůstává NESESTAVENO a NEOVĚŘENO; `deploy.sh` ho nestaví ani nespouští; decode worker není nasazený. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, stanza `sjv`, WAL archivace. Historicky 26. 12. 2026 byla živá databáze `sjv` na `0033_meter_registry_api`. Doložení 28. 12. 2026: živá testovací DB je na `0034_provision_role`. Aktuální head kódu je `0034_provision_role`. Lokální příprava a Restic snapshot 27. 12. 2026 jsou doložené. N2, `restic check` a `pgbackrest verify` z 20. 12. 2026 zůstávají historickou evidencí. Obnova celého Restic snapshotu zůstává otevřená |
+| PostgreSQL / Mosquitto / collector / wmbusmeters | v Compose; **nespouští** je aktuální `deploy.sh`. Mosquitto: ruční start výše. PostgreSQL: postup [K1](#řízený-start-testovacího-postgresql-k1). Collector: řízený postup [Sestavení a nasazení collectoru](#sestavení-a-nasazení-collectoru); `deploy.sh` ho nespouští; tento zápis `deploy-collector.sh` nespouštěl. Dne 28. 12. 2026 collector na testovacím VPS běžel. wmbusmeters: include `compose/70-wmbusmeters.yml` s profilem `wmbusmeters`; instalační skripty image jsou ve zdrojích; vlastní image zůstává NESESTAVENO a NEOVĚŘENO; `deploy.sh` ho nestaví ani nespouští; decode worker není nasazený. Doložení 20. 12. 2026: testovací PostgreSQL running a healthy, živá migrace tehdy `0031`, stanza `sjv`, WAL archivace. Historicky 26. 12. 2026 byla živá databáze `sjv` na `0033_meter_registry_api`. Doložení 28. 12. 2026: živá testovací DB je na `0034_provision_role`. Aktuální head kódu je `0034_provision_role`. Lokální příprava a Restic snapshot 27. 12. 2026 jsou doložené. N2, `restic check` a `pgbackrest verify` z 20. 12. 2026 zůstávají historickou evidencí. Obnova celého Restic snapshotu zůstává otevřená |
 
 Aktualizace image: po změně v Gitu znovu `init.sh` (sync contextů), `check-env.sh`, `deploy.sh`. Backup image Compose sestaví při potřebě; `init-backup.sh` používá `--build`. Po změně `wmbusmeters/` znovu `init.sh`, `build-wmbusmeters.sh` a `test-wmbusmeters.sh`. `deploy.sh` vlastní wmbusmeters image nestaví.
 
 ## Mimo aktuální provozní rozsah (B2)
 
-- Produkční `restore.sh`, FastAPI/React, decode worker a ESP firmware v kódu nejsou. wmbusmeters není runtime služba. Základní verze 3.1.1 je laboratorně ověřená. Zdrojový build context a instalační skripty vlastního image jsou v repozitáři; image zůstává NESESTAVENO a NEOVĚŘENO; dekódovací provoz není nasazený. Viz [wmbusmeters-sontex.md](wmbusmeters-sontex.md). Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly a v provozu není nasazený. `scripts/restore-snapshot-test.sh` v checkoutu je; doložený PASS tohoto běhu v aktuální evidenci není.
-- Mosquitto, PostgreSQL a collector jsou v Compose, ale nejsou součástí `deploy.sh` start seznamu. Doložení 20. 12. 2026: testovací PostgreSQL běží mimo `deploy.sh`. Řízený start collectoru je v checkoutu přes `deploy-collector.sh`; tento zápis ho nespouštěl. Provozní příjem telegramů zůstává NEOVĚŘENO.
+- Produkční `restore.sh`, FastAPI/React, decode worker a ESP firmware v kódu nejsou. wmbusmeters není runtime služba. Základní verze 3.1.1 je laboratorně ověřená. Zdrojový build context a instalační skripty vlastního image jsou v repozitáři; image zůstává NESESTAVENO a NEOVĚŘENO; dekódovací provoz není nasazený. Viz [wmbusmeters-sontex.md](wmbusmeters-sontex.md). Collector je ve zdrojovém kódu `app/backend/sjv_collector`; izolované MQTT testy 19. 12. 2026 a E3 ACK publish 20. 12. 2026 prošly. Dne 28. 12. 2026 byl na testovacím VPS nasazený s `COLLECTOR_QUEUE_SIZE=64` a ověřený jako `running`, `healthy`, `Restarts=0`. Úspěšné uložení platných produkčních telegramů zůstává neověřené. `scripts/restore-snapshot-test.sh` v checkoutu je; doložený PASS tohoto běhu v aktuální evidenci není.
+- Mosquitto, PostgreSQL a collector jsou v Compose, ale nejsou součástí `deploy.sh` start seznamu. Doložení 20. 12. 2026: testovací PostgreSQL běží mimo `deploy.sh`. Řízený start collectoru je v checkoutu přes `deploy-collector.sh`. Dne 28. 12. 2026 collector na testovacím VPS běžel. Izolované zprávy z `esp32-test` byly v logu pozorovány. Úspěšné uložení platných produkčních telegramů zůstává NEOVĚŘENO.
 - Instalace systemd jednotek do NixOS (návrh rotace logů v `ops/systemd/` není nasazení).
 - Změny NixOS, Incus, HAProxy, MikroTik, DNS nebo WireGuard (viz [external-changes.md](external-changes.md)).
 - Obnova po kompromitaci Restic: nový repozitář a nové šifrovací heslo; pojmenované klíče nejsou.

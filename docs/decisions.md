@@ -205,7 +205,7 @@ Systém zavádí samostatnou tabulku `ingest_payload_items`, která uchovává j
 
 R35 neschvaluje nové statusy příjmu, změnu `ingest_message_keys.outcome`, zápis do `meter_readings`, deduplikační algoritmus, pravidla fragmentace ani transportní adaptéry. Tyto oblasti zůstávají předmětem samostatného vyhodnocení a schválení.
 
-**Upřesnění R35 (28. 12. 2026):** obecně se zachovávají původní bajty přijatých povolených telegramů. U MQTT dávky, jejíž všechny položky jsou povolené, `ingest_payloads.payload` uchovává původní přijaté bajty. U MQTT dávky, která obsahuje odmítnuté nebo izolované položky, se ukládá bezpečná obálka pouze s položkami, které vstoupily do TX1. Původní rámce povolených položek včetně CRC se nemění. Původní nefiltrované transportní tělo se po filtraci neuchovává. R7 a R45 mají přednost před požadavkem na uchování celé transportní obálky. `payload_sha256` je kontrola integrity skutečně uložených bajtů a není identitou zprávy.
+**Upřesnění R35 (28. 12. 2026):** obecně se zachovávají původní bajty přijatých povolených telegramů. U MQTT dávky, jejíž všechny položky jsou povolené, `ingest_payloads.payload` uchovává původní přijaté bajty. U MQTT dávky, která obsahuje odmítnuté nebo izolované položky, se ukládá bezpečná obálka pouze s položkami, které vstoupily do TX1. Původní rámce povolených položek včetně CRC se nemění. Zachování původního rámce telegramu není totéž jako zachování původního formátování celého JSON payloadu. Původní nefiltrované transportní tělo se po filtraci neuchovává. R7 a R45 mají přednost před požadavkem na uchování celé transportní obálky. `payload_sha256` je kontrola integrity skutečně uložených bajtů a není identitou zprávy.
 
 ## Doplnění 26. 11. 2026: obecná telemetrie a bateriový monitoring
 
@@ -924,7 +924,7 @@ R43 nemění R7, MQTT datový kontrakt ani identitu přijímače. Filtr výrobc�
 
 **Stav 28. 12. 2026:** rozhodnutí zůstává zapsané beze změny významu. Webová administrace **NEIMPLEMENTOVÁNO**. Checkout obsahuje roli `sjv_provision` a migraci `0034_provision_role` pro zápis `devices` a `ingest_sources` a čtení `ingest_endpoints`. Migrace `0034_provision_role` je na testovací DB `sjv` aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Role `sjv_provision` byla na testovacím VPS provozně ověřena. Ověřené atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují. Role nemá MQTT Dynamic Security, nezakládá `esp-mqtt` a není collector, API ani Alembic.
 
-Implementace a provozní ověření se od rozhodnutí oddělují. Společný endpoint `esp-mqtt` byl na živé testovací DB založen. Jeho vytvoření zůstává samostatná administrativní operace. Migrace 0034 endpoint nezakládá a `sjv_provision` endpoint nezakládá. MQTT účet `esp32-test` je podle `mqtt-users.sh list` `enabled`. `esp32-test` byl zaregistrován v `devices` a `ingest_sources`. Ověřené identifikátory: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`. Resolver a topic guard byly přímo ověřeny v kontejneru `sjv-collector`. Fyzický příjem telegramu zůstává samostatným neověřeným krokem. MQTT účet spravuje `scripts/mqtt-users.sh`. Zařízení a jeho `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří.
+Implementace a provozní ověření se od rozhodnutí oddělují. Společný endpoint `esp-mqtt` byl na živé testovací DB založen. Jeho vytvoření zůstává samostatná administrativní operace. Migrace 0034 endpoint nezakládá a `sjv_provision` endpoint nezakládá. MQTT účet `esp32-test` je podle `mqtt-users.sh list` `enabled`. `esp32-test` byl zaregistrován v `devices` a `ingest_sources`. Ověřené identifikátory: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`. Resolver a topic guard byly přímo ověřeny v kontejneru `sjv-collector`. Později téhož dne collector v logu zpracoval izolované zprávy z `esp32-test`. Úspěšné uložení platných produkčních telegramů zůstává samostatným neověřeným krokem. MQTT účet spravuje `scripts/mqtt-users.sh`. Zařízení a jeho `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří.
 
 Dřívější read-only kontrola téhož dne ještě našla chybějící endpoint a chybějící registraci. Pozdější založení a registrace tento mezistav nahradily. Přesný SQL příkaz založení endpointu a přesné SQL příkazy registrace `esp32-test` nejsou v tomto zápisu doložené. [operations.md](operations.md#ruční-registrace-přijímače) proto uvádí požadované podmínky endpointu, chybějící schválený runbook vytvoření endpointu a referenční transakční postup registrace zařízení. Referenční SQL se nevydává za doslovný záznam provedených příkazů. Migrace nedávají `sjv_api` `INSERT` na `devices`, `ingest_sources` ani `ingest_endpoints`. `sjv_collector` má `SELECT` na `devices` a `ingest_endpoints` a `SELECT`/`INSERT` na `ingest_sources`, ale tento grant není schválený postup registrace. `sjv_owner` je v dokumentaci vázaný na Alembic. `sjv_bootstrap` je superuser a není provozní identita provisioningu. Heslo `sjv_provision` se do SQL, Gitu ani dokumentace neukládá. Historicky 27. 12. 2026 živá DB roli v tehdejším zápisu ještě neměla. Ověření se týká testovacího VPS `sjv-monitoring`. Přijímač tím není kompletně provozně ověřen.
 
@@ -1093,7 +1093,7 @@ Konkrétní implementační mechanismus se tímto rozhodnutím nevybírá. Před
 - Schéma databáze. R45 nezavádí novou tabulku, archivní tabulku, evidenci odmítnutých rádiových telegramů, trvalé receipts pro nepovolené telegramy ani nový deduplikační mechanismus.
 - `unknown_meter_sightings` zůstává legacy tabulkou; radio ingress ji neplní.
 
-**Stav 28. 12. 2026:** rozhodnutí je zapsané. Filtr měřidel před TX1 a odmítnutí bez trvalého zápisu radio unknown už odpovídají R7. Položka bez platného `msg_key` se v collector cestě izoluje bez TX1, bez Application ACK a bez zastavení collectoru; po izolaci smí PUBACK ukončit MQTT doručení. Ověření nepovolených dat před pracovní frontou collectoru **není** implementované. Chování ESP firmware při PUBACK bez Application ACK zůstává provozně neověřené.
+**Stav 28. 12. 2026:** rozhodnutí je zapsané. Filtr měřidel před TX1 a odmítnutí bez trvalého zápisu radio unknown už odpovídají R7. Položka bez platného `msg_key` se v collector cestě izoluje bez TX1, bez Application ACK a bez zastavení collectoru; po izolaci smí PUBACK ukončit MQTT doručení. Izolovaná položka se neukládá. Ostatní platné položky stejné dávky mohou pokračovat. MQTT PUBACK zůstává jen potvrzením MQTT doručení. Není Application ACK ani potvrzením odstranění zprávy z persistentní fronty ESP. Systémová chyba databáze nebo allowlistu zůstává odlišným fail-closed případem. Ověření nepovolených dat před pracovní frontou collectoru **není** implementované. Chování ESP firmware při PUBACK bez Application ACK zůstává provozně neověřené. V logu collectoru na testovacím VPS byly téhož dne pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
 
 ## Doplnění 28. 12. 2026: evidence přijímačů `disabled` a `revoked`
 
@@ -1250,6 +1250,39 @@ Uzavření instalace vyplněním `removed_at` historickou instalaci nemaže. Opr
 
 **Stav 28. 12. 2026:** pravidla jsou zapsaná. Knihovna `sjv_registry` operace `remove_meter` a `replace_meter` obsahuje. Webová administrace a provozní UI historie **NEIMPLEMENTOVÁNO**. Tento zápis kód, schéma, testy ani provoz nemění.
 
+## Doplnění 28. 12. 2026: provozní evidence MQTT collectoru a diagnostických klientů
+
+Tento zápis není nové rozhodnutí. Zaznamenává implementační a provozní skutečnosti z 28. 12. 2026 na testovacím VPS `sjv-monitoring`. Schválená pravidla R7, R35, R37-O1 a R45 se nemění. Odděluje schválené pravidlo, implementaci a provozní ověření.
+
+### MQTT Client ID
+
+- Každý současně připojený MQTT klient musí mít unikátní Client ID.
+- Při připojení druhého klienta se stejným Client ID Mosquitto ukončí předchozí spojení (`session taken over`).
+- Automatické opakované připojování obou klientů se stejným ID může způsobit cyklus vzájemného odpojování.
+- Diagnostické instance MQTT Exploreru musí používat vlastní Client ID.
+- Diagnostický klient nesmí používat produkční Client ID `sjv-collector`.
+- Kolize Client ID Explorerů se nesmí zaměňovat za restart collectoru.
+
+### Fronta collectoru
+
+- Nasazená hodnota je `COLLECTOR_QUEUE_SIZE=64`.
+- Výchozí počet workerů zůstává 2.
+- Po nasazení byl collector ověřen jako `running`, `healthy`, `Restarts=0`.
+- Během následného pozorování se neobjevilo `queue_full` ani `ingress_stopped`.
+- Zvětšení fronty je provozní mitigace, nikoli definitivní řešení backpressure.
+- Krátkodobé ověření není důkazem stability při libovolném zatížení.
+
+### Provozní pozorování 28. 12. 2026
+
+- Collector po nasazení `COLLECTOR_QUEUE_SIZE=64` zůstal v běhu bez restartu.
+- Mosquitto zaznamenal opakované `session taken over` u Client ID `mqtt-explorer-sjv-01`.
+- Collector přitom zůstal `running`, `healthy`, `Restarts=0`.
+- Po ponechání pouze jednoho Exploreru uživatel potvrdil normální chování a načítání telegramů.
+- V logu collectoru byly pozorovány izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK.
+- Tyto testovací zprávy nejsou důkazem úspěšného uložení platných produkčních telegramů.
+
+Úspěšné uložení platných produkčních telegramů, chování ESP firmware při PUBACK bez Application ACK a stabilita collectoru při vyšším zatížení zůstávají neověřené. Ověření nepovolených dat před pracovní frontou collectoru zůstává neimplementované.
+
 ## Otevřené body
 
 Hodnoty, které nejsou známé, se nedoplňují odhadem.
@@ -1296,7 +1329,7 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | **R42** Vztah R33 termínu 1. 1. 2027 k dokončení etap A a B | termín ani znění R33 se nemění; vztah vyžaduje samostatné rozhodnutí |
 | **R42** Postup po přechodu: testovací VPS bez produkčních secrets a bez neřízeného sběru | zákaz souběžného produkčního sběru |
 | **R43** Schválený provozní SQL postup ruční registrace přijímače, včetně připojení a kontroly částečného zápisu | pokračování sběru po MQTT účtu. Role `sjv_provision` je na testovací DB ověřená. Registrace `esp32-test` 28. 12. 2026 proběhla, přesné provedené SQL příkazy ale nejsou doložené. Referenční transakční postup je v [operations.md](operations.md#ruční-registrace-přijímače). Schválený opakovatelný runbook vytvoření `esp-mqtt` zůstává otevřený, protože administrativní identita, připojení a přesný SQL příkaz založení nejsou doložené. R44 doplňuje konvenci `ingest_sources.code = devices.code` |
-| **R43** Fyzický příjem telegramu `esp32-test` collectorem a ověření výsledných záznamů v databázi | databázová registrace a přímé vyhodnocení resolverem 28. 12. 2026 na testovacím VPS `sjv-monitoring` jsou ověřené (`device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`). Aktuální připojení fyzického ESP32, autentizace, publikování na `sjv/v1/dev/esp32-test/telegrams`, přijetí collectorem a kontrola výsledných záznamů zůstávají samostatné neověřené kroky. Dřívější kontrola téhož dne ještě našla chybějící endpoint a registraci. Historicky 27. 12. 2026 v 12:46:36 +01:00 měly `devices`, `ingest_sources` a `ingest_endpoints` 0 řádků |
+| **R43** Fyzický příjem telegramu `esp32-test` collectorem a ověření výsledných záznamů v databázi | databázová registrace a přímé vyhodnocení resolverem 28. 12. 2026 na testovacím VPS `sjv-monitoring` jsou ověřené (`device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`). Téhož dne collector v logu zpracoval izolované zprávy z `esp32-test` s `REJECTED_RAW_WMBUS_MISSING_MSG_KEY` a následným MQTT PUBACK. To není důkaz úspěšného uložení platných produkčních telegramů. Kontrola výsledných záznamů platných telegramů v databázi zůstává neověřená. Dřívější kontrola téhož dne ještě našla chybějící endpoint a registraci. Historicky 27. 12. 2026 v 12:46:36 +01:00 měly `devices`, `ingest_sources` a `ingest_endpoints` 0 řádků |
 | ~~**R44** Zda výměna a odebrání měřidla nastaví `meters.status = retired`, nebo zda `retired` patří jen k trvalému vyřazení~~ | **Uzavřeno 28. 12. 2026:** `retired` patří jen k samostatnému trvalému vyřazení. `remove_meter` a `replace_meter` status nemění. Měřidlo ve stavu `active` bez otevřené instalace zůstává způsobilé k opětovné instalaci |
 | Zda historické zobrazení vyžaduje samostatnou entitu odběrného místa vedle `meter_installations.apartment_id` a `location` | současný návrh váže instalaci na byt. Samostatná tabulka odběrného místa není. Nová tabulka se bez rozhodnutí nezavádí |
 | Zda je pro historické zobrazení nutný čitelný název výrobce vedle `meters.manufacturer_code` | v `meters` je kód výrobce, model, médium a jednotka. Samostatný textový název výrobce schéma nemá |
