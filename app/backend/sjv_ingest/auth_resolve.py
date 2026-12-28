@@ -19,6 +19,14 @@ class AuthResolveError(ValueError):
     """Fail-closed identity / topic binding failure before trusted accept."""
 
 
+class UnknownDeviceError(AuthResolveError):
+    """Authenticated MQTT client has no active ``devices`` row.
+
+    Missing and inactive receivers are ordinary unauthorized deliveries.
+    Duplicate active devices and invalid returned ids stay ``AuthResolveError``.
+    """
+
+
 def assert_topic_matches_device(topic: str, device_code: str) -> str:
     """Require ``sjv/v1/dev/{device_code}/telegrams`` with exact code match.
 
@@ -68,6 +76,7 @@ def resolve_trusted_auth(conn, device_code: str) -> TrustedEspAuth:
         ).fetchall(),
         missing="active device not found for device_code",
         ambiguous="ambiguous active device for device_code",
+        missing_error=UnknownDeviceError,
     )
 
     ingest_source_id = _exactly_one_id(
@@ -110,9 +119,15 @@ def resolve_trusted_auth(conn, device_code: str) -> TrustedEspAuth:
     )
 
 
-def _exactly_one_id(rows, *, missing: str, ambiguous: str) -> int:
+def _exactly_one_id(
+    rows,
+    *,
+    missing: str,
+    ambiguous: str,
+    missing_error: type[AuthResolveError] = AuthResolveError,
+) -> int:
     if not rows:
-        raise AuthResolveError(missing)
+        raise missing_error(missing)
     if len(rows) > 1:
         raise AuthResolveError(ambiguous)
     value = rows[0][0]

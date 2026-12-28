@@ -17,6 +17,7 @@
 | Společný endpoint `esp-mqtt` | na živé testovací DB založen · ověřeno 28. 12. 2026 na testovacím VPS `sjv-monitoring`. `endpoint_id = 1`, `active_esp_mqtt = 1`. Vytvoření je samostatná administrativní operace, protože `sjv_provision` má na `ingest_endpoints` pouze SELECT. Migrace 0034 endpoint nezakládá |
 | PostgreSQL registrace `esp32-test` | databázová registrace ověřena 28. 12. 2026 na testovacím VPS `sjv-monitoring`. `device_id = 1`, `ingest_source_id = 1`, `active_devices = 1`, `device_sources = 1`. MQTT účet je `enabled`. Přijímač tím není kompletně provozně ověřen |
 | Collector a `esp32-test` | resolver a topic guard přímo ověřeny 28. 12. 2026 v kontejneru `sjv-collector` · `RESULT: SUCCESS`, `device_id: 1`, `ingest_source_id: 1`, `endpoint_id: 1`. Test potvrzuje vyhodnocení identity, nikoliv skutečný příjem telegramu. Fyzické připojení, autentizace, publikování, zpracování collectorem a kontrola výsledných záznamů zůstávají neověřené |
+| R7 all-reject a nepovolený přijímač | v pracovním stromu: R7 all-reject neukládá radio položky, publikuje Application ACK `unknown_meter` a PUBACK odešle až po potvrzení této publikace. Nepovolený přijímač dostane PUBACK bez Application ACK a bez DB zápisu. Systémová chyba vazby, DB, integrity nebo konfigurace zůstává fail-closed. Běžné odmítnutí collector nezastaví. Tato úprava testy nespouštěla |
 | Firmware druhého přijímače | LILYGO T3S3 + SX1262: `manufacturer_filter_mode: pass_all`, `manufacturer_allowlist: []`. `pass_all` propouští CRC-validní rámce a prázdný allowlist v tomto režimu výrobce neomezuje. Aktualizace firmware ověření příjmu telegramu nenahrazuje |
 | Další krok sběru | ověřit aktuální připojení fyzického ESP32, autentizaci, publikování na `sjv/v1/dev/esp32-test/telegrams`, přijetí collectorem a výsledné záznamy v databázi. Databázová registrace a přímé vyhodnocení identity resolverem 28. 12. 2026 na testovacím VPS `sjv-monitoring` jsou ověřené. Kompletní provozní ověření přijímače zůstává otevřené |
 | Záloha 27. 12. 2026 | lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` · úspěšná tvorba snapshotu a evidence identity. Není to test obnovy a neuzavírá DR testy. Detail: [backup-strategy.md](backup-strategy.md#provozní-evidence-27-12-2026) |
@@ -209,7 +210,7 @@ Tento zápis je historická evidence E3 z 20. 12. 2026. Tento dokumentační aud
 | Topic / QoS / retain | `sjv/v1/dev/{device}/ack`, QoS 1, retain false |
 | Okamžik publish | až po úspěšné TX2 všech položek doručení; payload z existujícího `ApplicationAck.to_wire()` |
 | None ACK / výjimka TX2 / neúplná TX2 | Application ACK se nepublikuje |
-| R7 all-reject | PUBACK zůstává zadržený; Application ACK se nepublikuje |
+| R7 all-reject | historický stav 20. 12. 2026: PUBACK zůstal zadržený a Application ACK se nepublikoval. Aktuální pravidlo v pracovním stromu je jiné: Application ACK `unknown_meter` se publikuje a PUBACK následuje až po potvrzení této publikace |
 | Pre-TX1 rejection | Application ACK se nepublikuje |
 | `crc_error` | interně zůstává `crc_error`; Application ACK používá `invalid` |
 | Opakované doručení | ACK používá původní `keys.outcome` |

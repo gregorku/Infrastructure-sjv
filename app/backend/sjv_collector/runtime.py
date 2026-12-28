@@ -294,36 +294,40 @@ class CollectorRuntime:
                 return self._reconnect_db(conn)
             return conn
 
+        if result.outcome == DeliveryOutcome.UNAUTHORIZED_DEVICE:
+            logger.info(
+                "event=unauthorized_device mid=%s classification=unauthorized_device",
+                job.mid,
+            )
+            self._send_delivery_puback(job, result, stop_on_failure=False)
+            if connection_unusable(conn) and not self._stop.is_set():
+                return self._reconnect_db(conn)
+            return conn
+
+        if result.outcome == DeliveryOutcome.R7_ALL_REJECT:
+            self.events.append(("r7_all_reject", job.mid))
+            published = self._publish_delivery_application_ack(
+                job, result, result.evaluated
+            )
+            if published and result.puback_allowed:
+                self._send_delivery_puback(job, result, stop_on_failure=False)
+            else:
+                logger.info(
+                    "event=puback_withheld mid=%s outcome=%s reason=application_ack_unconfirmed",
+                    job.mid,
+                    result.outcome.value,
+                )
+            if connection_unusable(conn) and not self._stop.is_set():
+                return self._reconnect_db(conn)
+            return conn
+
         if result.outcome.value == "tx1_committed" and result.accepted is not None:
             self.events.append(("tx1_committed", result.accepted.payload_id))
         if result.outcome.value == "rejection_committed":
             self.events.append(("rejection_committed", job.mid))
 
         if result.puback_allowed:
-            acked = False
-            permitted = False
-            with self._ingress_lock:
-                permitted = not self.ingress_blocked
-                if permitted:
-                    client = self._client
-                    mqtt_up = client is not None and client.is_connected()
-                    if mqtt_up:
-                        acked = send_puback(client, job.mid, job.qos)
-            if not permitted:
-                logger.info(
-                    "event=puback_withheld mid=%s outcome=%s ingress_blocked=%s",
-                    job.mid,
-                    result.outcome.value,
-                    True,
-                )
-            elif acked:
-                self.events.append(("puback", job.mid))
-            else:
-                logger.error(
-                    "event=mqtt_ack_after_commit_failed mid=%s outcome=%s",
-                    job.mid,
-                    result.outcome.value,
-                )
+            self._send_delivery_puback(job, result, stop_on_failure=False)
         else:
             logger.info(
                 "event=puback_withheld mid=%s outcome=%s",
@@ -351,18 +355,59 @@ class CollectorRuntime:
             return self._reconnect_db(conn)
         return conn
 
-    def _publish_delivery_application_ack(self, job: DeliveryJob, result, evaluated) -> None:
-        """Publish the library-built ACK after TX2. Never rebuilds ACK statuses."""
+    def _send_delivery_puback(
+        self,
+        job: DeliveryJob,
+        result,
+        *,
+        stop_on_failure: bool,
+    ) -> bool:
+        """Send Hop B PUBACK. Failure does not by itself stop ingress."""
+
+        acked = False
+        permitted = False
+        with self._ingress_lock:
+            permitted = not self.ingress_blocked
+            if permitted:
+                client = self._client
+                mqtt_up = client is not None and client.is_connected()
+                if mqtt_up:
+                    acked = send_puback(client, job.mid, job.qos)
+        if not permitted:
+            logger.info(
+                "event=puback_withheld mid=%s outcome=%s ingress_blocked=%s",
+                job.mid,
+                result.outcome.value,
+                True,
+            )
+            return False
+        if acked:
+            self.events.append(("puback", job.mid))
+            return True
+        logger.error(
+            "event=mqtt_ack_after_commit_failed mid=%s outcome=%s",
+            job.mid,
+            result.outcome.value,
+        )
+        if stop_on_failure:
+            self._fail_closed_without_ack(job, reason="mqtt_ack_failed")
+        return False
+
+    def _publish_delivery_application_ack(self, job: DeliveryJob, result, evaluated) -> bool:
+        """Publish the library-built ACK. Never rebuilds ACK statuses.
+
+        Returns True only after the broker confirms the QoS 1 publish.
+        """
 
         if evaluated is None:
-            return
+            return False
         application_ack = evaluated.application_ack
         if application_ack is None:
             logger.info(
                 "event=application_ack_skipped mid=%s reason=ack_none",
                 job.mid,
             )
-            return
+            return False
         accepted = result.accepted
         if accepted is not None and accepted.tx1_committed:
             if len(evaluated.evaluations) != len(accepted.item_indexes):
@@ -370,29 +415,30 @@ class CollectorRuntime:
                     "event=application_ack_skipped mid=%s reason=tx2_incomplete",
                     job.mid,
                 )
-                return
+                return False
         device_code = device_code_from_topic(job.topic)
         if not device_code:
             logger.error(
                 "event=application_ack_skipped mid=%s reason=invalid_topic",
                 job.mid,
             )
-            return
+            return False
         client = self._client
         if client is None or not client.is_connected():
             logger.error(
                 "event=application_ack_publish_failed mid=%s reason=mqtt_unavailable",
                 job.mid,
             )
-            return
+            return False
         if publish_application_ack(client, device_code, application_ack):
             self.events.append(("application_ack", job.mid))
-            return
+            return True
         logger.error(
             "event=application_ack_publish_failed mid=%s topic_device=%s",
             job.mid,
             device_code,
         )
+        return False
 
     def _reconnect_db(self, conn):
         delay = 1.0

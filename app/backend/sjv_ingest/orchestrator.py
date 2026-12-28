@@ -17,6 +17,7 @@ from sjv_ingest.ack import ApplicationAck
 from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.auth_resolve import (
     AuthResolveError,
+    UnknownDeviceError,
     assert_topic_matches_device,
     resolve_trusted_auth,
 )
@@ -129,6 +130,8 @@ def accept_telegrams_delivery(
             )
         enforce_mqtt_batch_limit(conn, auth.endpoint_id, len(parsed.items))
     except EndpointLimitInvariantError:
+        raise
+    except UnknownDeviceError:
         raise
     except (
         AuthResolveError,

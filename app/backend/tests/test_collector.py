@@ -29,7 +29,7 @@ from sjv_collector.mqtt_client import (
     suback_grants_qos1,
 )
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
-from sjv_ingest.auth_resolve import AuthResolveError
+from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
 from sjv_ingest.meter_ingress_filter import IngressFailClosedError
 from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
@@ -146,7 +146,7 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
         self.assertFalse(result.puback_allowed)
 
-    def test_r7_all_reject_withholds_puback(self):
+    def test_r7_all_reject_builds_ack_and_allows_later_puback(self):
         result = process_delivery(
             FakeConn(),
             _job(),
@@ -154,7 +154,59 @@ class PubackDecisionTests(unittest.TestCase):
             evaluate=lambda conn, accepted: SimpleNamespace(application_ack=object()),
         )
         self.assertEqual(result.outcome, DeliveryOutcome.R7_ALL_REJECT)
+        self.assertTrue(result.puback_allowed)
+        self.assertIsNotNone(result.evaluated)
+
+    def test_r7_all_reject_ack_build_failure_withholds_puback(self):
+        def boom_evaluate(conn, accepted):
+            raise RuntimeError("ack build failed")
+
+        result = process_delivery(
+            FakeConn(),
+            _job(),
+            accept=lambda *args, **kwargs: _accepted(payload_id=None),
+            evaluate=boom_evaluate,
+        )
+        self.assertEqual(result.outcome, DeliveryOutcome.R7_ALL_REJECT)
         self.assertFalse(result.puback_allowed)
+
+    def test_unknown_device_is_unauthorized_without_rejection_verify(self):
+        conn = FakeConn()
+        accept_calls = []
+
+        def boom(*args, **kwargs):
+            accept_calls.append(kwargs.get("device_code"))
+            raise UnknownDeviceError("active device not found for device_code")
+
+        result = process_delivery(conn, _job(), accept=boom)
+        self.assertEqual(result.outcome, DeliveryOutcome.UNAUTHORIZED_DEVICE)
+        self.assertTrue(result.puback_allowed)
+        self.assertEqual(accept_calls, ["ESP-SJV-001"])
+        self.assertEqual(conn.queries, [])
+
+    def test_inactive_device_is_unauthorized_without_rejection_verify(self):
+        def boom(*args, **kwargs):
+            raise UnknownDeviceError("active device not found for device_code")
+
+        result = process_delivery(FakeConn(), _job(), accept=boom)
+        self.assertEqual(result.outcome, DeliveryOutcome.UNAUTHORIZED_DEVICE)
+        self.assertTrue(result.puback_allowed)
+
+    def test_missing_source_remains_classified_system_error(self):
+        def boom(*args, **kwargs):
+            raise AuthResolveError("device ingest_source not found")
+
+        result = process_delivery(FakeConn(durable=True), _job(), accept=boom)
+        self.assertEqual(result.outcome, DeliveryOutcome.REJECTION_COMMITTED)
+        self.assertTrue(result.puback_allowed)
+
+    def test_missing_endpoint_remains_classified_system_error(self):
+        def boom(*args, **kwargs):
+            raise AuthResolveError("active esp-mqtt endpoint not found")
+
+        result = process_delivery(FakeConn(durable=True), _job(), accept=boom)
+        self.assertEqual(result.outcome, DeliveryOutcome.REJECTION_COMMITTED)
+        self.assertTrue(result.puback_allowed)
 
     def test_fail_closed_errors_withhold_puback(self):
         errors = (
@@ -295,6 +347,16 @@ class RuntimeFailClosedTests(unittest.TestCase):
         finally:
             runtime_mod.process_delivery = original
         self.assertEqual(self.acks, [])
+        self.assertFalse(self.runtime.ingress_blocked)
+        self.assertTrue(self.runtime._accepting.is_set())
+
+    def test_unauthorized_device_does_not_stop_runtime(self):
+        def boom(*args, **kwargs):
+            raise UnknownDeviceError("active device not found for device_code")
+
+        self.runtime._client = SimpleNamespace(is_connected=lambda: True)
+        self._handle(boom)
+        self.assertEqual(self.acks, [7])
         self.assertFalse(self.runtime.ingress_blocked)
         self.assertTrue(self.runtime._accepting.is_set())
 
@@ -568,6 +630,8 @@ class RuntimeApplicationAckTests(unittest.TestCase):
         self.runtime._handle_job(FakeConn(), _job())
         self.assertEqual(order, ["tx1", "tx2", "ack"])
         self.assertEqual(self.client.acks, [(7, 1)])
+        names = [event[0] for event in self.runtime.events]
+        self.assertLess(names.index("puback"), names.index("tx2_finished"))
         self.assertEqual(len(self.client.calls), 1)
         call = self.client.calls[0]
         self.assertEqual(call["topic"], application_ack_topic("ESP-SJV-001"))
@@ -608,19 +672,87 @@ class RuntimeApplicationAckTests(unittest.TestCase):
         self.runtime._handle_job(FakeConn(), _job())
         self.assertEqual(json.loads(self.client.calls[0]["payload"])["results"][0]["status"], "invalid")
 
-    def test_r7_all_reject_does_not_publish_application_ack(self):
+    def test_r7_all_reject_publishes_application_ack_before_puback(self):
+        order = []
+
         def process(conn, job):
             return process_delivery(
                 conn,
                 job,
                 accept=lambda *args, **kwargs: _accepted(payload_id=None),
-                evaluate=lambda conn, accepted: SimpleNamespace(application_ack=_ack("unknown_meter")),
+                evaluate=lambda conn, accepted: SimpleNamespace(
+                    application_ack=_ack("unknown_meter")
+                ),
             )
 
+        original_publish = self.client.publish
+        original_ack = self.client.ack
+
+        def publish(topic, payload, qos=0, retain=False):
+            order.append("application_ack")
+            return original_publish(topic, payload, qos=qos, retain=retain)
+
+        def ack(mid, qos):
+            order.append("puback")
+            return original_ack(mid, qos)
+
+        self.client.publish = publish
+        self.client.ack = ack
+        runtime_mod.process_delivery = process
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(order, ["application_ack", "puback"])
+        self.assertEqual(self.client.acks, [(7, 1)])
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertEqual(
+            json.loads(self.client.calls[0]["payload"])["results"][0]["status"],
+            "unknown_meter",
+        )
+        self.assertFalse(self.runtime.ingress_blocked)
+
+    def test_r7_all_reject_publish_failure_withholds_puback(self):
+        def process(conn, job):
+            return process_delivery(
+                conn,
+                job,
+                accept=lambda *args, **kwargs: _accepted(payload_id=None),
+                evaluate=lambda conn, accepted: SimpleNamespace(
+                    application_ack=_ack("unknown_meter")
+                ),
+            )
+
+        self.client.published = False
         runtime_mod.process_delivery = process
         self.runtime._handle_job(FakeConn(), _job())
         self.assertEqual(self.client.acks, [])
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertFalse(self.runtime.ingress_blocked)
+
+    def test_unauthorized_device_pubacks_without_application_ack(self):
+        def boom(*args, **kwargs):
+            raise UnknownDeviceError("active device not found for device_code")
+
+        runtime_mod.process_delivery = lambda conn, job: process_delivery(
+            conn, job, accept=boom
+        )
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.acks, [(7, 1)])
         self.assertEqual(self.client.calls, [])
+        self.assertFalse(self.runtime.ingress_blocked)
+
+    def test_unauthorized_device_puback_failure_does_not_stop_runtime(self):
+        def boom(*args, **kwargs):
+            raise UnknownDeviceError("active device not found for device_code")
+
+        def ack_fail(mid, qos):
+            self.client.acks.append((mid, qos))
+            return 4
+
+        self.client.ack = ack_fail
+        runtime_mod.process_delivery = lambda conn, job: process_delivery(
+            conn, job, accept=boom
+        )
+        self.runtime._handle_job(FakeConn(), _job())
+        self.assertEqual(self.client.acks, [(7, 1)])
         self.assertFalse(self.runtime.ingress_blocked)
 
     def test_pre_tx1_rejection_does_not_publish_application_ack(self):

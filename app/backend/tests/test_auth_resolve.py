@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 from sjv_ingest.auth_resolve import (
     AuthResolveError,
+    UnknownDeviceError,
     assert_topic_matches_device,
     resolve_trusted_auth,
 )
@@ -70,34 +71,50 @@ class ResolveTrustedAuthUnitTest(unittest.TestCase):
 
     def test_missing_device(self):
         conn = self._conn([[]])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(UnknownDeviceError):
             resolve_trusted_auth(conn, "missing")
 
     def test_inactive_device_filtered(self):
         # SQL filters status='active'; empty result means inactive/absent.
         conn = self._conn([[]])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(UnknownDeviceError):
             resolve_trusted_auth(conn, "ESP-DISABLED")
 
     def test_missing_ingest_source(self):
         conn = self._conn([[(11,)], []])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(AuthResolveError) as caught:
             resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
 
     def test_ambiguous_device(self):
         conn = self._conn([[(11,), (12,)]])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(AuthResolveError) as caught:
             resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
 
     def test_ambiguous_ingest_source(self):
         conn = self._conn([[(11,)], [(22,), (23,)]])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(AuthResolveError) as caught:
             resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
+
+    def test_invalid_device_id_is_auth_resolve_error(self):
+        conn = self._conn([[(0,)]])
+        with self.assertRaises(AuthResolveError) as caught:
+            resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
+
+    def test_invalid_non_integer_device_id_is_auth_resolve_error(self):
+        conn = self._conn([[("11",)]])
+        with self.assertRaises(AuthResolveError) as caught:
+            resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
 
     def test_missing_mqtt_endpoint(self):
         conn = self._conn([[(11,)], [(22,)], []])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(AuthResolveError) as caught:
             resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
 
     def test_inactive_endpoint_filtered(self):
         conn = self._conn([[(11,)], [(22,)], []])
@@ -108,8 +125,9 @@ class ResolveTrustedAuthUnitTest(unittest.TestCase):
         # Schema uq_ingest_endpoints_code prevents two esp-mqtt rows in PG;
         # resolver still fail-closes if the query ever returned two ids.
         conn = self._conn([[(11,)], [(22,)], [(33,), (34,)]])
-        with self.assertRaises(AuthResolveError):
+        with self.assertRaises(AuthResolveError) as caught:
             resolve_trusted_auth(conn, "ESP-SJV-001")
+        self.assertNotIsInstance(caught.exception, UnknownDeviceError)
 
     def test_empty_device_code(self):
         with self.assertRaises(AuthResolveError):

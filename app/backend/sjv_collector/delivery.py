@@ -14,7 +14,7 @@ from enum import Enum
 
 import psycopg
 
-from sjv_ingest.auth_resolve import AuthResolveError
+from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
 from sjv_ingest.meter_ingress_filter import IngressFailClosedError
 from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
@@ -53,6 +53,7 @@ class DeliveryOutcome(Enum):
     TX1_COMMITTED = "tx1_committed"
     REJECTION_COMMITTED = "rejection_committed"
     R7_ALL_REJECT = "r7_all_reject"
+    UNAUTHORIZED_DEVICE = "unauthorized_device"
     FAIL_CLOSED = "fail_closed"
 
 
@@ -116,6 +117,8 @@ def process_delivery(
             raw=job.raw,
             received_at=job.received_at,
         )
+    except UnknownDeviceError as exc:
+        return _unauthorized_device_delivery(job, exc)
     except CLASSIFIED_PRE_TX1 as exc:
         # Orchestrator writes the rejection and re-raises only after COMMIT.
         try:
@@ -211,7 +214,7 @@ def process_delivery(
         )
         return DeliveryResult(
             outcome=DeliveryOutcome.R7_ALL_REJECT,
-            puback_allowed=False,
+            puback_allowed=evaluated.application_ack is not None,
             accepted=accepted,
             evaluated=evaluated,
         )
@@ -226,6 +229,20 @@ def process_delivery(
         outcome=DeliveryOutcome.TX1_COMMITTED,
         puback_allowed=True,
         accepted=accepted,
+    )
+
+
+def _unauthorized_device_delivery(job: DeliveryJob, exc: UnknownDeviceError) -> DeliveryResult:
+    logger.info(
+        "event=unauthorized_device topic=%s mid=%s error=%s",
+        job.topic,
+        job.mid,
+        type(exc).__name__,
+    )
+    return DeliveryResult(
+        outcome=DeliveryOutcome.UNAUTHORIZED_DEVICE,
+        puback_allowed=True,
+        error=exc,
     )
 
 

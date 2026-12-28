@@ -760,20 +760,49 @@ def test_p10_worker_concurrency(conn):
 
 
 def test_r7_all_reject_no_puback_no_rows(conn):
+    listener, received = start_ack_listener()
     payloads = payload_count(conn)
     rejections = rejection_count(conn)
+    receipts = receipt_count(conn)
     runtime = start_runtime(client_id=f"r7-{RUN}")
     raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=77)).encode("utf-8")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
     try:
         publish(TOPIC, raw, client_id=f"r7-pub-{RUN}")
-        time.sleep(2)
+        wait_until(lambda: len(received) >= 1, timeout=15, message="R7 all-reject Application ACK")
+        wait_until(lambda: bool(acks), timeout=15, message="R7 all-reject PUBACK after Application ACK")
+        body = decode_ack(received[0])
+        results = {row["msg_key"]: row["status"] for row in body["results"]}
+        if results.get(f"{INSTANCE}-17-77") != "unknown_meter":
+            fail(f"R7 all-reject ACK mismatch: {results}")
+        names = [event[0] for event in runtime.events]
+        if "application_ack" not in names or "puback" not in names:
+            fail(f"R7 all-reject missing runtime events: {names}")
+        if names.index("application_ack") > names.index("puback"):
+            fail("R7 all-reject sent PUBACK before Application ACK")
         if payload_count(conn) != payloads:
             fail("R7 all-reject created TX1")
         if rejection_count(conn) != rejections:
             fail("R7 all-reject wrote ingest_rejections")
+        if receipt_count(conn) != receipts:
+            fail("R7 all-reject wrote receipts")
+        if runtime.ingress_blocked:
+            fail("R7 all-reject stopped ingress")
+        publish(TOPIC, raw, client_id=f"r7-pub-repeat-{RUN}")
+        wait_until(lambda: len(received) >= 2, timeout=15, message="R7 all-reject repeated Application ACK")
+        if payload_count(conn) != payloads or rejection_count(conn) != rejections:
+            fail("R7 all-reject redelivery wrote forbidden rows")
+        if receipt_count(conn) != receipts:
+            fail("R7 all-reject redelivery wrote receipts")
+        if runtime.ingress_blocked:
+            fail("R7 all-reject redelivery stopped ingress")
     finally:
+        runtime._client.ack = original_ack
         stop_runtime(runtime)
-    print("PASS R7 all-reject wrote neither TX1 nor ingest_rejections")
+        stop_ack_listener(listener)
+    print("PASS R7 all-reject published unknown_meter ACK, then PUBACK, and wrote no forbidden rows")
 
 
 def test_e3_application_ack_after_tx2(conn):
@@ -971,6 +1000,17 @@ def test_e3_mixed_batch_includes_unknown_meter(conn):
             fail(f"E3 mixed ALLOW ACK mismatch: {results}")
         if results.get(f"{INSTANCE}-17-507") != "unknown_meter":
             fail(f"E3 mixed reject ACK mismatch: {results}")
+        names = [event[0] for event in runtime.events]
+        for required in ("tx1_committed", "puback", "tx2_finished", "application_ack"):
+            if required not in names:
+                fail(f"E3 mixed batch missing runtime event {required}: {names}")
+        if not (
+            names.index("tx1_committed")
+            < names.index("puback")
+            < names.index("tx2_finished")
+            < names.index("application_ack")
+        ):
+            fail(f"E3 mixed batch operation order mismatch: {names}")
     finally:
         stop_runtime(runtime)
         stop_ack_listener(listener)
@@ -980,6 +1020,7 @@ def test_e3_mixed_batch_includes_unknown_meter(conn):
 def test_e3_r7_all_reject_does_not_publish_ack(conn):
     listener, received = start_ack_listener()
     payloads = payload_count(conn)
+    rejections = rejection_count(conn)
     runtime = start_runtime(client_id=f"e3-r7-{RUN}")
     raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=508)).encode("utf-8")
     acks = []
@@ -987,20 +1028,51 @@ def test_e3_r7_all_reject_does_not_publish_ack(conn):
     runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
     try:
         publish(TOPIC, raw, client_id=f"e3-r7-pub-{RUN}")
-        time.sleep(2)
+        wait_until(lambda: len(received) >= 1, timeout=15, message="E3 R7 Application ACK")
+        wait_until(lambda: bool(acks), timeout=15, message="E3 R7 PUBACK after Application ACK")
+        body = decode_ack(received[0])
+        results = {row["msg_key"]: row["status"] for row in body["results"]}
+        if results.get(f"{INSTANCE}-17-508") != "unknown_meter":
+            fail(f"E3 R7 all-reject ACK mismatch: {results}")
+        names = [event[0] for event in runtime.events]
+        if names.index("application_ack") > names.index("puback"):
+            fail("E3 R7 all-reject sent PUBACK before Application ACK")
         if payload_count(conn) != payloads:
             fail("E3 R7 all-reject created TX1")
-        if acks:
-            fail("E3 R7 all-reject produced a PUBACK")
-        if received:
-            fail("E3 R7 all-reject published Application ACK")
+        if rejection_count(conn) != rejections:
+            fail("E3 R7 all-reject wrote ingest_rejections")
         if runtime.ingress_blocked:
             fail("E3 R7 all-reject stopped ingress")
     finally:
         runtime._client.ack = original_ack
         stop_runtime(runtime)
         stop_ack_listener(listener)
-    print("PASS E3 R7 all-reject kept withheld PUBACK and published no Application ACK")
+    print("PASS E3 R7 all-reject published Application ACK before PUBACK")
+
+
+def test_e3_r7_all_reject_publish_failure_withholds_puback(conn):
+    payloads = payload_count(conn)
+    runtime = start_runtime(client_id=f"e3-r7-fail-{RUN}")
+    original_publish = runtime_mod.publish_application_ack
+    runtime_mod.publish_application_ack = lambda *args, **kwargs: False
+    raw = json.dumps(valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=513)).encode("utf-8")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw, client_id=f"e3-r7-fail-pub-{RUN}")
+        time.sleep(2)
+        if acks:
+            fail("E3 R7 publish failure still produced a PUBACK")
+        if payload_count(conn) != payloads:
+            fail("E3 R7 publish failure created TX1")
+        if runtime.ingress_blocked:
+            fail("E3 R7 publish failure stopped ingress")
+    finally:
+        runtime._client.ack = original_ack
+        runtime_mod.publish_application_ack = original_publish
+        stop_runtime(runtime)
+    print("PASS E3 R7 all-reject withheld PUBACK after Application ACK publish failure")
 
 
 def test_e3_pre_tx1_rejection_does_not_publish_ack(conn):
@@ -1537,6 +1609,7 @@ def main():
         test_e3_radio_dedup_acks_duplicate(conn)
         test_e3_mixed_batch_includes_unknown_meter(conn)
         test_e3_r7_all_reject_does_not_publish_ack(conn)
+        test_e3_r7_all_reject_publish_failure_withholds_puback(conn)
         test_e3_pre_tx1_rejection_does_not_publish_ack(conn)
         test_e3_publish_failure_keeps_tx2(conn)
         test_e3_fail_closed_race_can_publish_ack_after_tx2(conn)

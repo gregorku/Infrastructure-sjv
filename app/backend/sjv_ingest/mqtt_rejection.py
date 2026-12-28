@@ -15,7 +15,11 @@ from datetime import date, datetime, timezone
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Json
 
-from sjv_ingest.auth_resolve import ESP_MQTT_ENDPOINT_CODE, AuthResolveError
+from sjv_ingest.auth_resolve import (
+    ESP_MQTT_ENDPOINT_CODE,
+    AuthResolveError,
+    UnknownDeviceError,
+)
 from sjv_ingest.tx import ingest_transaction
 from sjv_ingest.wire_esp import WireParseError
 
@@ -356,6 +360,8 @@ def classify_pre_tx1_mqtt_rejection(
 
     if isinstance(exc, EmptyTelegramsBatchError):
         return "unparseable"
+    if isinstance(exc, UnknownDeviceError):
+        return None
     if isinstance(exc, AuthResolveError):
         return _classify_auth_resolve_error(exc, topic=topic, device_code=device_code)
     return None

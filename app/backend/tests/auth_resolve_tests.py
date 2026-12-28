@@ -13,7 +13,11 @@ import uuid
 
 import psycopg
 
-from sjv_ingest.auth_resolve import AuthResolveError, resolve_trusted_auth
+from sjv_ingest.auth_resolve import (
+    AuthResolveError,
+    UnknownDeviceError,
+    resolve_trusted_auth,
+)
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 RUN = uuid.uuid4().hex[:12]
@@ -143,7 +147,7 @@ def main():
 
         try:
             resolve_trusted_auth(conn, f"t3b-auth-missing-{RUN}")
-        except AuthResolveError:
+        except UnknownDeviceError:
             print("PASS missing device")
         else:
             fail("missing device must fail")
@@ -152,7 +156,7 @@ def main():
         create_device(conn, disabled_code, status="disabled")
         try:
             resolve_trusted_auth(conn, disabled_code)
-        except AuthResolveError:
+        except UnknownDeviceError:
             print("PASS inactive device")
         else:
             fail("inactive device must fail")
@@ -161,6 +165,8 @@ def main():
         create_device(conn, orphan_code)
         try:
             resolve_trusted_auth(conn, orphan_code)
+        except UnknownDeviceError:
+            fail("missing ingest_source must stay a system AuthResolveError")
         except AuthResolveError:
             print("PASS missing ingest_source")
         else:
@@ -184,6 +190,8 @@ def main():
         ensure_esp_mqtt(conn, status="disabled")
         try:
             resolve_trusted_auth(conn, ok_code)
+        except UnknownDeviceError:
+            fail("inactive endpoint must stay a system AuthResolveError")
         except AuthResolveError:
             print("PASS inactive esp-mqtt endpoint")
         else:
