@@ -7,7 +7,7 @@ Související: [data-ingestion.md](data-ingestion.md) · [database-design.md](da
 
 **Změna tohoto kontraktu** vyžaduje výslovné architektonické rozhodnutí a aktualizaci související dokumentace. Bez toho se kontrakt nemění odhadem.
 
-**Aktuální stav kódu (22. 12. 2026):** Alembic head `0032_building_entrances` · IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO. Cesta příjmu končí `raw_telegrams` → `decode_queue`. Decode worker, zápis `meter_readings` a provozní denní uzávěrka jsou NEIMPLEMENTOVÁNO. Schválený kontrakt se tímto zápisem nemění. Stav projektu: [project-state.md](project-state.md).
+**Aktuální stav kódu (28. 12. 2026):** Alembic head zdrojového checkoutu je `0034_provision_role`. Řetěz `0032_building_entrances` → `0033_meter_registry_api` → `0034_provision_role` je lineární. Head živé testovací DB `sjv` na testovacím VPS `sjv-monitoring` je `0034_provision_role` · ověřeno 28. 12. 2026 dotazem na `alembic_version`. Migrace 0034 je provozně aplikovaná pouze na testovací DB, nikoli automaticky na produkci. Historické izolované ověření `0032_building_entrances` zůstává datované 22. 12. 2026. Cesta příjmu končí `raw_telegrams` → `decode_queue`. Decode worker, zápis `meter_readings` a provozní denní uzávěrka jsou NEIMPLEMENTOVÁNO. Migrace 0034 celý sběrný řetězec nedokončuje. Schválený kontrakt se tímto zápisem nemění. Stav projektu: [project-state.md](project-state.md).
 
 **R41 a MQTT:** R41 **nemění** MQTT topics ani envelope. Telemetrie přijímače zůstává na `…/telemetry`; identita položky v DB MUST odpovídat `(ingest_source_id, msg_key_namespace, msg_key, item_index)` (R41/M4). Diagnostika měřidel je oddělená (dekód známých měřidel, R7).
 
@@ -310,14 +310,15 @@ Snapshot ≠ úspěšná záloha. Detail: [backup-strategy.md](backup-strategy.m
 | --- | --- |
 | Interní `contract.py` typy | HOTOVO (knihovna) |
 | ESP wire parser `wire_esp.py` | HOTOVO (knihovna) |
-| Trusted accept / R37 báze | HOTOVO (knihovna + SQL O4-B); collector runtime ve zdrojovém kódu, izolované MQTT testy 19. 12. 2026 PASS, nenasazeno |
-| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish E3 IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 20. 12. 2026 · NENASAZENO |
+| Trusted accept / R37 báze | HOTOVO (knihovna + SQL O4-B); collector runtime ve zdrojovém kódu, izolované MQTT testy 19. 12. 2026 PASS. Dne 28. 12. 2026 byl collector na testovacím VPS nasazený. Úspěšné uložení platných produkčních telegramů zůstává neověřené |
+| Application ACK builder `ack.py` | HOTOVO (pure); MQTT publish E3 IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 20. 12. 2026. Dne 28. 12. 2026 collector na testovacím VPS běžel. Provozní Application ACK platných produkčních telegramů zůstává neověřený |
 | Firmware v repo / produkční fronta | PLÁNOVÁNO (docs); T3S3 CRC publish mimo repo (report) |
 | Denní historie R39 schema M1–M3 | HOTOVO v kódu (`0011`, `d6b219b`); izolované PG IT 19. 12. 2026 PASS; writer enqueue ne |
 | Retence telegramů R39 (36m / poslední za den) | ČÁSTEČNĚ: schváleno 36m; keeper SQL 36m existuje; scheduler chybí; SQL unikáty `raw_telegrams` stále 24m |
 | Zápis `raw_telegrams` z evaluatoru | TX2 zapisuje `raw_telegrams` / `decode_queue` / keeper; izolované schema testy 19. 12. 2026 PASS |
-| MQTT collector runtime | IMPLEMENTOVÁNO v `app/backend/sjv_collector`; izolované MQTT testy včetně E3 PASS 19.–20. 12. 2026; `compose.yml` collector includuje; `deploy.sh` ho nespouští; NASAZENO není |
+| MQTT collector runtime | IMPLEMENTOVÁNO v `app/backend/sjv_collector`; izolované MQTT testy včetně E3 PASS 19.–20. 12. 2026; `compose.yml` collector includuje; `deploy.sh` ho nespouští. Dne 28. 12. 2026 byl collector na testovacím VPS nasazený. Úspěšné uložení platných produkčních telegramů zůstává neověřené |
 | Decode worker a `meter_readings` runtime | NEIMPLEMENTOVÁNO; cesta končí `decode_queue` | |
-| Alembic head kódu | `0032_building_entrances` · IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO 22. 12. 2026 | |
+| Alembic head zdrojového checkoutu | `0034_provision_role`. Řetěz `0032` → `0033` → `0034` je lineární | |
+| Head živé testovací DB | `0034_provision_role` · ověřeno 28. 12. 2026 dotazem na `alembic_version` na testovacím VPS `sjv-monitoring`. Migrace 0034 je provozně aplikovaná pouze na testovací DB, nikoli automaticky na produkci. Migrace 0034 nedokončuje celý sběrný řetězec | |
 
 Aktuální provozní stav projektu: [project-state.md](project-state.md).

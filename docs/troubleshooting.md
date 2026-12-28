@@ -3,7 +3,7 @@
 Evidence problémů a ověřených řešení. Domněnky nejsou potvrzené příčiny.
 Související: [project-state.md](project-state.md) · [operations.md](operations.md) · [backup-strategy.md](backup-strategy.md) · [next-steps.md](next-steps.md)
 
-Aktuální stav 22. 12. 2026: Alembic head kódu `0032_building_entrances` je IZOLOVANĚ OVĚŘENO. Collector je IMPLEMENTOVÁNO · NENASAZENO. Decode worker NEIMPLEMENTOVÁNO. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu. `deploy.sh` collector nespouští. Include v Compose neznamená spuštění.
+Aktuální stav 28. 12. 2026: Alembic head zdrojového checkoutu je `0034_provision_role`. Head živé testovací DB `sjv` na testovacím VPS `sjv-monitoring` je `0034_provision_role` · ověřeno 28. 12. 2026 dotazem na `alembic_version`. Migrace 0034 je provozně aplikovaná pouze na testovací DB, nikoli automaticky na produkci. Historické izolované ověření `0032_building_entrances` zůstává datované 22. 12. 2026. Historická provozní migrace živé testovací DB na `0033_meter_registry_api` zůstává datovaná 26. 12. 2026. Collector je IMPLEMENTOVÁNO a dne 28. 12. 2026 na testovacím VPS NASAZENO. Úspěšné uložení platných produkčních telegramů zůstává neověřené. Decode worker NEIMPLEMENTOVÁNO. Migrace 0034 celý sběrný řetězec nedokončuje. N2, `restic check` a `pgbackrest verify` nejsou obnova celého Restic snapshotu. `deploy.sh` collector nespouští. Include v Compose neznamená spuštění.
 
 ---
 
