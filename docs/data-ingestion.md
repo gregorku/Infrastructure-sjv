@@ -546,6 +546,8 @@ Pravidla:
 - `unknown_meter_sightings` **neslouží** radio unknown evidence; nové plnění z radio ingressu se nezavádí.
 - Pro **povolená** měřidla: původní telegram včetně CRC (po CRC gate) → denní raw keeper 36 měsíců; dešifrované denní hodnoty trvale s carry-forward — [decisions.md](decisions.md) R39.
 - CRC: `evaluate_item` volá `wmbus_crc` před zápisem `raw_telegrams`. Vadný CRC → receipt `crc_error` a R20 `keys.outcome = crc_error`, žádný raw řádek, žádná fronta, žádný denní keeper. Application ACK posílá `invalid`.
+- Běžné odmítnutí měřidla (neznámé, připravené nebo historické) je provozní verdikt allowlistu: položka se neuloží a může dostat Application ACK `unknown_meter`. Collector kvůli tomu nespadne. Systémová chyba allowlistu je jiný stav: databázový lookup selže, vznikne `IngressFailClosedError`, PUBACK se neodešle a collector zůstane fail-closed. To není `unknown_meter`.
+- Při `IngressFailClosedError` collector zapíše bezpečnou diagnostiku původní výjimky z `__cause__`: `cause_present`, `cause_type`, `sqlstate` (jen u `psycopg` a jen pětiznakový SQLSTATE) a `allowlist_phase`. Fáze je jen `allowlist lookup failed` nebo `allowlist locked lookup failed`. Log neobsahuje SQL parametry, W-MBus ID, výrobní čísla, payload, hesla, connection string ani celý traceback původní výjimky. Fail-closed výsledek a ACK/PUBACK pravidla se tím nemění.
 - Fail-closed při výpadku DB allowlistu. Souběh výměny: `FOR SHARE` v TX1 a znovu v TX2.
 - Do `meters` jen import / ruční evidence.
 

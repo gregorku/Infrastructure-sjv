@@ -8,6 +8,7 @@ the live SJV broker.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 import threading
@@ -25,7 +26,7 @@ import sjv_collector.delivery as delivery_mod
 import sjv_collector.runtime as runtime_mod
 from sjv_collector.config import CollectorConfig
 from sjv_collector.db import connect_collector
-from sjv_collector.delivery import rejection_is_durable
+from sjv_collector.delivery import DeliveryJob, process_delivery, rejection_is_durable
 from sjv_collector.mqtt_client import build_client
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
 from sjv_ingest.meter_ingress_filter import IngressFailClosedError
@@ -1477,6 +1478,83 @@ def test_sigterm_inflight_job_redelivers(conn):
     print("PASS SIGTERM left unfinished job unacked and broker redelivered")
 
 
+def test_ingress_fail_closed_logs_safe_cause_diagnostics(conn):
+    secret_id = "27282728"
+    secret_payload = "SECRET_PAYLOAD"
+    secret_url = "postgresql://sjv:secret@db/sjv"
+    cause = psycopg.errors.InsufficientPrivilege(
+        f"permission denied for {secret_id} {secret_payload} {secret_url}"
+    )
+    try:
+        raise cause
+    except psycopg.Error as original:
+        try:
+            raise IngressFailClosedError("allowlist lookup failed") from original
+        except IngressFailClosedError as wrapped:
+            lookup_error = wrapped
+    locked_cause = psycopg.errors.UndefinedFunction("sjv_meter_ingress_lock missing")
+    try:
+        raise locked_cause
+    except psycopg.Error as original:
+        try:
+            raise IngressFailClosedError("allowlist locked lookup failed") from original
+        except IngressFailClosedError as wrapped:
+            locked_error = wrapped
+
+    records = []
+
+    class Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = Capture()
+    logger = logging.getLogger("sjv_collector.delivery")
+    logger.addHandler(handler)
+    previous_level = logger.level
+    logger.setLevel(logging.ERROR)
+    job = DeliveryJob(
+        topic=TOPIC,
+        raw=b'{"v":1}',
+        mid=41,
+        qos=1,
+        received_at=datetime.now(timezone.utc),
+    )
+    try:
+        lookup_result = process_delivery(
+            conn,
+            job,
+            accept=lambda *args, **kwargs: (_ for _ in ()).throw(lookup_error),
+        )
+        locked_result = process_delivery(
+            conn,
+            job,
+            accept=lambda *args, **kwargs: (_ for _ in ()).throw(locked_error),
+        )
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous_level)
+
+    text = "\n".join(records)
+    if lookup_result.outcome.value != "fail_closed" or lookup_result.puback_allowed:
+        fail("lookup fail-closed result changed")
+    if locked_result.outcome.value != "fail_closed" or locked_result.puback_allowed:
+        fail("locked lookup fail-closed result changed")
+    if "cause_type=InsufficientPrivilege" not in text or "sqlstate=42501" not in text:
+        fail("lookup cause type or SQLSTATE was not logged")
+    if "allowlist_phase=allowlist lookup failed" not in text:
+        fail("lookup allowlist phase was not logged")
+    if "cause_type=UndefinedFunction" not in text or "sqlstate=42883" not in text:
+        fail("locked lookup cause type or SQLSTATE was not logged")
+    if "allowlist_phase=allowlist locked lookup failed" not in text:
+        fail("locked lookup allowlist phase was not logged")
+    if "cause_present=True" not in text:
+        fail("cause presence was not logged")
+    for secret in (secret_id, secret_payload, secret_url, "postgresql://"):
+        if secret in text:
+            fail("fail-closed diagnostics leaked a sensitive value")
+    print("PASS IngressFailClosedError logged safe cause diagnostics")
+
+
 def test_fail_closed_stops_ingress_and_skips_next_message(conn):
     payloads = payload_count(conn)
     rejections = rejection_count(conn)
@@ -1599,6 +1677,7 @@ def main():
         test_suback_refused_fails_startup()
         test_full_queue_no_puback_redelivery(conn)
         test_sigterm_inflight_job_redelivers(conn)
+        test_ingress_fail_closed_logs_safe_cause_diagnostics(conn)
         test_fail_closed_stops_ingress_and_skips_next_message(conn)
         test_fail_closed_race_inflight_tx1_skips_puback_but_runs_tx2(conn)
         test_e3_application_ack_after_tx2(conn)

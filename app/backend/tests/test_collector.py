@@ -17,6 +17,7 @@ from sjv_collector.delivery import (
     DeliveryOutcome,
     DeliveryResult,
     device_code_from_topic,
+    ingress_fail_closed_diagnostics,
     process_delivery,
     rejection_is_durable,
 )
@@ -41,6 +42,7 @@ from sjv_ingest.service import IngestRejected
 from sjv_ingest.trusted_esp import TrustedEspAuth
 from sjv_ingest.wire_esp import WireParseError
 
+import psycopg
 import sjv_collector.runtime as runtime_mod
 
 
@@ -207,6 +209,79 @@ class PubackDecisionTests(unittest.TestCase):
         result = process_delivery(FakeConn(durable=True), _job(), accept=boom)
         self.assertEqual(result.outcome, DeliveryOutcome.REJECTION_COMMITTED)
         self.assertTrue(result.puback_allowed)
+
+    def _ingress_fail_closed(self, phase, cause):
+        try:
+            raise cause
+        except Exception as original:
+            try:
+                raise IngressFailClosedError(phase) from original
+            except IngressFailClosedError as wrapped:
+                return wrapped
+
+    def test_ingress_fail_closed_logs_lookup_cause_and_sqlstate(self):
+        secret_id = "27282728"
+        secret_payload = "SECRET_PAYLOAD"
+        secret_url = "postgresql://sjv:secret@db/sjv"
+        cause = psycopg.errors.InsufficientPrivilege(
+            f"permission denied for {secret_id} {secret_payload} {secret_url}"
+        )
+        wrapped = self._ingress_fail_closed("allowlist lookup failed", cause)
+        diag = ingress_fail_closed_diagnostics(wrapped)
+        self.assertTrue(diag["cause_present"])
+        self.assertEqual(diag["cause_type"], "InsufficientPrivilege")
+        self.assertEqual(diag["sqlstate"], "42501")
+        self.assertEqual(diag["allowlist_phase"], "allowlist lookup failed")
+
+        def boom(*args, **kwargs):
+            raise wrapped
+
+        with self.assertLogs("sjv_collector.delivery", level="ERROR") as captured:
+            result = process_delivery(FakeConn(), _job(), accept=boom)
+        text = "\n".join(captured.output)
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
+        self.assertIn("event=fail_closed", text)
+        self.assertIn("cause_present=True", text)
+        self.assertIn("cause_type=InsufficientPrivilege", text)
+        self.assertIn("sqlstate=42501", text)
+        self.assertIn("allowlist_phase=allowlist lookup failed", text)
+        self.assertNotIn(secret_id, text)
+        self.assertNotIn(secret_payload, text)
+        self.assertNotIn(secret_url, text)
+        self.assertNotIn("postgresql://", text)
+
+    def test_ingress_fail_closed_logs_locked_lookup_phase(self):
+        cause = psycopg.errors.UndefinedFunction("function sjv_meter_ingress_lock missing")
+        wrapped = self._ingress_fail_closed("allowlist locked lookup failed", cause)
+        diag = ingress_fail_closed_diagnostics(wrapped)
+        self.assertEqual(diag["cause_type"], "UndefinedFunction")
+        self.assertEqual(diag["sqlstate"], "42883")
+        self.assertEqual(diag["allowlist_phase"], "allowlist locked lookup failed")
+
+        def boom(*args, **kwargs):
+            raise wrapped
+
+        with self.assertLogs("sjv_collector.delivery", level="ERROR") as captured:
+            result = process_delivery(FakeConn(), _job(), accept=boom)
+        text = "\n".join(captured.output)
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
+        self.assertIn("allowlist_phase=allowlist locked lookup failed", text)
+        self.assertNotIn("allowlist lookup failed", text.replace("allowlist locked lookup failed", ""))
+
+    def test_ingress_fail_closed_without_cause_keeps_fail_closed(self):
+        def boom(*args, **kwargs):
+            raise IngressFailClosedError("allowlist lookup failed")
+
+        with self.assertLogs("sjv_collector.delivery", level="ERROR") as captured:
+            result = process_delivery(FakeConn(), _job(), accept=boom)
+        text = "\n".join(captured.output)
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
+        self.assertIn("cause_present=False", text)
+        self.assertIn("cause_type=None", text)
+        self.assertIn("sqlstate=None", text)
 
     def test_fail_closed_errors_withhold_puback(self):
         errors = (

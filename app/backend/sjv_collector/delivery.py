@@ -47,6 +47,13 @@ FAIL_CLOSED = (
     IngestRejected,
     EndpointLimitInvariantError,
 )
+ALLOWLIST_FAIL_CLOSED_PHASES = frozenset(
+    {
+        "allowlist lookup failed",
+        "allowlist locked lookup failed",
+    }
+)
+_SQLSTATE_RE = re.compile(r"^[0-9A-Z]{5}$")
 
 
 class DeliveryOutcome(Enum):
@@ -73,6 +80,58 @@ class DeliveryResult:
     accepted: AcceptedTelegramsDelivery | None = None
     evaluated: EvaluatedTelegramsDelivery | None = None
     error: BaseException | None = None
+
+
+def allowlist_fail_closed_phase(exc: BaseException) -> str | None:
+    """Return a known allowlist phase, never a free-form exception message."""
+
+    message = str(exc)
+    if message in ALLOWLIST_FAIL_CLOSED_PHASES:
+        return message
+    return None
+
+
+def ingress_fail_closed_diagnostics(exc: IngressFailClosedError) -> dict[str, object]:
+    """Safe fields from IngressFailClosedError.__cause__. No SQL, IDs or secrets."""
+
+    cause = exc.__cause__
+    sqlstate = None
+    cause_type = None
+    if cause is not None:
+        cause_type = type(cause).__name__
+        if isinstance(cause, psycopg.Error):
+            raw_state = getattr(cause, "sqlstate", None)
+            if isinstance(raw_state, str) and _SQLSTATE_RE.fullmatch(raw_state):
+                sqlstate = raw_state
+    return {
+        "cause_present": cause is not None,
+        "cause_type": cause_type,
+        "sqlstate": sqlstate,
+        "allowlist_phase": allowlist_fail_closed_phase(exc),
+    }
+
+
+def _log_fail_closed(job: DeliveryJob, exc: BaseException) -> None:
+    if isinstance(exc, IngressFailClosedError):
+        diag = ingress_fail_closed_diagnostics(exc)
+        logger.error(
+            "event=fail_closed topic=%s mid=%s error=%s cause_present=%s "
+            "cause_type=%s sqlstate=%s allowlist_phase=%s",
+            job.topic,
+            job.mid,
+            type(exc).__name__,
+            diag["cause_present"],
+            diag["cause_type"],
+            diag["sqlstate"],
+            diag["allowlist_phase"],
+        )
+        return
+    logger.error(
+        "event=fail_closed topic=%s mid=%s error=%s",
+        job.topic,
+        job.mid,
+        type(exc).__name__,
+    )
 
 
 def device_code_from_topic(topic: str) -> str:
@@ -159,12 +218,7 @@ def process_delivery(
             error=exc,
         )
     except FAIL_CLOSED as exc:
-        logger.error(
-            "event=fail_closed topic=%s mid=%s error=%s",
-            job.topic,
-            job.mid,
-            type(exc).__name__,
-        )
+        _log_fail_closed(job, exc)
         return DeliveryResult(
             outcome=DeliveryOutcome.FAIL_CLOSED,
             puback_allowed=False,
