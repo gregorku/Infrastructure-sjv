@@ -1,18 +1,28 @@
 # Stav implementace podle oblastí
 
-Kontrola 2026-12-27. Tento dokumentační zápis testy, Docker ani PostgreSQL nespouštěl. Níže je aktuální evidence. Historické kontroly 2026-12-26, 2026-12-22, 2026-12-21, 2026-12-20 a 2026-12-16 zůstávají v oddílech níže. Výchozí shrnutí projektu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / NEIMPLEMENTOVÁNO / IZOLOVANĚ OVĚŘENO / PROVOZNĚ OVĚŘENO / NASAZENO / NEOVĚŘENO. Starší zápisy HOTOVO, ČÁSTEČNĚ a IZOLOVANĚ OTESTOVÁNO zůstávají v historických oddílech; v aktuálním stavu znamenají IZOLOVANĚ OVĚŘENO. Izolovaný PASS není provozní ověření ani nasazení.
+Kontrola 2026-12-28. Tento dokumentační zápis testy, Docker ani PostgreSQL nespouštěl. Přebírá doložené výsledky read-only kontroly živé testovací databáze `sjv` na testovacím VPS `sjv-monitoring` z 28. 12. 2026. Níže je aktuální evidence. Historické kontroly 2026-12-27, 2026-12-26, 2026-12-22, 2026-12-21, 2026-12-20 a 2026-12-16 zůstávají v oddílech níže. Výchozí shrnutí projektu: [project-state.md](project-state.md). Datový kontrakt: [data-contract.md](data-contract.md). R39 plán: [data-model-r39-implementation-plan.md](data-model-r39-implementation-plan.md). Prostředí: aktuální VPS `sjv-monitoring` je **testovací** ([R42](decisions.md)). Stavy: IMPLEMENTOVÁNO / NEIMPLEMENTOVÁNO / IZOLOVANĚ OVĚŘENO / PROVOZNĚ OVĚŘENO / NASAZENO / NEOVĚŘENO. Starší zápisy HOTOVO, ČÁSTEČNĚ a IZOLOVANĚ OTESTOVÁNO zůstávají v historických oddílech; v aktuálním stavu znamenají IZOLOVANĚ OVĚŘENO. Izolovaný PASS není provozní ověření ani nasazení.
 
-## Aktuální evidence 2026-12-27
+## Aktuální evidence 2026-12-28
 
 | Položka | Stav |
 | --- | --- |
 | Alembic head kódu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
-| Poslední známý head živé testovací DB | `0033_meter_registry_api` · doloženo 26. 12. 2026. Migrace 0034 na živé DB dosud neproběhla |
-| Role `sjv_provision` | v checkoutu **IMPLEMENTOVÁNO**. Není izolovaně ověřená a není provozně ověřená. Granty: `CONNECT`, `USAGE`, `INSERT`/`SELECT` na `devices` a `ingest_sources`, `SELECT` na `ingest_endpoints` |
+| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace je na testovací DB provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring` |
+| Role `sjv_provision` | na živé testovací DB existuje · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují |
 | Nová instalace PostgreSQL | init čte `POSTGRES_SJV_PROVISION_PASSWORD`. Compose předává `PG_PROVISION_PASSWORD` z runtime `.env`. Existující runtime `.env` musí proměnnou dostat přes `update-env.sh`. Název role je pevně `sjv_provision`; `PG_PROVISION_USER` se nezavádí |
-| Existující DB | migrace 0034 zakládá roli bez hesla. Schválený postup nastavení hesla existující role v projektu není. Init proměnná heslo již existující role nenastaví |
-| Provisioning `esp32-test` | **NEDOKONČENO**. MQTT účet existuje. Databázová registrace, společný `esp-mqtt` a provozní zápisový postup zůstávají otevřené |
+| Existující DB | migrace 0034 zakládá roli bez hesla v SQL. Init proměnná heslo již existující role nenastaví. Na testovací DB je heslo role 28. 12. 2026 nastavené |
+| Společný endpoint `esp-mqtt` | **NEDOKONČENO**. Na živé testovací DB chybí. Vytvoření je samostatná administrativní operace, protože `sjv_provision` má na `ingest_endpoints` pouze SELECT. Migrace 0034 endpoint nezakládá. Schválený provozní postup vytvoření endpointu zůstává otevřený |
+| Provisioning `esp32-test` | **NEDOKONČENO**. MQTT účet je podle `mqtt-users.sh list` enabled. Databázová registrace není dokončena: chybí `devices.code='esp32-test'` i odpovídající `ingest_sources`. MQTT účet spravuje `scripts/mqtt-users.sh`. Zařízení a `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří |
 | Záloha 27. 12. 2026 | lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16`. Úspěšná tvorba snapshotu, ne test obnovy. DR a restore testy zůstávají otevřené |
+
+## Historická evidence 2026-12-27
+
+| Položka | Stav k 27. 12. 2026 |
+| --- | --- |
+| Alembic head kódu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
+| Poslední známý head živé testovací DB | `0033_meter_registry_api` · doloženo 26. 12. 2026. Migrace 0034 tehdy na živé DB ještě neproběhla |
+| Role `sjv_provision` | v checkoutu **IMPLEMENTOVÁNO**. Role tehdy nebyla izolovaně ani provozně ověřená |
+| Provisioning `esp32-test` | **NEDOKONČENO**. MQTT účet existoval. Databázová registrace, společný `esp-mqtt` a provozní zápisový postup zůstávaly otevřené |
 
 ## Historická evidence 2026-12-26
 
@@ -177,7 +187,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | | |
 | --- | --- |
-| Stav | Aktuální evidence headu je na začátku dokumentu: checkout `0034_provision_role`, živá testovací DB `0033_meter_registry_api`. Historicky 20. 12. 2026: **running · healthy**, živá migrace tehdy `0031_ingest_rejections_mqtt_delivery`, v okamžiku K1 91 uživatelských tabulek, při N2 restore testu 92 uživatelských tabulek. `deploy.sh` PostgreSQL nespouští |
+| Stav | Aktuální evidence headu je na začátku dokumentu: checkout i živá testovací DB `0034_provision_role` · ověřeno 28. 12. 2026 na testovacím VPS. Historicky 20. 12. 2026: **running · healthy**, živá migrace tehdy `0031_ingest_rejections_mqtt_delivery`, v okamžiku K1 91 uživatelských tabulek, při N2 restore testu 92 uživatelských tabulek. `deploy.sh` PostgreSQL nespouští |
 | Implementováno | `postgresql/Dockerfile` (PG 19.0 + pgBackRest 2.60.1), `compose/40-postgresql.yml`, role init, checks SQL, one-shot `scripts/restore-test.sh` |
 | Otestováno | Historicky izolovaná záloha/obnova 20. 11. 2026; schema IT 19. 12. 2026. Doložení 20. 12. 2026: stanza `sjv` vytvořena a kontrola úspěšná; WAL archivace úspěšná; pgBackRest full backup `20261220-075833F` a dump v lokální přípravě. `pgbackrest --stanza=sjv --repo=1 verify` **PROVOZNĚ OVĚŘENO**. N2 restore test 20. 12. 2026: fyzická obnova `20261220-120257F`, `pg_amcheck` a logická obnova dumpu **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** |
 | Chybí | PITR na zvolený čas, obnova celého Restic snapshotu, `restore.sh`. `scripts/restore-snapshot-test.sh` v checkoutu je; doložený PASS tohoto běhu v aktuální evidenci není. Full backup obnovitelnost nedokazuje. N2, `restic check` ani `pgbackrest verify` obnovu celého Restic snapshotu neověřují |
@@ -221,7 +231,7 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Soubory | `app/backend/tests/test_application_ack.py`, `ingest_raw_queue_tests.py`, další IT suites v `app/backend/tests/` |
 | Chybí | Nasazený collector a API; decode worker. Collector je ve zdrojovém kódu a izolované MQTT testy včetně E3 prošly. Celý sběrný řetězec není funkční |
 | Další krok | samostatný start collectoru a provozní E2E. Compose definice je připravená, collector není NASAZENO. Neměnit envelope/topic bez [decisions.md](decisions.md). K1 PostgreSQL je doložené 20. 12. 2026 |
-| Závislosti | PostgreSQL schema 0001–0033 |
+| Závislosti | PostgreSQL schema 0001–0034 |
 
 ## 8. Normalizace a ukládání odečtů
 
@@ -342,6 +352,6 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 | Spuštění | Integrační ověření běží na VPS. Cursor testy nespouští. Technicky: `./scripts/test.sh` nebo `--static`; IT: `./app/backend/tests/isolated-schema-test.sh`; MQTT: `./app/backend/tests/isolated-mqtt-collector-test.sh` |
 | Pokrytí | Statika, env, deploy render, dynsec, backup logika, ingest unit v dočasném image, izolované schema IT, izolované MQTT collector testy |
 | Nepokryto | Live Traefik ACME, provozní Mosquitto E2E, ESP HW, rest-server E2E, CI, nasazený collector |
-| Poslední výsledek | Aktuální evidence 27. 12. 2026 je na začátku dokumentu, včetně zálohy a headu checkoutu `0034_provision_role`. Živá testovací DB zůstává `0033_meter_registry_api`. Historicky: 2026-12-26 evidence headu 0033. 2026-12-22 izolované ověření headu `0032_building_entrances`. 2026-12-20 VPS: N2 restore test PASS, run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`. `restic check` PASS, 1116/1116. `pgbackrest --stanza=sjv --repo=1 verify` PASS. Téhož dne E3 izolovaný MQTT harness PASS. 2026-12-19: `test.sh`, schema IT na headu 0031. Viz [project-state.md](project-state.md) |
-| Další krok | Skutečná obnova celého Restic snapshotu do izolovaného prostředí. Záloha 27. 12. 2026 tento restore test nenahrazuje. Potom collector, evidence měřidel a ESP provisioning. Otevřené zůstávají také provozní kontrola migrace 0034, heslo existující role `sjv_provision`, `esp-mqtt` a provisioning `esp32-test`. N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. Testovací PostgreSQL je doložená 20. 12. 2026 |
+| Poslední výsledek | Aktuální evidence 28. 12. 2026 je na začátku dokumentu: živá testovací DB `0034_provision_role`, role `sjv_provision` ověřená na testovacím VPS. Záloha 27. 12. 2026 zůstává poslední doloženou přípravou a snapshotem. Historicky: 2026-12-27 evidence checkoutu 0034 při živé DB 0033. 2026-12-26 evidence headu 0033. 2026-12-22 izolované ověření headu `0032_building_entrances`. 2026-12-20 VPS: N2 restore test PASS, run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`. `restic check` PASS, 1116/1116. `pgbackrest --stanza=sjv --repo=1 verify` PASS. Téhož dne E3 izolovaný MQTT harness PASS. 2026-12-19: `test.sh`, schema IT na headu 0031. Viz [project-state.md](project-state.md) |
+| Další krok | Skutečná obnova celého Restic snapshotu do izolovaného prostředí. Záloha 27. 12. 2026 tento restore test nenahrazuje. Potom collector, evidence měřidel a ESP provisioning. Migrace 0034 a základní ověření role jsou hotové. Otevřené zůstávají vytvoření a ověření `esp-mqtt`, databázová registrace `esp32-test` a provozní ověření kompletní registrace přijímače. N2, `restic check` a `pgbackrest verify` jsou doložené 20. 12. 2026. Testovací PostgreSQL je doložená 20. 12. 2026 |
 | Závislosti | Host `python3`, `shellcheck`; IT potřebuje Docker CLI + daemon |

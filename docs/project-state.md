@@ -1,29 +1,42 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-27. Tento dokumentační zápis testy nespouštěl, Docker nespouštěl, PostgreSQL nespouštěl, backup ani restore nespouštěl a na VPS nic neměnil. Nové připojení k živé databázi tato revize neprovedla. Poslední známá read-only diagnostika živé testovací databáze `sjv` je z 27. 12. 2026 v 12:46:36 +01:00. Historické evidence níže nejsou aktuálním stavem.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-28. Tento dokumentační zápis testy nespouštěl, Docker nespouštěl, PostgreSQL nespouštěl, backup ani restore nespouštěl a na VPS nic neměnil. Nové připojení k živé databázi tato revize neprovedla. Přebírá doložené výsledky read-only kontroly živé testovací databáze `sjv` na testovacím VPS `sjv-monitoring` z 28. 12. 2026. Historické evidence níže nejsou aktuálním stavem.
 
-## Aktuální stav 2026-12-27
+## Aktuální stav 2026-12-28
 
 | Položka | Stav |
 | --- | --- |
-| Správa přijímačů | Schválené [R43](decisions.md). Přijímače jsou zařízení v `devices`, každý má `ingest_sources` typu `device`, MQTT přijímače sdílejí endpoint `esp-mqtt`. Collector identitu jen ověřuje. `sjv_registry` registruje měřidla, ne přijímače |
+| Správa přijímačů | Schválené [R43](decisions.md). Přijímače jsou zařízení v `devices`, každý má `ingest_sources` typu `device`, MQTT přijímače sdílejí endpoint `esp-mqtt`. Collector identitu jen ověřuje a zařízení ani endpoint nevytváří. `sjv_registry` registruje měřidla, ne přijímače |
 | Trvalá identita přístrojů | Schválené [R44](decisions.md). Identita měřidla a přijímače zůstává trvale. Připravené měřidlo má `status = active` a dosud nemá žádnou instalaci. Aktivní měřidlo má `status = active` a otevřenou instalaci, i když už dříve instalaci mělo. Historické má `status = retired`, nebo `status = active`, již bylo instalováno a nyní nemá otevřenou instalaci. NULL nebo neplatný `status` se do těchto kategorií nezařadí. Denní historie spotřeby zůstává podle R39. Ostatní provozní a technická data mají vlastní cyklickou retenci. R39 se nemění. Administrativní operace vyřazení a pohledy evidence **NEIMPLEMENTOVÁNO** |
 | Webová administrace přijímačů | **NEIMPLEMENTOVÁNO**. Patří do etapy D. Není registrací měřidel |
 | Alembic head checkoutu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
-| Poslední známý head živé testovací DB | `0033_meter_registry_api` · doloženo 26. 12. 2026. Migrace 0034 na živé DB dosud neproběhla |
-| Role `sjv_provision` | v checkoutu **IMPLEMENTOVÁNO** jako rozšíření databázového modelu oprávnění a provisioningové vrstvy, ne jako nové měřicí tabulky. Není izolovaně ani provozně ověřená. Nová instalace zakládá roli s heslem z `POSTGRES_SJV_PROVISION_PASSWORD`. Existující DB dostane roli migrací 0034 bez hesla. `PG_PROVISION_PASSWORD` a Compose heslo již inicializované role nezmění. Schválený postup nastavení hesla existující role chybí |
-| Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Databázová registrace: ruční, provozní SQL postup **otevřený**. Role `sjv_provision` sama provisioning `esp32-test` nedokončuje. `device_credentials` současný resolver nečte |
-| MQTT účet `esp32-test` | vytvořen přes `mqtt-users.sh`. Přijímač publikuje na `sjv/v1/dev/esp32-test/telegrams` |
-| Poslední známá diagnostika živé DB `sjv` | 27. 12. 2026 v 12:46:36 +01:00: `devices` 0 řádků, `ingest_sources` 0 řádků, `ingest_endpoints` 0 řádků. V tom okamžiku nebyl registrován žádný přijímač ani společný endpoint `esp-mqtt`. Jde o poslední známý stav, nikoli o potvrzení stavu v okamžiku pozdějšího čtení této dokumentace |
-| PostgreSQL registrace `esp32-test` | MQTT účet existuje. V diagnostice 27. 12. 2026 v 12:46:36 +01:00 neměl databázovou registraci: chyběly odpovídající `devices`, `ingest_sources` i společný endpoint `esp-mqtt` |
-| Collector a `esp32-test` | při chybějící databázové registraci se zprávy odmítají `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Platnost tohoto závěru po diagnostice 12:46:36 +01:00 tato revize znovu neověřovala |
+| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace `0034_provision_role` je na testovací DB `sjv` provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring` |
+| Role `sjv_provision` | na živé testovací DB existuje · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Ověřené atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení jako `sjv_provision` bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují. Role zapisuje `devices` a `ingest_sources` a společný `esp-mqtt` nezakládá |
+| Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Společný endpoint musí vzniknout oprávněnou administrativní cestou; schválený provozní postup jeho vytvoření zůstává otevřený. Zařízení a jeho `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří. Provozní SQL postup registrace zařízení zůstává otevřený. `device_credentials` současný resolver nečte |
+| MQTT účet `esp32-test` | podle `mqtt-users.sh list` enabled. Přijímač publikuje na `sjv/v1/dev/esp32-test/telegrams` |
+| Společný endpoint `esp-mqtt` | na živé testovací DB 28. 12. 2026 chybí. Vytvoření je samostatná administrativní operace, protože `sjv_provision` má na `ingest_endpoints` pouze SELECT. Migrace 0034 endpoint nezakládá |
+| PostgreSQL registrace `esp32-test` | **NEDOKONČENO**. MQTT účet je enabled. Chybí `devices.code='esp32-test'` i odpovídající `ingest_sources` |
+| Collector a `esp32-test` | při chybějící databázové registraci collector zprávy odmítá `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Kompletní registrace přijímače 28. 12. 2026 provozně ověřená není |
 | Firmware druhého přijímače | LILYGO T3S3 + SX1262: `manufacturer_filter_mode: pass_all`, `manufacturer_allowlist: []`. `pass_all` propouští CRC-validní rámce a prázdný allowlist v tomto režimu výrobce neomezuje. Aktualizace firmware registrační chybu neřeší |
-| Další krok sběru | dokončit ruční databázovou registraci přijímače. Samotný MQTT účet, role `sjv_provision` v checkoutu ani `pass_all` nestačí. Provisioning `esp32-test` není dokončen. Společný endpoint `esp-mqtt` vyžaduje samostatné ověření |
+| Další krok sběru | vytvořit společný endpoint `esp-mqtt` oprávněnou administrativní cestou a dokončit databázovou registraci `esp32-test` rolí `sjv_provision`. Samotný MQTT účet, existence role ani `pass_all` nestačí. Provozní ověření kompletní registrace přijímače zůstává otevřené |
 | Záloha 27. 12. 2026 | lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` · úspěšná tvorba snapshotu a evidence identity. Není to test obnovy a neuzavírá DR testy. Detail: [backup-strategy.md](backup-strategy.md#provozní-evidence-27-12-2026) |
 
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **NEIMPLEMENTOVÁNO** · **IZOLOVANĚ OVĚŘENO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO** · **NEOVĚŘENO**. Starší zápisy mohou používat **IZOLOVANĚ OTESTOVÁNO**; v aktuálním stavu to znamená **IZOLOVANĚ OVĚŘENO**. Izolovaný PASS není provozní ověření ani nasazení. Existence kódu nebo testovacího souboru není důkaz úspěšného testu.
 
 Aktuální VPS `sjv-monitoring` je výhradně testovací prostředí. Není to budoucí produkční server. Platí etapy A–D: dokončit datovou část na testu, čistá reinstalace, samostatný provozní VPS, web až potom. Testovací data se do produkce nepřenášejí.
+
+## Historická evidence 2026-12-27
+
+Tento oddíl popisuje stav zapsaný 27. 12. 2026. Není aktuálním stavem. Tehdejší dokumentační revize nové připojení k živé databázi neprovedla. Poslední tehdy známá read-only diagnostika živé testovací databáze `sjv` byla z 27. 12. 2026 v 12:46:36 +01:00.
+
+| Položka | Stav k 27. 12. 2026 |
+| --- | --- |
+| Alembic head checkoutu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
+| Poslední známý head živé testovací DB | `0033_meter_registry_api` · doloženo 26. 12. 2026. Migrace 0034 tehdy na živé DB ještě neproběhla |
+| Role `sjv_provision` | v checkoutu **IMPLEMENTOVÁNO**. Role tehdy nebyla izolovaně ani provozně ověřená a živá DB ji v tomto zápisu ještě neměla |
+| Poslední známá diagnostika živé DB `sjv` | 27. 12. 2026 v 12:46:36 +01:00: `devices` 0 řádků, `ingest_sources` 0 řádků, `ingest_endpoints` 0 řádků. V tom okamžiku nebyl registrován žádný přijímač ani společný endpoint `esp-mqtt` |
+| PostgreSQL registrace `esp32-test` | MQTT účet existoval. V diagnostice 27. 12. 2026 v 12:46:36 +01:00 neměl databázovou registraci: chyběly odpovídající `devices`, `ingest_sources` i společný endpoint `esp-mqtt` |
+| Záloha 27. 12. 2026 | lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` |
 
 ## Historická evidence 2026-12-26
 

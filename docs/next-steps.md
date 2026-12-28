@@ -38,9 +38,9 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 
 ## E2.2.9 — Migrace 0034
 
-- **Stav:** v checkoutu **IMPLEMENTOVÁNO**. Není izolovaně ověřená a není provozně ověřená. Poslední známý head živé testovací DB zůstává `0033_meter_registry_api`. Migrace 0034 na živé DB dosud neproběhla.
+- **Stav:** migrace 0034 a základní ověření role **HOTOVO** · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Živá testovací DB `sjv` je na `0034_provision_role`. Výsledná revize byla ověřena dotazem na `alembic_version`. Role `sjv_provision` existuje. Ověřené atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují. Ověření se týká testovacího VPS `sjv-monitoring`.
 - **Hotovo v kódu:** `0034_provision_role`, role `sjv_provision`. Compose předává `POSTGRES_SJV_PROVISION_PASSWORD` z `PG_PROVISION_PASSWORD`. `.env.example` obsahuje `PG_PROVISION_PASSWORD`. Init kontrola proměnnou ověřuje.
-- **Není:** migrace 0034 na živé DB; schválený postup nastavení hesla existující role; provozní kontrola migrace 0034; dokončený provisioning `esp32-test`; samostatně ověřený společný endpoint `esp-mqtt`. `PG_PROVISION_PASSWORD` v runtime `.env` heslo již inicializované role nemění.
+- **Není:** vytvoření a ověření společného endpointu `esp-mqtt` **NEHOTOVO**; databázová registrace `esp32-test` **NEHOTOVO**; provozní ověření kompletní registrace přijímače **NEHOTOVO**. Endpoint na živé testovací DB chybí. Jeho vytvoření je samostatná administrativní operace, protože `sjv_provision` má na `ingest_endpoints` pouze SELECT. Migrace 0034 endpoint nezakládá. MQTT účet `esp32-test` je podle `mqtt-users.sh list` enabled; chybí `devices.code='esp32-test'` i odpovídající `ingest_sources`. `PG_PROVISION_PASSWORD` v runtime `.env` heslo již inicializované role nemění. Schválený provozní postup vytvoření endpointu zůstává otevřený.
 
 ## E2.2.7 — Migrace 0032
 
@@ -84,7 +84,7 @@ Marker `current`, snapshot ID ani `last-restorable` **neznamenají** ověřenou 
 Jediné aktuální pořadí etapy A:
 
 1. **Registrace měřidel** — aplikační funkce a databázová oprávnění izolovaně ověřené; provozní CLI, import a provozní registrace otevřené.
-2. **Migrace 0034 a provisioning přijímače** — schválení bezpečného postupu nastavení hesla existující role; provozní kontrola migrace 0034; ověření endpointu `esp-mqtt`; provisioning `esp32-test`. Head checkoutu je `0034_provision_role`. Živá testovací DB zůstává `0033_meter_registry_api`.
+2. **Migrace 0034 a provisioning přijímače** — migrace 0034 a základní ověření role **HOTOVO** 28. 12. 2026 na testovacím VPS. Head checkoutu i živé testovací DB je `0034_provision_role`. Role `sjv_provision` existuje, heslo je nastaveno a přihlášení bylo ověřeno. Dál: vytvoření a ověření endpointu `esp-mqtt` **NEHOTOVO**; databázová registrace `esp32-test` **NEHOTOVO**; provozní ověření kompletní registrace přijímače **NEHOTOVO**. MQTT účet spravuje `scripts/mqtt-users.sh`. Společný endpoint musí vzniknout oprávněnou administrativní cestou. Zařízení a `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří.
 3. **Decode worker a důvěryhodný čas `device_boots`** — souběžně. Decode worker: **NEIMPLEMENTOVÁNO** jako runtime.
 4. **Denní historie**.
 5. **Údržba a retence**.
@@ -170,7 +170,7 @@ K1 start, migrace testovací PostgreSQL na `0031`, healthy PostgreSQL, stanza `s
 
 - Historicky sjednoceno na head `0007_source_time_uint` + PostgreSQL 19.0 (R33).
 - **Historický head pracovního stromu 2026-12-15:** `0018_close_meter_day_select` (R31); kotva main bez R31: `d6b219b` / `0011`.
-- **Aktuální head podle migračního řetězce:** `0034_provision_role`. Poslední známý head živé testovací DB: `0033_meter_registry_api`. Migrace 0034 na živé DB dosud neproběhla. Historický head 22. 12. 2026 byl `0032_building_entrances`. Historický head 19.–20. 12. 2026 byl `0031_ingest_rejections_mqtt_delivery`.
+- **Aktuální head podle migračního řetězce:** `0034_provision_role`. Živá testovací DB: `0034_provision_role` · ověřeno 28. 12. 2026 dotazem na `alembic_version` na testovacím VPS. Historicky 27. 12. 2026 zůstával poslední známý živý head `0033_meter_registry_api`. Historický head 22. 12. 2026 byl `0032_building_entrances`. Historický head 19.–20. 12. 2026 byl `0031_ingest_rejections_mqtt_delivery`.
 - Záznam: [session-log.md](session-log.md).
 
 **Trvalé ověřovací pravidlo (po každé nové migraci / změně PG pinu):**  
