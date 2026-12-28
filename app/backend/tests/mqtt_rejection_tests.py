@@ -1467,7 +1467,11 @@ def test_r7_and_tx2_do_not_write_rejections(conn, ctx):
     if rejection_count(conn) != before:
         fail("TX2 crc_error wrote ingest_rejections")
 
-    good = format_b_frame(ALLOW_ID)
+    good = format_b_frame(
+        ALLOW_ID,
+        acc=23,
+        payload=bytes((0x90, 23)),
+    )
     first_raw = json.dumps(valid_body(good.hex(), seq=23)).encode("utf-8")
     assert_tx2_fixture_matches_implementation(
         conn, ctx, ctx["received"], expect_too_old=False
