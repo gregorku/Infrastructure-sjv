@@ -309,6 +309,58 @@ class MeterIngressFilterTests(unittest.TestCase):
             ["9f3c51a07be2d410-17-5"],
         )
 
+    def test_missing_msg_key_isolates_without_database_lookup(self):
+        from sjv_ingest.contract import Item
+        from sjv_ingest.meter_ingress_filter import partition_items_for_ingress
+
+        class BoomConn:
+            def execute(self, *args, **kwargs):
+                raise RuntimeError("database must not be queried for isolation")
+
+        class AllowConn:
+            def execute(self, sql, params=None):
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("TST", "04806798"):
+                            return (1, "active", True)
+                        return None
+
+                return Result()
+
+        allow_frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
+            "04806798"
+        )
+        isolated = Item(
+            index=0,
+            original=allow_frame,
+            message_kind="raw_wmbus",
+            msg_key=None,
+        )
+        stats = AggregatedRejectStats()
+        allowed, rejected = partition_items_for_ingress(BoomConn(), (isolated,), stats)
+        self.assertEqual(allowed, ())
+        self.assertEqual(rejected, ())
+        self.assertEqual(stats.isolated, 1)
+        self.assertEqual(stats.total_rejected, 0)
+
+        mixed = (
+            isolated,
+            Item(
+                index=1,
+                original=allow_frame,
+                message_kind="raw_wmbus",
+                msg_key="9f3c51a07be2d410-17-2",
+            ),
+        )
+        mixed_stats = AggregatedRejectStats()
+        mixed_allowed, mixed_rejected = partition_items_for_ingress(
+            AllowConn(), mixed, mixed_stats
+        )
+        self.assertEqual(len(mixed_allowed), 1)
+        self.assertEqual(mixed_allowed[0].msg_key, "9f3c51a07be2d410-17-2")
+        self.assertEqual(mixed_rejected, ())
+        self.assertEqual(mixed_stats.isolated, 1)
+
     def test_reject_ack_terminates_without_new_wire_status(self):
         rejected = (
             RejectedIngressItem(

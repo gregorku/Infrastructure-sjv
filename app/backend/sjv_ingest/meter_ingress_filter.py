@@ -406,20 +406,16 @@ def partition_items_for_ingress(
     allowed: list[Item] = []
     rejected: list[RejectedIngressItem] = []
     for item in items:
+        if not has_canonical_esp_msg_key(item.msg_key):
+            if stats is not None:
+                stats.record_isolated()
+            continue
         if item.message_kind != "raw_wmbus":
-            if not has_canonical_esp_msg_key(item.msg_key):
-                if stats is not None:
-                    stats.record_isolated()
-                continue
             allowed.append(item)
             continue
         verdict = gate_frame_before_ingest(
             conn, frame_bytes_from_item(item), stats, locked=locked
         )
-        if not has_canonical_esp_msg_key(item.msg_key):
-            if stats is not None:
-                stats.record_isolated()
-            continue
         if verdict.allowed:
             allowed.append(item)
             continue
