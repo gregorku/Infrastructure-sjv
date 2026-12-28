@@ -1610,13 +1610,19 @@ def test_sigterm_inflight_job_redelivers(conn):
     before = payload_count(conn)
     runtime = start_runtime(client_id=f"term-{RUN}", worker_count=1, queue_size=2)
     hold = threading.Event()
+    process_delivery_entered = threading.Event()
+    process_delivery_finished = threading.Event()
     original = runtime_mod.process_delivery
     acks = []
 
     def slow(conn_worker, job, **kwargs):
+        process_delivery_entered.set()
         if not hold.wait(40):
             fail("SIGTERM hold was not released")
-        return original(conn_worker, job, **kwargs)
+        try:
+            return original(conn_worker, job, **kwargs)
+        finally:
+            process_delivery_finished.set()
 
     runtime_mod.process_delivery = slow
     original_ack = runtime._client.ack
@@ -1625,7 +1631,14 @@ def test_sigterm_inflight_job_redelivers(conn):
     stopper = None
     try:
         publish(TOPIC, raw, client_id=f"term-pub-{RUN}")
-        wait_until(lambda: runtime.max_inflight >= 1, message="SIGTERM inflight")
+        wait_until(
+            process_delivery_entered.is_set,
+            message="SIGTERM process_delivery entered",
+        )
+        if payload_count(conn) != before:
+            fail("SIGTERM TX1 committed before process_delivery hold")
+        if acks:
+            fail("SIGTERM PUBACKed before TX1 completed")
         stopper = threading.Thread(target=runtime.stop, name="sigterm-stop")
         stopper.start()
         stopper.join(timeout=25)
@@ -1633,10 +1646,24 @@ def test_sigterm_inflight_job_redelivers(conn):
             fail("SIGTERM stop path did not finish within the bounded wait")
         if acks:
             fail("SIGTERM path PUBACKed an unfinished job")
+        if payload_count(conn) != before:
+            fail("SIGTERM TX1 committed while process_delivery was held")
         hold.set()
+        wait_until(
+            process_delivery_finished.is_set,
+            timeout=10,
+            message="SIGTERM old worker finished",
+        )
         wait_until(lambda: not runtime._has_inflight(), timeout=10, message="SIGTERM job release")
         if acks:
             fail("unfinished job received PUBACK after shutdown disconnect")
+        wait_until(
+            lambda: payload_count(conn) >= before + 1,
+            timeout=10,
+            message="SIGTERM first TX1",
+        )
+        if acks:
+            fail("SIGTERM PUBACKed before redelivery")
     finally:
         hold.set()
         runtime_mod.process_delivery = original

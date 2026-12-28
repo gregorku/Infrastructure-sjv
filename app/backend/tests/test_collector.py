@@ -61,7 +61,7 @@ from sjv_ingest.orchestrator import (
 from sjv_ingest.service import IngestRejected
 from sjv_ingest.telegram_persist import _load_meter
 from sjv_ingest.trusted_esp import TrustedEspAuth
-from sjv_ingest.wire_esp import WireParseError
+from sjv_ingest.wire_esp import WireParseError, stored_telegrams_payload
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 import psycopg
@@ -518,6 +518,38 @@ class PubackDecisionTests(unittest.TestCase):
 
         auth = TrustedEspAuth(device_id=1, ingest_source_id=2, endpoint_id=3)
         parsed = SimpleNamespace(items=allowed_items, received_at=RECEIVED)
+        race_raw = json.dumps(
+            {
+                "v": 1,
+                "tx": {
+                    "instance": "9f3c51a07be2d410",
+                    "boot": 17,
+                    "uptime_ms": 1,
+                    "at": "2026-12-19T16:00:00Z",
+                },
+                "items": [
+                    {
+                        "msg_key": msg_key,
+                        "fmt": "A",
+                        "crc": True,
+                        "frame": frame.hex(),
+                        "rssi": -80,
+                    }
+                    for msg_key in race_msg_keys
+                ],
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        stored_calls = []
+
+        def tracking_stored(raw, keep_indexes, *, parsed_item_count):
+            stored_calls.append((raw, tuple(keep_indexes), parsed_item_count))
+            return stored_telegrams_payload(
+                raw,
+                keep_indexes,
+                parsed_item_count=parsed_item_count,
+            )
+
         with (
             patch("sjv_ingest.orchestrator.assert_topic_matches_device"),
             patch("sjv_ingest.orchestrator.resolve_trusted_auth", return_value=auth),
@@ -532,6 +564,10 @@ class PubackDecisionTests(unittest.TestCase):
                 return_value=(allowed_items, ()),
             ),
             patch(
+                "sjv_ingest.orchestrator.stored_telegrams_payload",
+                side_effect=tracking_stored,
+            ),
+            patch(
                 "sjv_ingest.orchestrator.trusted_esp_accept",
                 side_effect=reject_next_allowed_item,
             ),
@@ -541,13 +577,21 @@ class PubackDecisionTests(unittest.TestCase):
                     FakeConn(),
                     topic=TOPIC,
                     device_code="ESP-SJV-001",
-                    raw=RAW,
+                    raw=race_raw,
                     received_at=RECEIVED,
                 )
         self.assertEqual(len(accept_calls), 3)
         self.assertEqual(accept_calls[0], race_msg_keys)
         self.assertEqual(accept_calls[1], race_msg_keys[1:])
         self.assertEqual(accept_calls[2], race_msg_keys[2:])
+        self.assertEqual(len(stored_calls), 3)
+        self.assertEqual(
+            [call[1] for call in stored_calls],
+            [(0, 1, 2, 3), (1, 2, 3), (2, 3)],
+        )
+        for stored_raw, _indexes, parsed_item_count in stored_calls:
+            self.assertEqual(stored_raw, race_raw)
+            self.assertEqual(parsed_item_count, 4)
         race_exc = race_ctx.exception
         self.assertEqual(
             str(race_exc),
