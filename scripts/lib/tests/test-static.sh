@@ -1156,12 +1156,14 @@ static_collector_helper_properties() {
         || static_collector_helper_fail "docker_build_collector does not refuse arguments" || return 1
     printf '%s\n' "${up_body}" | grep -q 'accepts no arguments' \
         || static_collector_helper_fail "docker_compose_up_collector does not refuse arguments" || return 1
-    printf '%s\n' "${build_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' \
-        && static_collector_helper_fail "docker_build_collector forwards caller arguments" || true
-    printf '%s\n' "${build_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' && return 1
-    printf '%s\n' "${up_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' \
-        && static_collector_helper_fail "docker_compose_up_collector forwards caller arguments" || true
-    printf '%s\n' "${up_body}" | grep -Eq '\$[@*]|\$\{?[0-9]' && return 1
+    if printf '%s\n' "${build_body}" | grep -Eq '\$[@*]|\$\{?[0-9]'; then
+        static_collector_helper_fail "docker_build_collector forwards caller arguments"
+        return 1
+    fi
+    if printf '%s\n' "${up_body}" | grep -Eq '\$[@*]|\$\{?[0-9]'; then
+        static_collector_helper_fail "docker_compose_up_collector forwards caller arguments"
+        return 1
+    fi
     printf '%s\n' "${build_body}" | grep -q -- '--project-name "${STACK_NAME}"' \
         || static_collector_helper_fail "build helper does not pin STACK_NAME" || return 1
     printf '%s\n' "${up_body}" | grep -q -- '--project-name "${STACK_NAME}"' \
@@ -1182,12 +1184,14 @@ static_collector_helper_properties() {
         || static_collector_helper_fail "build helper does not build sjv-collector" || return 1
     printf '%s\n' "${up_body}" | grep -q 'up -d --no-deps sjv-collector' \
         || static_collector_helper_fail "start helper does not use up -d --no-deps sjv-collector" || return 1
-    printf '%s\n' "${build_body}" | grep -q 'up -d' \
-        && static_collector_helper_fail "build helper starts a container" || true
-    printf '%s\n' "${build_body}" | grep -q 'up -d' && return 1
-    printf '%s\n' "${up_body}" | grep -q 'build sjv-collector' \
-        && static_collector_helper_fail "start helper builds the image" || true
-    printf '%s\n' "${up_body}" | grep -q 'build sjv-collector' && return 1
+    if printf '%s\n' "${build_body}" | grep -q 'up -d'; then
+        static_collector_helper_fail "build helper starts a container"
+        return 1
+    fi
+    if printf '%s\n' "${up_body}" | grep -q 'build sjv-collector'; then
+        static_collector_helper_fail "start helper builds the image"
+        return 1
+    fi
     printf '%s\n' "${build_body}" | grep -q 'Test mode refuses collector Docker operations' \
         || printf '%s\n' "${build_body}" | grep -q 'docker_collector_refuse_test_mode' \
         || static_collector_helper_fail "build helper does not refuse test mode" || return 1
@@ -1211,17 +1215,20 @@ static_collector_helper_properties() {
         || static_collector_helper_fail "compose assertion does not check image sjv-collector:local" || return 1
     printf '%s\n' "${assert_body}" | grep -q '${STACK_DIR}' \
         || static_collector_helper_fail "compose assertion does not check the runtime STACK_DIR context" || return 1
-    printf '%s\n' "${deps_body}" | grep -q 'docker restart' \
-        && static_collector_helper_fail "dependency helper restarts a container" || true
-    printf '%s\n' "${deps_body}" | grep -q 'docker restart' && return 1
-    printf '%s\n' "${deps_body}" | grep -q 'compose' \
-        && static_collector_helper_fail "dependency helper starts Compose services" || true
-    printf '%s\n' "${deps_body}" | grep -q 'compose' && return 1
+    if printf '%s\n' "${deps_body}" | grep -q 'docker restart'; then
+        static_collector_helper_fail "dependency helper restarts a container"
+        return 1
+    fi
+    if printf '%s\n' "${deps_body}" | grep -q 'compose'; then
+        static_collector_helper_fail "dependency helper starts Compose services"
+        return 1
+    fi
     awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'up) ;;' \
         || static_collector_helper_fail "general compose helper is not limited to up" || return 1
-    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'build)' \
-        && static_collector_helper_fail "general compose helper allows build" || true
-    awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'build)' && return 1
+    if awk '/^docker_compose\(\)/,/^}/' "${file}" | grep -q 'build)'; then
+        static_collector_helper_fail "general compose helper allows build"
+        return 1
+    fi
     return 0
 }
 
