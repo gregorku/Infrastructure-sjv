@@ -15,6 +15,7 @@ import psycopg
 
 from sjv_ingest.auth_resolve import (
     AuthResolveError,
+    InactiveDeviceError,
     UnknownDeviceError,
     resolve_trusted_auth,
 )
@@ -156,10 +157,27 @@ def main():
         create_device(conn, disabled_code, status="disabled")
         try:
             resolve_trusted_auth(conn, disabled_code)
+        except InactiveDeviceError as exc:
+            if exc.status != "disabled":
+                fail(f"disabled device status mismatch: {exc.status!r}")
+            print("PASS disabled device")
         except UnknownDeviceError:
-            print("PASS inactive device")
+            fail("disabled device must not be UnknownDeviceError")
         else:
-            fail("inactive device must fail")
+            fail("disabled device must fail")
+
+        revoked_code = f"t3b-auth-revoked-{RUN}"
+        create_device(conn, revoked_code, status="revoked")
+        try:
+            resolve_trusted_auth(conn, revoked_code)
+        except InactiveDeviceError as exc:
+            if exc.status != "revoked":
+                fail(f"revoked device status mismatch: {exc.status!r}")
+            print("PASS revoked device")
+        except UnknownDeviceError:
+            fail("revoked device must not be UnknownDeviceError")
+        else:
+            fail("revoked device must fail")
 
         orphan_code = f"t3b-auth-no-source-{RUN}"
         create_device(conn, orphan_code)

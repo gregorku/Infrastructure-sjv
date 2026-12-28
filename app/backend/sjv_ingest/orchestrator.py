@@ -22,6 +22,7 @@ from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.contract import Item
 from sjv_ingest.auth_resolve import (
     AuthResolveError,
+    InactiveDeviceError,
     UnknownDeviceError,
     assert_topic_matches_device,
     resolve_trusted_auth,
@@ -170,6 +171,16 @@ def classify_telegrams_delivery(
     except EndpointLimitInvariantError:
         raise
     except UnknownDeviceError:
+        raise
+    except InactiveDeviceError as exc:
+        persist_pre_tx1_mqtt_rejection(
+            conn,
+            topic=topic,
+            device_code=device_code,
+            raw=raw,
+            received_at=received_at,
+            exc=exc,
+        )
         raise
     except (
         AuthResolveError,

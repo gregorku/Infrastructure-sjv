@@ -18,6 +18,7 @@ from psycopg.types.json import Json
 from sjv_ingest.auth_resolve import (
     ESP_MQTT_ENDPOINT_CODE,
     AuthResolveError,
+    InactiveDeviceError,
     UnknownDeviceError,
 )
 from sjv_ingest.tx import ingest_transaction
@@ -362,6 +363,8 @@ def classify_pre_tx1_mqtt_rejection(
         return "unparseable"
     if isinstance(exc, UnknownDeviceError):
         return None
+    if isinstance(exc, InactiveDeviceError):
+        return "auth_failed"
     if isinstance(exc, AuthResolveError):
         return _classify_auth_resolve_error(exc, topic=topic, device_code=device_code)
     return None

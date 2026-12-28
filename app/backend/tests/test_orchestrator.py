@@ -8,7 +8,7 @@ from datetime import date, datetime, timezone
 from unittest.mock import MagicMock, call, patch, sentinel
 
 from sjv_ingest.ack import AckResult, ApplicationAck
-from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
+from sjv_ingest.auth_resolve import AuthResolveError, InactiveDeviceError, UnknownDeviceError
 from sjv_ingest.contract import Item, SourceTime
 from sjv_ingest.evaluator import EvaluationResult
 from sjv_ingest.meter_ingress_filter import (
@@ -301,6 +301,98 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
         mock_parse.assert_not_called()
         mock_tx1.assert_not_called()
         mock_reject.assert_not_called()
+
+    def test_inactive_device_writes_classified_rejection(self):
+        conn = MagicMock()
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                side_effect=InactiveDeviceError(
+                    "disabled device is not allowed for device_code",
+                    status="disabled",
+                ),
+            ),
+            patch("sjv_ingest.orchestrator.parse_esp_telegrams_payload") as mock_parse,
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            _patch_rejection_writer() as mock_reject,
+        ):
+            with self.assertRaises(InactiveDeviceError):
+                accept_telegrams_delivery(
+                    conn,
+                    topic=TOPIC,
+                    device_code=DEVICE,
+                    raw=_payload(_valid_body()),
+                    received_at=RECEIVED,
+                )
+        mock_parse.assert_not_called()
+        mock_tx1.assert_not_called()
+        mock_reject.assert_called_once()
+
+    def test_revoked_device_writes_classified_rejection(self):
+        conn = MagicMock()
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                side_effect=InactiveDeviceError(
+                    "revoked device is not allowed for device_code",
+                    status="revoked",
+                ),
+            ),
+            patch("sjv_ingest.orchestrator.parse_esp_telegrams_payload") as mock_parse,
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            _patch_rejection_writer() as mock_reject,
+        ):
+            with self.assertRaises(InactiveDeviceError):
+                accept_telegrams_delivery(
+                    conn,
+                    topic=TOPIC,
+                    device_code=DEVICE,
+                    raw=_payload(_valid_body()),
+                    received_at=RECEIVED,
+                )
+        mock_parse.assert_not_called()
+        mock_tx1.assert_not_called()
+        mock_reject.assert_called_once()
+
+    def test_inactive_device_persist_failure_does_not_start_tx1(self):
+        conn = MagicMock()
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                side_effect=InactiveDeviceError(
+                    "disabled device is not allowed for device_code",
+                    status="disabled",
+                ),
+            ),
+            patch("sjv_ingest.orchestrator.parse_esp_telegrams_payload") as mock_parse,
+            patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+            patch(
+                "sjv_ingest.orchestrator.persist_pre_tx1_mqtt_rejection",
+                side_effect=RuntimeError("rejection write failed"),
+            ),
+        ):
+            with self.assertRaises(RuntimeError):
+                accept_telegrams_delivery(
+                    conn,
+                    topic=TOPIC,
+                    device_code=DEVICE,
+                    raw=_payload(_valid_body()),
+                    received_at=RECEIVED,
+                )
+        mock_parse.assert_not_called()
+        mock_tx1.assert_not_called()
 
     def test_missing_source_still_writes_classified_rejection(self):
         conn = MagicMock()

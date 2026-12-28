@@ -31,7 +31,7 @@ from sjv_collector.mqtt_client import (
     suback_grants_qos1,
 )
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
-from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
+from sjv_ingest.auth_resolve import AuthResolveError, InactiveDeviceError, UnknownDeviceError
 from sjv_ingest.contract import Item
 from sjv_ingest.meter_ingress_filter import (
     INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
@@ -239,13 +239,50 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertEqual(accept_calls, ["ESP-SJV-001"])
         self.assertEqual(conn.queries, [])
 
-    def test_inactive_device_is_unauthorized_without_rejection_verify(self):
+    def test_disabled_device_requires_durable_auth_failed_rejection(self):
         def boom(*args, **kwargs):
-            raise UnknownDeviceError("active device not found for device_code")
+            raise InactiveDeviceError(
+                "disabled device is not allowed for device_code",
+                status="disabled",
+            )
 
-        result = process_delivery(FakeConn(), _job(), accept=boom)
-        self.assertEqual(result.outcome, DeliveryOutcome.UNAUTHORIZED_DEVICE)
-        self.assertTrue(result.puback_allowed)
+        allowed = process_delivery(FakeConn(durable=True), _job(), accept=boom)
+        denied = process_delivery(FakeConn(durable=False), _job(), accept=boom)
+        self.assertEqual(allowed.outcome, DeliveryOutcome.REJECTION_COMMITTED)
+        self.assertTrue(allowed.puback_allowed)
+        self.assertIsNone(allowed.evaluated)
+        self.assertEqual(denied.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(denied.puback_allowed)
+
+    def test_revoked_device_requires_durable_auth_failed_rejection(self):
+        def boom(*args, **kwargs):
+            raise InactiveDeviceError(
+                "revoked device is not allowed for device_code",
+                status="revoked",
+            )
+
+        allowed = process_delivery(FakeConn(durable=True), _job(), accept=boom)
+        denied = process_delivery(FakeConn(durable=False), _job(), accept=boom)
+        self.assertEqual(allowed.outcome, DeliveryOutcome.REJECTION_COMMITTED)
+        self.assertTrue(allowed.puback_allowed)
+        self.assertIsNone(allowed.evaluated)
+        self.assertEqual(denied.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(denied.puback_allowed)
+
+    def test_inactive_device_verify_error_is_fail_closed(self):
+        def boom(*args, **kwargs):
+            raise InactiveDeviceError(
+                "disabled device is not allowed for device_code",
+                status="disabled",
+            )
+
+        result = process_delivery(
+            FakeConn(error=RuntimeError("rejection verify failed")),
+            _job(),
+            accept=boom,
+        )
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
 
     def test_missing_source_remains_classified_system_error(self):
         def boom(*args, **kwargs):

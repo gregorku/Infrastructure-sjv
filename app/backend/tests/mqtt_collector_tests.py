@@ -25,6 +25,7 @@ from paho.mqtt.enums import MQTTProtocolVersion
 
 import sjv_collector.delivery as delivery_mod
 import sjv_collector.runtime as runtime_mod
+import sjv_ingest.orchestrator as orchestrator_mod
 from sjv_collector.config import CollectorConfig
 from sjv_collector.db import connect_collector
 from sjv_collector.delivery import DeliveryJob, process_delivery, rejection_is_durable
@@ -1878,20 +1879,39 @@ def _wait_ingress_idle(runtime, timeout=10):
 
 
 def test_unauthorized_receiver_does_not_enter_main_queue(conn):
-    runtime = start_runtime(client_id=f"unauth-{RUN}")
+    unknown_topic = "sjv/v1/dev/unknown-receiver/telegrams"
     raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=601)).encode("utf-8")
+    digest = mqtt_delivery_sha256(unknown_topic, raw)
+    before_payloads = payload_count(conn)
+    before_rejections = rejection_count(conn, digest)
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"unauth-{RUN}")
     try:
         publish(
-            "sjv/v1/dev/unknown-receiver/telegrams",
+            unknown_topic,
             raw,
             client_id=f"unauth-pub-{RUN}",
+        )
+        wait_until(
+            lambda: any(event[0] == "puback" for event in runtime.events),
+            timeout=10,
+            message="unknown receiver PUBACK",
         )
         _wait_ingress_idle(runtime)
         if runtime.jobs.qsize() != 0:
             fail("unauthorized receiver entered runtime.jobs")
+        if rejection_count(conn, digest) != before_rejections:
+            fail("unknown receiver wrote ingest_rejections")
+        if payload_count(conn) != before_payloads:
+            fail("unknown receiver created ingest_payloads")
+        if received:
+            fail("unknown receiver published Application ACK")
+        if any(event[0] == "application_ack" for event in runtime.events):
+            fail("unknown receiver recorded Application ACK")
     finally:
         stop_runtime(runtime)
-    print("PASS unauthorized receiver stayed off runtime.jobs")
+        stop_ack_listener(listener)
+    print("PASS unknown receiver stayed off runtime.jobs without rejection")
 
 
 def test_unknown_meter_does_not_enter_main_queue(conn):
@@ -1964,19 +1984,173 @@ def test_noncanonical_msg_key_does_not_enter_main_queue(conn):
     print("PASS noncanonical msg_key stayed off runtime.jobs")
 
 
-def test_disabled_receiver_does_not_enter_main_queue(conn):
+def _assert_inactive_receiver_audit(
+    conn, runtime, received, digest, raw, before_payloads, before_items, label
+):
+    wait_until(
+        lambda: rejection_count(conn, digest) == 1,
+        timeout=10,
+        message=f"{label} auth_failed rejection",
+    )
+    wait_until(
+        lambda: any(event[0] == "puback" for event in runtime.events),
+        timeout=10,
+        message=f"{label} PUBACK",
+    )
+    _wait_ingress_idle(runtime)
+    if runtime.jobs.qsize() != 0:
+        fail(f"{label} receiver entered runtime.jobs")
+    row = bootstrap(
+        conn,
+        """
+        SELECT reason, payload_id, detail
+        FROM ingest_rejections
+        WHERE detail->>'delivery_sha256' = %s
+        """,
+        (digest,),
+    ).fetchone()
+    if row is None or row[0] != "auth_failed":
+        fail(f"{label} receiver must write auth_failed: {row!r}")
+    if row[1] is not None:
+        fail(f"{label} rejection stored payload_id")
+    detail = row[2]
+    blob = json.dumps(detail)
+    frame_hex = format_b_frame(ALLOW_ID).hex()
+    if raw.decode("latin1") in blob or raw.hex() in blob:
+        fail(f"{label} rejection stored original payload")
+    if ALLOW_ID in blob or frame_hex in blob:
+        fail(f"{label} rejection stored telegram content")
+    extra = set(detail) - {
+        "delivery_sha256",
+        "size_bytes",
+        "device_code",
+        "endpoint_code",
+    }
+    if extra:
+        fail(f"{label} rejection stored unexpected detail keys {sorted(extra)}")
+    if payload_count(conn) != before_payloads:
+        fail(f"{label} receiver created ingest_payloads")
+    if conn.execute("SELECT count(*) FROM ingest_payload_items").fetchone()[0] != before_items:
+        fail(f"{label} receiver created ingest_payload_items")
+    if received:
+        fail(f"{label} receiver published Application ACK")
+    if any(event[0] == "application_ack" for event in runtime.events):
+        fail(f"{label} receiver recorded Application ACK")
+
+
+def test_disabled_receiver_writes_auth_failed_without_payload(conn):
     bootstrap(conn, "UPDATE devices SET status = 'disabled' WHERE code = %s", (DEVICE,))
-    runtime = start_runtime(client_id=f"disabled-{RUN}")
     raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=607)).encode("utf-8")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before_payloads = payload_count(conn)
+    before_items = conn.execute("SELECT count(*) FROM ingest_payload_items").fetchone()[0]
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"disabled-{RUN}")
     try:
         publish(TOPIC, raw, client_id=f"disabled-pub-{RUN}")
-        _wait_ingress_idle(runtime)
-        if runtime.jobs.qsize() != 0:
-            fail("disabled receiver entered runtime.jobs")
+        _assert_inactive_receiver_audit(
+            conn,
+            runtime,
+            received,
+            digest,
+            raw,
+            before_payloads,
+            before_items,
+            "disabled",
+        )
     finally:
         stop_runtime(runtime)
+        stop_ack_listener(listener)
         bootstrap(conn, "UPDATE devices SET status = 'active' WHERE code = %s", (DEVICE,))
-    print("PASS disabled receiver stayed off runtime.jobs")
+    print("PASS disabled receiver wrote auth_failed without payload or Application ACK")
+
+
+def test_revoked_receiver_writes_auth_failed_without_payload(conn):
+    bootstrap(conn, "UPDATE devices SET status = 'revoked' WHERE code = %s", (DEVICE,))
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=608)).encode("utf-8")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before_payloads = payload_count(conn)
+    before_items = conn.execute("SELECT count(*) FROM ingest_payload_items").fetchone()[0]
+    listener, received = start_ack_listener()
+    runtime = start_runtime(client_id=f"revoked-{RUN}")
+    try:
+        publish(TOPIC, raw, client_id=f"revoked-pub-{RUN}")
+        _assert_inactive_receiver_audit(
+            conn,
+            runtime,
+            received,
+            digest,
+            raw,
+            before_payloads,
+            before_items,
+            "revoked",
+        )
+    finally:
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+        bootstrap(conn, "UPDATE devices SET status = 'active' WHERE code = %s", (DEVICE,))
+    print("PASS revoked receiver wrote auth_failed without payload or Application ACK")
+
+
+def test_inactive_receiver_write_failure_fail_closed(conn):
+    bootstrap(conn, "UPDATE devices SET status = 'disabled' WHERE code = %s", (DEVICE,))
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=609)).encode("utf-8")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    original = orchestrator_mod.persist_pre_tx1_mqtt_rejection
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("rejection write failed")
+
+    orchestrator_mod.persist_pre_tx1_mqtt_rejection = boom
+    runtime = start_runtime(client_id=f"inact-write-{RUN}")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw, client_id=f"inact-write-pub-{RUN}")
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="inactive write FAIL_CLOSED")
+        if acks:
+            fail("inactive receiver write failure produced a PUBACK")
+        if rejection_count(conn, digest) != 0:
+            fail("inactive receiver write failure stored a rejection")
+        if not runtime.ingress_blocked:
+            fail("inactive receiver write failure did not stop ingress")
+    finally:
+        orchestrator_mod.persist_pre_tx1_mqtt_rejection = original
+        stop_runtime(runtime)
+        bootstrap(conn, "UPDATE devices SET status = 'active' WHERE code = %s", (DEVICE,))
+    print("PASS inactive receiver write failure stayed FAIL_CLOSED without PUBACK")
+
+
+def test_inactive_receiver_verify_failure_fail_closed(conn):
+    bootstrap(conn, "UPDATE devices SET status = 'disabled' WHERE code = %s", (DEVICE,))
+    raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=610)).encode("utf-8")
+    digest = mqtt_delivery_sha256(TOPIC, raw)
+    before = rejection_count(conn, digest)
+    original = delivery_mod.rejection_is_durable
+
+    def boom(*args, **kwargs):
+        raise psycopg.OperationalError("rejection verify failed")
+
+    delivery_mod.rejection_is_durable = boom
+    runtime = start_runtime(client_id=f"inact-verify-{RUN}")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    try:
+        publish(TOPIC, raw, client_id=f"inact-verify-pub-{RUN}")
+        wait_until(
+            lambda: rejection_count(conn, digest) == before + 1,
+            message="inactive verify rejection row",
+        )
+        wait_until(lambda: runtime.ingress_blocked, timeout=10, message="inactive verify FAIL_CLOSED")
+        if acks:
+            fail("inactive receiver verify failure produced a PUBACK")
+    finally:
+        delivery_mod.rejection_is_durable = original
+        stop_runtime(runtime)
+        bootstrap(conn, "UPDATE devices SET status = 'active' WHERE code = %s", (DEVICE,))
+    print("PASS inactive receiver verify failure stayed FAIL_CLOSED without PUBACK")
 
 
 def _seed_blocked_meter(conn, wmbus_id, *, status, meter_key, close_installation):
@@ -2115,7 +2289,10 @@ def main():
         test_mixed_batch_allowed_item_uses_main_queue(conn)
         test_missing_msg_key_does_not_enter_main_queue(conn)
         test_noncanonical_msg_key_does_not_enter_main_queue(conn)
-        test_disabled_receiver_does_not_enter_main_queue(conn)
+        test_disabled_receiver_writes_auth_failed_without_payload(conn)
+        test_revoked_receiver_writes_auth_failed_without_payload(conn)
+        test_inactive_receiver_write_failure_fail_closed(conn)
+        test_inactive_receiver_verify_failure_fail_closed(conn)
         test_historical_meter_does_not_enter_main_queue(conn)
         test_retired_meter_does_not_enter_main_queue(conn)
         test_rejected_meter_creates_no_ingest_payload(conn)

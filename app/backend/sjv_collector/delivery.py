@@ -14,7 +14,7 @@ from enum import Enum
 
 import psycopg
 
-from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
+from sjv_ingest.auth_resolve import AuthResolveError, InactiveDeviceError, UnknownDeviceError
 from sjv_ingest.meter_ingress_filter import (
     INGRESS_FAIL_CLOSED_REASON_CODES,
     INGRESS_FAIL_CLOSED_UNCLASSIFIED,
@@ -216,7 +216,10 @@ def _classify_exception_result(
 ) -> DeliveryResult:
     if isinstance(exc, UnknownDeviceError):
         return _unauthorized_device_delivery(job, exc)
-    if isinstance(exc, CLASSIFIED_PRE_TX1):
+    # Known disabled/revoked receivers are InactiveDeviceError, a classified
+    # AuthResolveError. Completely unknown receivers stay UnknownDeviceError
+    # and write no ingest_rejections row.
+    if isinstance(exc, InactiveDeviceError) or isinstance(exc, CLASSIFIED_PRE_TX1):
         # Orchestrator writes the rejection and re-raises only after COMMIT.
         try:
             durable = rejection_is_durable(conn, job.topic, job.raw, job.received_at)

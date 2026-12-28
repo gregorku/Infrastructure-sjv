@@ -20,11 +20,27 @@ class AuthResolveError(ValueError):
 
 
 class UnknownDeviceError(AuthResolveError):
-    """Authenticated MQTT client has no active ``devices`` row.
+    """Authenticated MQTT client has no ``devices`` row for ``device_code``.
 
-    Missing and inactive receivers are ordinary unauthorized deliveries.
-    Duplicate active devices and invalid returned ids stay ``AuthResolveError``.
+    Completely unknown receivers stay ordinary unauthorized deliveries.
+    Known ``disabled`` or ``revoked`` receivers are ``InactiveDeviceError``.
+    Duplicate devices and invalid returned ids stay ``AuthResolveError``.
     """
+
+
+INACTIVE_DEVICE_STATUSES = frozenset({"disabled", "revoked"})
+
+
+class InactiveDeviceError(AuthResolveError):
+    """Known receiver exists but is disabled or revoked.
+
+    ``status`` is the ``devices.status`` that blocked ingest. This is not
+    ``UnknownDeviceError`` and is not an endpoint-status error.
+    """
+
+    def __init__(self, message: str, *, status: str):
+        super().__init__(message)
+        self.status = status
 
 
 def assert_topic_matches_device(topic: str, device_code: str) -> str:
@@ -51,33 +67,21 @@ def resolve_trusted_auth(conn, device_code: str) -> TrustedEspAuth:
     """Load TrustedEspAuth for an authenticated active device_code.
 
     Requires:
-    - exactly one active ``devices`` row with ``code = device_code``;
+    - exactly one ``devices`` row with ``code = device_code`` and
+      ``status = 'active'``. A missing row is ``UnknownDeviceError``. A known
+      ``disabled`` or ``revoked`` row is ``InactiveDeviceError``;
     - exactly one ``ingest_sources`` row with ``kind = 'device'`` for that device
       (``ingest_sources`` has no status column in the current schema);
     - exactly one active MQTT ``ingest_endpoints`` row with ``code = 'esp-mqtt'``.
 
     Missing or ambiguous bindings fail closed. No inserts or repairs.
+    Receiver status is distinct from endpoint status and from a database error.
     """
 
     if not isinstance(device_code, str) or not device_code:
         raise AuthResolveError("device_code must be a non-empty string")
 
-    device_id = _exactly_one_id(
-        conn.execute(
-            """
-            SELECT id
-            FROM devices
-            WHERE code = %s
-              AND status = 'active'
-            ORDER BY id
-            LIMIT 2
-            """,
-            (device_code,),
-        ).fetchall(),
-        missing="active device not found for device_code",
-        ambiguous="ambiguous active device for device_code",
-        missing_error=UnknownDeviceError,
-    )
+    device_id = _active_device_id(conn, device_code)
 
     ingest_source_id = _exactly_one_id(
         conn.execute(
@@ -117,6 +121,38 @@ def resolve_trusted_auth(conn, device_code: str) -> TrustedEspAuth:
         ingest_source_id=ingest_source_id,
         endpoint_id=endpoint_id,
     )
+
+
+def _active_device_id(conn, device_code: str) -> int:
+    """Return the unique active device id, distinguishing missing and inactive."""
+
+    rows = conn.execute(
+        """
+        SELECT id, status
+        FROM devices
+        WHERE code = %s
+        ORDER BY id
+        LIMIT 2
+        """,
+        (device_code,),
+    ).fetchall()
+    if not rows:
+        raise UnknownDeviceError("device not found for device_code")
+    if len(rows) > 1:
+        raise AuthResolveError("ambiguous device for device_code")
+    device_id, status = rows[0][0], rows[0][1]
+    if not isinstance(device_id, int) or isinstance(device_id, bool) or device_id <= 0:
+        raise AuthResolveError("device id is not a positive integer")
+    if not isinstance(status, str):
+        raise AuthResolveError("device status is not a string")
+    if status == "active":
+        return device_id
+    if status in INACTIVE_DEVICE_STATUSES:
+        raise InactiveDeviceError(
+            f"{status} device is not allowed for device_code",
+            status=status,
+        )
+    raise AuthResolveError("device status is not allowed for device_code")
 
 
 def _exactly_one_id(

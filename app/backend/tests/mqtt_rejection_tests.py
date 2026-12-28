@@ -37,7 +37,7 @@ from sjv_ingest.orchestrator import (
 )
 from sjv_ingest.recovery import recover_month
 from sjv_ingest.restore import load_envelope
-from sjv_ingest.auth_resolve import AuthResolveError
+from sjv_ingest.auth_resolve import AuthResolveError, InactiveDeviceError, UnknownDeviceError
 from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
@@ -354,6 +354,7 @@ def seed(conn):
     source_id = ensure_device_source(conn, DEVICE, device_id)
     ensure_device(conn, OTHER_DEVICE, status="active")
     ensure_device(conn, f"ESP-REJ-OFF-{RUN}", status="disabled")
+    ensure_device(conn, f"ESP-REJ-REV-{RUN}", status="revoked")
     bootstrap(
         conn,
         "INSERT INTO users (email, display_name, password_hash, status) "
@@ -423,6 +424,7 @@ def assert_seed_identities(conn, device_id, source_id):
         (DEVICE, "active"),
         (OTHER_DEVICE, "active"),
         (f"ESP-REJ-OFF-{RUN}", "disabled"),
+        (f"ESP-REJ-REV-{RUN}", "revoked"),
     )
     for code, status in expected:
         rows = bootstrap(
@@ -868,7 +870,14 @@ def test_orchestrator_classifications(conn, ctx):
             json.dumps(valid_body(format_b_frame(ALLOW_ID).hex())).encode("utf-8"),
             f"sjv/v1/dev/ESP-REJ-OFF-{RUN}/telegrams",
             f"ESP-REJ-OFF-{RUN}",
-            AuthResolveError,
+            InactiveDeviceError,
+            "auth_failed",
+        ),
+        (
+            json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=2)).encode("utf-8"),
+            f"sjv/v1/dev/ESP-REJ-REV-{RUN}/telegrams",
+            f"ESP-REJ-REV-{RUN}",
+            InactiveDeviceError,
             "auth_failed",
         ),
     ]
@@ -882,14 +891,17 @@ def test_orchestrator_classifications(conn, ctx):
                 raw=raw,
                 received_at=datetime.now(timezone.utc),
             )
-        except error_type:
-            pass
+        except error_type as exc:
+            if error_type is InactiveDeviceError and isinstance(exc, UnknownDeviceError):
+                fail("known inactive receiver was classified as UnknownDeviceError")
         else:
             fail(f"expected {error_type.__name__} for {reason}")
         row = load_detail(conn, digest)
         if row is None or row[0] != reason:
             fail(f"expected rejection {reason} for {topic!r}, got {row!r}")
         assert_safe_detail(row[5], raw)
+        if row[2] is not None:
+            fail("classified rejection stored payload_id")
 
     ensure_esp_mqtt(conn, status="disabled")
     raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=9)).encode("utf-8")
@@ -1636,6 +1648,7 @@ def test_unknown_inactive_mismatch_and_missing_source(conn, ctx):
     unknown_topic = f"sjv/v1/dev/{unknown}/telegrams"
     raw = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=31)).encode("utf-8")
     digest = mqtt_delivery_sha256(unknown_topic, raw)
+    before_payloads = payload_count(conn)
     try:
         accept_telegrams_delivery(
             conn,
@@ -1644,15 +1657,17 @@ def test_unknown_inactive_mismatch_and_missing_source(conn, ctx):
             raw=raw,
             received_at=datetime.now(timezone.utc),
         )
-    except AuthResolveError:
+    except UnknownDeviceError:
         pass
+    except AuthResolveError:
+        fail("unknown device must stay UnknownDeviceError")
     else:
         fail("unknown device must fail")
     row = load_detail(conn, digest)
-    if row is None or row[0] != "auth_failed":
-        fail(f"unknown device must write auth_failed: {row!r}")
-    if row[6] is not None or row[8] is not None:
-        fail(f"unknown device must keep device/source FK NULL: {row!r}")
+    if row is not None:
+        fail(f"unknown device must not write ingest_rejections: {row!r}")
+    if payload_count(conn) != before_payloads:
+        fail("unknown device created ingest_payloads")
 
     mismatch_raw = json.dumps(
         valid_body(format_b_frame(ALLOW_ID).hex(), seq=32)
@@ -1692,6 +1707,9 @@ def test_unknown_inactive_mismatch_and_missing_source(conn, ctx):
     inactive_id = bootstrap(
         conn, "SELECT id FROM devices WHERE code = %s", (inactive,)
     ).fetchone()[0]
+    before_payloads = payload_count(conn)
+    before_items = conn.execute("SELECT count(*) FROM ingest_payload_items").fetchone()[0]
+    before_raw = conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0]
     try:
         accept_telegrams_delivery(
             conn,
@@ -1700,15 +1718,64 @@ def test_unknown_inactive_mismatch_and_missing_source(conn, ctx):
             raw=inactive_raw,
             received_at=datetime.now(timezone.utc),
         )
-    except AuthResolveError:
-        pass
+    except InactiveDeviceError as exc:
+        if exc.status != "disabled":
+            fail(f"disabled device status mismatch: {exc.status!r}")
+    except UnknownDeviceError:
+        fail("disabled device must not be UnknownDeviceError")
     else:
-        fail("inactive device must fail")
+        fail("disabled device must fail")
     row = load_detail(conn, digest)
     if row is None or row[0] != "auth_failed":
-        fail(f"inactive device must write auth_failed: {row!r}")
+        fail(f"disabled device must write auth_failed: {row!r}")
+    assert_safe_detail(row[5], inactive_raw)
+    blob = json.dumps(row[5])
+    frame_hex = format_b_frame(ALLOW_ID).hex()
+    if ALLOW_ID in blob or frame_hex in blob or "crc" in blob.lower():
+        fail("disabled rejection detail stored telegram content")
+    if row[2] is not None:
+        fail("disabled rejection stored payload_id")
     if row[6] not in (None, inactive_id):
-        fail(f"inactive device FK must be NULL or the found device: {row!r}")
+        fail(f"disabled device FK must be NULL or the found device: {row!r}")
+    if payload_count(conn) != before_payloads:
+        fail("disabled device created ingest_payloads")
+    if conn.execute("SELECT count(*) FROM ingest_payload_items").fetchone()[0] != before_items:
+        fail("disabled device created ingest_payload_items")
+    if conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0] != before_raw:
+        fail("disabled device created raw_telegrams")
+
+    revoked = f"ESP-REJ-REV-{RUN}"
+    revoked_topic = f"sjv/v1/dev/{revoked}/telegrams"
+    revoked_raw = json.dumps(
+        valid_body(format_b_frame(ALLOW_ID).hex(), seq=35)
+    ).encode("utf-8")
+    digest = mqtt_delivery_sha256(revoked_topic, revoked_raw)
+    revoked_id = bootstrap(
+        conn, "SELECT id FROM devices WHERE code = %s", (revoked,)
+    ).fetchone()[0]
+    try:
+        accept_telegrams_delivery(
+            conn,
+            topic=revoked_topic,
+            device_code=revoked,
+            raw=revoked_raw,
+            received_at=datetime.now(timezone.utc),
+        )
+    except InactiveDeviceError as exc:
+        if exc.status != "revoked":
+            fail(f"revoked device status mismatch: {exc.status!r}")
+    except UnknownDeviceError:
+        fail("revoked device must not be UnknownDeviceError")
+    else:
+        fail("revoked device must fail")
+    row = load_detail(conn, digest)
+    if row is None or row[0] != "auth_failed":
+        fail(f"revoked device must write auth_failed: {row!r}")
+    assert_safe_detail(row[5], revoked_raw)
+    if row[6] not in (None, revoked_id):
+        fail(f"revoked device FK must be NULL or the found device: {row!r}")
+    if payload_count(conn) != before_payloads:
+        fail("revoked device created ingest_payloads")
 
     orphan = f"ESP-NOSOURCE-{RUN}"
     ensure_device(conn, orphan, status="active")
@@ -1739,7 +1806,7 @@ def test_unknown_inactive_mismatch_and_missing_source(conn, ctx):
         fail(f"missing ingest_source must keep source FK NULL: {row!r}")
     if row[6] not in (None, orphan_id):
         fail(f"missing ingest_source device FK must be unique or NULL: {row!r}")
-    print("PASS unknown/mismatch/inactive/missing-source identity rules")
+    print("PASS unknown/mismatch/disabled/revoked/missing-source identity rules")
 
 
 def test_ambiguous_bindings_write_null_fk(conn):

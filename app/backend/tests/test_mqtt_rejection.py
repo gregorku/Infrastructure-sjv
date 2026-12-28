@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 
 from psycopg.errors import UniqueViolation
 
-from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
+from sjv_ingest.auth_resolve import AuthResolveError, InactiveDeviceError, UnknownDeviceError
 from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
     MqttRejectionError,
@@ -106,12 +106,36 @@ class ClassificationTests(unittest.TestCase):
             "auth_failed",
         )
         self.assertTrue(issubclass(UnknownDeviceError, AuthResolveError))
+        self.assertTrue(issubclass(InactiveDeviceError, AuthResolveError))
+        self.assertFalse(issubclass(InactiveDeviceError, UnknownDeviceError))
         self.assertIsNone(
             classify_pre_tx1_mqtt_rejection(
-                UnknownDeviceError("active device not found for device_code"),
+                UnknownDeviceError("device not found for device_code"),
                 topic=TOPIC,
                 device_code="ESP-SJV-001",
             )
+        )
+        self.assertEqual(
+            classify_pre_tx1_mqtt_rejection(
+                InactiveDeviceError(
+                    "disabled device is not allowed for device_code",
+                    status="disabled",
+                ),
+                topic=TOPIC,
+                device_code="ESP-SJV-001",
+            ),
+            "auth_failed",
+        )
+        self.assertEqual(
+            classify_pre_tx1_mqtt_rejection(
+                InactiveDeviceError(
+                    "revoked device is not allowed for device_code",
+                    status="revoked",
+                ),
+                topic=TOPIC,
+                device_code="ESP-SJV-001",
+            ),
+            "auth_failed",
         )
 
     def test_missing_endpoint_is_endpoint_disabled(self):
