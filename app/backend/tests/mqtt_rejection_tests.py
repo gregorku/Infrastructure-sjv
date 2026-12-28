@@ -1305,9 +1305,23 @@ def test_safe_mqtt_envelope_after_ingress_filter(conn, ctx):
         received_at=received,
     )
     first_repeat_eval = evaluate_accepted_telegrams_delivery(conn, first_repeat)
+    stored_repeat_items = _item_frames(
+        conn, first_repeat.payload_id, first_repeat.payload_partition_month
+    )
+    keys_by_index = {row[0]: row[1] for row in stored_repeat_items}
     first_repeat_status = {
-        row.msg_key: row.receipt_status for row in first_repeat_eval.evaluations
+        keys_by_index[row.item_index]: row.receipt_status
+        for row in first_repeat_eval.evaluations
     }
+    if (
+        len(stored_repeat_items) != 1
+        or stored_repeat_items[0][0] != 0
+        or stored_repeat_items[0][1] != f"{INSTANCE}-17-902"
+    ):
+        fail(
+            "redelivery after ingress filter must keep one stored item "
+            f"item_index=0 msg_key={INSTANCE}-17-902: {stored_repeat_items!r}"
+        )
     if first_repeat_status.get(f"{INSTANCE}-17-902") != "duplicate_delivery":
         fail(f"redelivery must keep R20 duplicate rules: {first_repeat_status!r}")
     repeat_payload = _stored_payload(
