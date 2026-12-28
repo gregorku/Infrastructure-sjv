@@ -123,11 +123,13 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 
 ## Ruční registrace přijímače
 
-Webové rozhraní zatím neexistuje. Před jeho vytvořením se přijímač registruje ručně ve dvou samostatných operacích. Podrobnosti rozhodnutí: [R43](decisions.md).
+Webové rozhraní zatím neexistuje. Před jeho vytvořením se přijímač registruje ručně. [R43](decisions.md) odděluje MQTT účet a PostgreSQL registraci. Tento oddíl PostgreSQL část dál dělí na společný endpoint, registraci zařízení, kontrolu databázového stavu a přímé ověření resolveru. Tento dokumentační zápis registraci, Docker, MQTT ani databázi nespouštěl. Přebírá doložené výsledky z 28. 12. 2026 na testovacím VPS `sjv-monitoring`.
 
 ### A. MQTT účet
 
-Používá se existující `./scripts/mqtt-users.sh`. Skript spravuje Mosquitto Dynamic Security, vytvoří MQTT účet a odpovídající oprávnění role `esp-device`. Do PostgreSQL nezapisuje. Nástroj nedostane databázové údaje. Samotné vytvoření MQTT účtu přijímač neregistruje.
+MQTT účet se zakládá samostatně pomocí existujícího `./scripts/mqtt-users.sh`. Skript spravuje Mosquitto Dynamic Security, vytvoří MQTT účet a odpovídající oprávnění role `esp-device`. Do PostgreSQL nezapisuje. Nástroj nedostane databázové údaje. Samotné vytvoření MQTT účtu databázovou registraci nezaloží.
+
+MQTT username = Client ID = `devices.code`. `mqtt-users.sh add` a `mqtt-users.sh password` zobrazí nově vytvořené nebo změněné heslo jednou oprávněnému operátorovi. Heslo se nesmí ukládat do dokumentace, Git repozitáře, logů ani sdílených výpisů. Při diagnostice se tajné hodnoty redigují. Samotné heslo do dokumentace nepatří.
 
 Ověřené příkazy nástroje:
 
@@ -138,25 +140,240 @@ Ověřené příkazy nástroje:
 - `./scripts/mqtt-users.sh password USERNAME`
 - `./scripts/mqtt-users.sh remove USERNAME`
 
-`add` a `password` zobrazí heslo jednou. Username musí splnit `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Detail příkazů je v [security.md](security.md#zařízení).
+Username musí splnit `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Detail příkazů je v [security.md](security.md#zařízení).
 
-Účet `esp32-test` už přes tento nástroj vznikl. Aktuálně doložený stav MQTT účtu: enabled, ověřeno `mqtt-users.sh list` dne 28. 12. 2026. Publikování na `sjv/v1/dev/esp32-test/telegrams` bylo ověřeno dříve; nejde o aktuální stav. Samotný MQTT účet databázovou registraci nedokončí.
+Účet `esp32-test` už přes tento nástroj vznikl. Aktuálně doložený stav MQTT účtu: `enabled`, ověřeno `mqtt-users.sh list` dne 28. 12. 2026. Stav `enabled` sám o sobě neprokazuje aktuální připojení fyzického ESP32 ani aktuální publikování. Publikování na `sjv/v1/dev/esp32-test/telegrams` bylo ověřeno dříve; nejde o aktuální ověření příjmu telegramu.
 
-### B. PostgreSQL registrace
+### B. Společný endpoint
 
-Je nutné, aby existovaly:
+V databázi musí existovat právě jeden aktivní endpoint `esp-mqtt` s `transport = mqtt`. Endpoint je společný pro MQTT přijímače a nezakládá se znovu pro každé zařízení. `sjv_provision` na `ingest_endpoints` může pouze číst. Endpoint nezakládá. Vytvoření endpointu je samostatná administrativní operace. Migrace `0034_provision_role` endpoint nezakládá.
 
-- právě jeden aktivní řádek `devices` s `code` shodným s MQTT identitou. Schéma vyžaduje `code`, `kind` (`esp32`, `concentrator`, `import_channel`) a `status` (`active`, `disabled`, `revoked`). `code` je unikátní. ESP přijímač v testovacích datech a v návrhu používá `kind = esp32`;
-- právě jeden `ingest_sources` s `kind = device` a `device_id` tohoto zařízení. `kind = device` vyžaduje `device_id` a `endpoint_id IS NULL`. `code` je unikátní. Na `device_id` platí unikátnost pro `kind = device`. Tabulka nemá sloupec `status`. Provozní konvence [R44](decisions.md): `ingest_sources.code = devices.code`. Resolver `ingest_sources.code` nečte;
-- právě jeden aktivní společný `ingest_endpoints` s `code = esp-mqtt` a `transport = mqtt`. `status` je `planned`, `active` nebo `disabled`. Resolver vyžaduje `active`. `code` je unikátní.
+Schéma `ingest_endpoints`:
 
-Endpoint je společný pro MQTT přijímače a nezakládá se znovu pro každý přijímač. Záznamy musí splnit současné constrainty schématu a pravidla `resolve_trusted_auth`. `device_credentials` resolver nečte; její naplnění není současnou podmínkou. Provisioning nesmí provádět `sjv_collector`. Role `sjv_provision` je v kódu určená k zápisu `devices` a `ingest_sources` a ke čtení `ingest_endpoints`. Společný `esp-mqtt` nezakládá. MQTT účet a DB registrace zůstávají dvě oddělené operace. Migrace dávají collectorovi `SELECT` na `devices` a `ingest_endpoints` a `SELECT`/`INSERT` na `ingest_sources`; to není schválený postup registrace. `sjv_api` nemá `INSERT` na `devices`, `ingest_sources` ani `ingest_endpoints`. `sjv_owner` je vlastník schématu a dokumentace ho váže na Alembic. `sjv_bootstrap` je superuser použitý při doložené migraci 26. 12. 2026 a není provozní identita provisioningu. Heslo `sjv_provision` se nevypisuje a do SQL nepatří. Kontrolní čtení databáze `sjv` je v checkoutu popsané přes `docker exec -u postgres` do `sjv-postgresql` a `psql -d sjv`. Heslo se nevypisuje.
+- povinné sloupce: `code`, `transport`, `status`;
+- `code` je unikátní;
+- `transport` je `mqtt`, `https`, `udp_dtls`, `platform_api` nebo `file_import`;
+- `status` je `planned`, `active` nebo `disabled`;
+- `adapter`, `max_payload_bytes`, `max_batch_items`, `config` a `description` jsou volitelné a mohou zůstat prázdné.
 
-Migrace `0034_provision_role` je na testovací DB provozně aplikovaná. Read-only kontrola 28. 12. 2026 na testovacím VPS `sjv-monitoring` ověřila výslednou revizi dotazem na `alembic_version`. Role `sjv_provision` existuje. Ověřené atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení jako `sjv_provision` bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují. Schválený provozní zápisový postup registrace zařízení, včetně připojení a SQL, v checkoutu stále není. Tento oddíl INSERT příkazy nevymýšlí. Hodnota `ingest_sources.code` u fyzického přijímače je podle [R44](decisions.md) stejná jako `devices.code`. Izolované testy vkládají tyto řádky v testovací databázi; to není provozní runbook. Endpoint `esp-mqtt` 28. 12. 2026 na živé testovací DB chybí. Jeho vytvoření je samostatná administrativní operace, protože `sjv_provision` má na `ingest_endpoints` pouze SELECT. Migrace 0034 endpoint nezakládá. Schválený provozní postup vytvoření endpointu zůstává otevřený. MQTT účet spravuje `scripts/mqtt-users.sh`. Zařízení a jeho `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří. Compose předává `POSTGRES_SJV_PROVISION_PASSWORD` z `PG_PROVISION_PASSWORD`. `.env.example` obsahuje `PG_PROVISION_PASSWORD`. Init kontrola proměnnou ověřuje. Nová instalace heslo použije při inicializaci PostgreSQL. Existující PGDATA se znovu neinicializuje a samotná změna Compose heslo existující role nenastaví. Databázová registrace `esp32-test` není dokončena: chybí `devices.code='esp32-test'` i odpovídající `ingest_sources`. Vyřazení přijímače později mění provozní stav, identitu nemaže. `disabled` je dočasná deaktivace, `revoked` je trvalé vyřazení ([R44](decisions.md)). Denní historie spotřeby zůstává podle R39. Ostatní provozní a technická data mají vlastní schválenou cyklickou retenci. R39 a ostatní retenční rozhodnutí R44 nemění.
+Resolver `resolve_trusted_auth` vyžaduje právě jeden řádek s `code = 'esp-mqtt'`, `transport = 'mqtt'` a `status = 'active'`. Opakované `INSERT` se stejným `code` není bezpečné, protože `code` je unikátní. Před případným zápisem je nutná read-only kontrola existence a stavu.
+
+Požadované podmínky společného endpointu:
+
+1. existuje právě jeden řádek `code = 'esp-mqtt'`;
+2. tento řádek má `transport = 'mqtt'` a `status = 'active'`;
+3. žádný další aktivní řádek téhož kódu nevzniká;
+4. zápis provádí administrativní cesta s oprávněním k `INSERT` na `ingest_endpoints`, nikoliv `sjv_provision` a nikoliv `sjv_collector`.
+
+Na testovací DB `sjv` byl společný endpoint `esp-mqtt` 28. 12. 2026 založen. Pozdější kontrola téhož dne ověřila `endpoint_id = 1` a `active_esp_mqtt = 1`. Přesný SQL příkaz, administrativní identita, způsob připojení a hodnoty volitelných sloupců použité při tomto založení nejsou v tomto zápisu doložené. Schválený opakovatelný zápisový runbook vytvoření endpointu proto zůstává otevřený. Níže není rekonstruovaný `INSERT` a žádný příklad se nevydává za příkaz, který byl prokazatelně použit.
+
+Kontrolní čtení, odvozené jen ze schématu a pravidel resolveru:
+
+```sql
+SELECT id, code, transport, status
+FROM ingest_endpoints
+WHERE code = 'esp-mqtt';
+
+SELECT count(*) AS active_esp_mqtt
+FROM ingest_endpoints
+WHERE code = 'esp-mqtt'
+  AND transport = 'mqtt'
+  AND status = 'active';
+```
+
+Tento `SELECT` je referenční kontrola. Není to záznam přesného příkazu, kterým se 28. 12. 2026 endpoint zakládal. Očekávaný výsledek na testovací DB po založení: právě jeden řádek, `id = 1`, `transport = mqtt`, `status = active`, `active_esp_mqtt = 1`.
+
+### C. Databázová registrace zařízení
+
+Pro každé zařízení musí být splněno:
+
+- jeden aktivní řádek v `devices`;
+- právě jeden řádek v `ingest_sources` s `kind = device`;
+- `ingest_sources.device_id` odkazuje na příslušné zařízení;
+- `ingest_sources.endpoint_id IS NULL`;
+- provozní konvence [R44](decisions.md): `ingest_sources.code = devices.code`;
+- `msg_key_scope = transport` podle ověřené registrace `esp32-test`.
+
+`ingest_sources` nemá sloupec `status`. Aktivitu zařízení nese `devices.status`. Schéma `devices` vyžaduje `code`, `kind` a `status`. `code` je unikátní. `kind` je `esp32`, `concentrator` nebo `import_channel`. `status` je `active`, `disabled` nebo `revoked`. ESP přijímač v testovacích datech používá `kind = esp32`. Constraint `kind = device` vyžaduje `device_id` a `endpoint_id IS NULL`. Na `device_id` platí unikátnost pro `kind = device`. `ingest_sources.code` je unikátní. `msg_key_scope` je `transport` nebo `device`; výchozí hodnota schématu je `transport`.
+
+Resolver `ingest_sources.code` nečte. `device_credentials` resolver nečte; její naplnění není současnou podmínkou.
+
+Role `sjv_provision` smí zapisovat `devices` a `ingest_sources` a číst `ingest_endpoints`. Endpoint nezakládá. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Role nemá UPDATE ani DELETE na těchto tabulkách. Heslo `sjv_provision` se nevypisuje a do SQL nepatří. Registraci nesmí provádět `sjv_collector`. Migrace dávají collectorovi `SELECT` na `devices` a `ingest_endpoints` a `SELECT`/`INSERT` na `ingest_sources`; to není schválený postup registrace. `sjv_api` nemá `INSERT` na `devices`, `ingest_sources` ani `ingest_endpoints`. `sjv_owner` je vlastník schématu a dokumentace ho váže na Alembic. `sjv_bootstrap` není provozní identita provisioningu.
+
+Na testovací DB byl `esp32-test` 28. 12. 2026 zaregistrován v `devices` a `ingest_sources`. Přesné SQL příkazy a způsob připojení použité při tomto zápisu do databáze nejsou doložené. Následující SQL je referenční postup odvozený z aktuálního schématu, constraintů, grantů migrace 0034 a izolovaného zápisu `sjv_provision`. Není to doslovný záznam již provedených příkazů. Opakované spuštění `INSERT` není bezpečné.
+
+Referenční postup pro nové zařízení, až po existenci právě jednoho aktivního `esp-mqtt`:
+
+1. Připojit se jako `sjv_provision`. Heslo se nevypisuje. Přesný příkaz připojení použitý 28. 12. 2026 tento zápis nedokládá.
+2. Read-only ověřit, že pro daný `code` ještě neexistuje řádek v `devices` ani v `ingest_sources`, a že existuje právě jeden aktivní `esp-mqtt`.
+3. Pokud zařízení nebo zdroj už existuje, nebo pokud stav není jednoznačný, zápis nespouštět a stav řešit samostatně. Částečný nebo konfliktní stav `sjv_provision` kvůli chybějícímu UPDATE sama neopraví.
+4. V jedné transakci vložit zařízení a zdroj. Při chybě musí být možné provést rollback. Po commitu znovu zkontrolovat vazby.
+
+Referenční kontrola před zápisem pro `esp32-test`:
+
+```sql
+SELECT id, code, kind, status
+FROM devices
+WHERE code = 'esp32-test';
+
+SELECT id, code, kind, msg_key_scope, device_id, endpoint_id
+FROM ingest_sources
+WHERE code = 'esp32-test'
+   OR device_id IN (SELECT id FROM devices WHERE code = 'esp32-test');
+```
+
+Referenční transakce pro nové zařízení `esp32-test`. Hodnoty odpovídají schématu a ověřené konvenci `msg_key_scope = transport`. Jde o referenční postup pro nové zařízení, nikoli o doložený historický příkaz z 28. 12. 2026. Opakované spuštění není bezpečné. Před zápisem musí proběhnout read-only kontrola existence záznamů a endpointu. Při chybě transakce musí být možné provést rollback:
+
+```sql
+BEGIN;
+
+WITH new_device AS (
+    INSERT INTO devices (code, kind, status)
+    VALUES ('esp32-test', 'esp32', 'active')
+    RETURNING id, code
+)
+INSERT INTO ingest_sources (
+    code, kind, msg_key_scope, device_id, endpoint_id
+)
+SELECT code, 'device', 'transport', id, NULL
+FROM new_device;
+
+COMMIT;
+```
+
+Do dokumentace se nevkládá heslo ani connection string.
+
+Na už zaregistrované testovací DB se tato transakce znovu nespouští. `esp32-test` už má `device_id = 1` a `ingest_source_id = 1`.
+
+Compose předává `POSTGRES_SJV_PROVISION_PASSWORD` z `PG_PROVISION_PASSWORD`. `.env.example` obsahuje `PG_PROVISION_PASSWORD`. Init kontrola proměnnou ověřuje. Nová instalace heslo použije při inicializaci PostgreSQL. Existující PGDATA se znovu neinicializuje a samotná změna Compose heslo existující role nenastaví. Vyřazení přijímače později mění provozní stav, identitu nemaže. `disabled` je dočasná deaktivace, `revoked` je trvalé vyřazení ([R44](decisions.md)).
+
+### D. Kontrola databázového stavu
+
+Kontrola je read-only. Nic nevkládá, nemění ani nemaže. Kontrolní čtení databáze `sjv` je v checkoutu popsané přes `docker exec -u postgres` do `sjv-postgresql` a `psql -d sjv`. Heslo se nevypisuje. Tato dokumentační revize kontrolu znovu nespouštěla.
+
+Kontroluje se:
+
+- aktivní zařízení podle `devices.code`;
+- odpovídající `ingest_sources`;
+- aktivní společný endpoint `esp-mqtt`;
+- počet a vazby záznamů.
+
+Referenční kontrola, odvozená ze schématu a pravidel resolveru. Není to doslovný záznam příkazu z 28. 12. 2026:
+
+```sql
+SELECT id, code, kind, status
+FROM devices
+WHERE code = 'esp32-test'
+  AND status = 'active';
+
+SELECT id, code, kind, msg_key_scope, device_id, endpoint_id
+FROM ingest_sources
+WHERE kind = 'device'
+  AND device_id = (
+      SELECT id FROM devices
+      WHERE code = 'esp32-test' AND status = 'active'
+  );
+
+SELECT id, code, transport, status
+FROM ingest_endpoints
+WHERE code = 'esp-mqtt'
+  AND transport = 'mqtt'
+  AND status = 'active';
+
+SELECT
+    (SELECT count(*) FROM devices
+     WHERE code = 'esp32-test' AND status = 'active') AS active_devices,
+    (SELECT count(*) FROM ingest_sources
+     WHERE kind = 'device'
+       AND device_id = (
+           SELECT id FROM devices
+           WHERE code = 'esp32-test' AND status = 'active'
+       )) AS device_sources,
+    (SELECT count(*) FROM ingest_endpoints
+     WHERE code = 'esp-mqtt'
+       AND transport = 'mqtt'
+       AND status = 'active') AS active_esp_mqtt;
+```
+
+Skutečný výsledek pro `esp32-test` 28. 12. 2026 na testovacím VPS `sjv-monitoring`:
+
+- `device_id = 1`
+- `ingest_source_id = 1`
+- `endpoint_id = 1`
+- `active_devices = 1`
+- `device_sources = 1`
+- `active_esp_mqtt = 1`
+
+Tento výsledek ověřuje databázovou registraci. Není to ověření příjmu telegramu.
+
+### E. Přímé ověření resolveru
+
+Jde o read-only test. Připojuje se přes existující `SJV_DATABASE_URL`, hodnotu proměnné nevypisuje, nic nevkládá do databáze a neposílá MQTT zprávu. Ověřený příkaz byl spuštěn v kontejneru `sjv-collector`:
+
+```bash
+docker exec -i sjv-collector python - <<'PY'
+import os
+import psycopg
+
+from sjv_ingest.auth_resolve import (
+    resolve_trusted_auth,
+    assert_topic_matches_device,
+)
+
+with psycopg.connect(os.environ["SJV_DATABASE_URL"]) as conn:
+    identity = conn.execute(
+        "SELECT current_user, current_database()"
+    ).fetchone()
+
+    print("DATABASE:", identity)
+
+    if identity != ("sjv_collector", "sjv"):
+        raise SystemExit("FAIL: unexpected database identity")
+
+    auth = resolve_trusted_auth(conn, "esp32-test")
+
+    print("RESOLVER: OK")
+    print("device_id:", auth.device_id)
+    print("ingest_source_id:", auth.ingest_source_id)
+    print("endpoint_id:", auth.endpoint_id)
+
+    topic = "sjv/v1/dev/esp32-test/telegrams"
+    matched = assert_topic_matches_device(topic, "esp32-test")
+
+    print("TOPIC:", matched)
+    print("RESULT: SUCCESS")
+PY
+```
+
+Skutečný výsledek:
+
+```text
+DATABASE: ('sjv_collector', 'sjv')
+RESOLVER: OK
+device_id: 1
+ingest_source_id: 1
+endpoint_id: 1
+TOPIC: esp32-test
+RESULT: SUCCESS
+```
+
+Test potvrzuje funkčnost resolveru a topic guardu, nikoliv skutečný příjem telegramu. Heslo role `sjv_collector` ani hodnota `SJV_DATABASE_URL` se sem nezapisují.
+
+### F. Co následuje
+
+Následující kroky zůstávají samostatné a dosud neověřené. Tento zápis je nepopisuje jako dokončené:
+
+1. aktuální připojení fyzického ESP32 k MQTT brokeru;
+2. autentizace fyzického přijímače;
+3. publikování na `sjv/v1/dev/esp32-test/telegrams`;
+4. přijetí a zpracování telegramu collectorem;
+5. ověření výsledných záznamů v databázi.
 
 ### Stav `esp32-test`
 
-MQTT účet `esp32-test` je podle `mqtt-users.sh list` enabled. Publikace na vlastní topic zůstává oddělená od databázové registrace. Read-only kontrola živé testovací databáze `sjv` 28. 12. 2026 na testovacím VPS `sjv-monitoring` našla, že endpoint `esp-mqtt` chybí a že chybí `devices.code='esp32-test'` i odpovídající `ingest_sources`. Databázová registrace proto není dokončena. Historicky 27. 12. 2026 v 12:46:36 +01:00 měly tabulky `devices`, `ingest_sources` a `ingest_endpoints` po 0 řádcích. Collector při chybějící registraci odmítá zprávy `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Aktualizace firmware a `pass_all` tuto aplikační chybu neřeší. Před pokračováním sběru je nutné vytvořit společný endpoint oprávněnou administrativní cestou a dokončit databázovou registraci rolí `sjv_provision`. Collector zařízení ani endpoint nevytváří. Tato dokumentační revize nové připojení k databázi neprovedla.
+Dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` je MQTT účet podle `mqtt-users.sh list` `enabled`. Společný endpoint `esp-mqtt` existuje. Databázová registrace `esp32-test` je ověřená: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`. Přímé vyhodnocení identity resolverem a topic guardem v kontejneru `sjv-collector` skončilo `RESULT: SUCCESS`. Přijímač tím není kompletně provozně ověřen. Ověřena je databázová registrace a přímé vyhodnocení identity resolverem.
+
+Dřívější read-only kontrola téhož dne ještě našla chybějící endpoint a chybějící registraci. Ten stav pozdější založení a registrace nahradily. Historicky 27. 12. 2026 v 12:46:36 +01:00 měly tabulky `devices`, `ingest_sources` a `ingest_endpoints` po 0 řádcích. Collector při chybějící registraci odmítá zprávy `AuthResolveError`. To není chyba CRC ani MQTT autentizace. Aktualizace firmware a `pass_all` registrační vazby nenahrazují. Collector zařízení ani endpoint nevytváří. Tato dokumentační revize nové připojení k databázi neprovedla.
 
 ## Diagnostický MQTT přístup
 
@@ -548,18 +765,18 @@ Migrace 0033 není dokončením provozního CLI, administrátorského UI, import
 
 ### Ověření živé testovací DB 28. 12. 2026
 
-Tento oddíl zaznamenává read-only kontrolu živé testovací databáze `sjv` na testovacím VPS `sjv-monitoring`. Tento dokumentační zápis kontrolu nespouštěl. Heslo ani hash se sem nezapisují.
+Tento oddíl zaznamenává dřívější read-only kontrolu živé testovací databáze `sjv` na testovacím VPS `sjv-monitoring` téhož dne. Tento dokumentační zápis kontrolu nespouštěl. Heslo ani hash se sem nezapisují.
 
-Doložené výsledky:
+Doložené výsledky dřívější kontroly:
 
 1. Dotaz na `alembic_version` ověřil revizi `0034_provision_role`. Migrace je na testovací DB provozně aplikovaná.
 2. Role `sjv_provision` existuje. Atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. `rolpassword IS NOT NULL`. Role nemá žádné členství v jiných rolích.
 3. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT.
 4. Heslo je nastaveno. Přihlášení jako `sjv_provision` bylo samostatně úspěšně ověřeno.
-5. Endpoint `esp-mqtt` v `ingest_endpoints` chybí. Migrace 0034 ho nezakládá. `sjv_provision` má na `ingest_endpoints` pouze SELECT, proto je vytvoření endpointu samostatná administrativní operace. Schválený provozní postup vytvoření endpointu zůstává otevřený.
-6. MQTT účet `esp32-test` je podle `mqtt-users.sh list` enabled. Databázová registrace není dokončena: chybí `devices.code='esp32-test'` i odpovídající `ingest_sources`.
+5. V okamžiku této dřívější kontroly endpoint `esp-mqtt` v `ingest_endpoints` chyběl. Migrace 0034 ho nezakládá. `sjv_provision` má na `ingest_endpoints` pouze SELECT, proto je vytvoření endpointu samostatná administrativní operace.
+6. MQTT účet `esp32-test` byl podle `mqtt-users.sh list` enabled. V okamžiku této dřívější kontroly databázová registrace ještě chyběla: chyběl `devices.code='esp32-test'` i odpovídající `ingest_sources`.
 
-MQTT účet spravuje `scripts/mqtt-users.sh`. Společný endpoint musí vzniknout oprávněnou administrativní cestou. Zařízení a jeho `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří. Tento oddíl INSERT příkazy ani SQL runbook nevymýšlí. Ověření se týká testovacího VPS.
+Později téhož dne 28. 12. 2026 na testovacím VPS `sjv-monitoring` byl společný endpoint `esp-mqtt` založen a `esp32-test` byl zaregistrován v `devices` a `ingest_sources`. Ověřený výsledek: `device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`, `active_devices = 1`, `device_sources = 1`, `active_esp_mqtt = 1`. Resolver a topic guard byly přímo ověřeny v kontejneru `sjv-collector`. Fyzický příjem telegramu zůstává samostatným neověřeným krokem. Podrobnosti jsou v oddílu [Ruční registrace přijímače](#ruční-registrace-přijímače). Schválený opakovatelný zápisový runbook vytvoření endpointu zůstává otevřený, protože přesný SQL příkaz založení není doložený. Ověření se týká testovacího VPS.
 
 ## Spouštění a diagnostika služeb
 
