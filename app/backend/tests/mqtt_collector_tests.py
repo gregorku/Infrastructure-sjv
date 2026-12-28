@@ -29,7 +29,11 @@ from sjv_collector.db import connect_collector
 from sjv_collector.delivery import DeliveryJob, process_delivery, rejection_is_durable
 from sjv_collector.mqtt_client import build_client
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
-from sjv_ingest.meter_ingress_filter import IngressFailClosedError
+from sjv_ingest.meter_ingress_filter import (
+    INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+    INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+    IngressFailClosedError,
+)
 from sjv_ingest.mqtt_rejection import mqtt_delivery_sha256, previous_utc_month, utc_partition_month
 from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
@@ -1489,7 +1493,10 @@ def test_ingress_fail_closed_logs_safe_cause_diagnostics(conn):
         raise cause
     except psycopg.Error as original:
         try:
-            raise IngressFailClosedError("allowlist lookup failed") from original
+            raise IngressFailClosedError(
+                "allowlist lookup failed",
+                reason_code=INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+            ) from original
         except IngressFailClosedError as wrapped:
             lookup_error = wrapped
     locked_cause = psycopg.errors.UndefinedFunction("sjv_meter_ingress_lock missing")
@@ -1497,7 +1504,10 @@ def test_ingress_fail_closed_logs_safe_cause_diagnostics(conn):
         raise locked_cause
     except psycopg.Error as original:
         try:
-            raise IngressFailClosedError("allowlist locked lookup failed") from original
+            raise IngressFailClosedError(
+                "allowlist locked lookup failed",
+                reason_code=INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+            ) from original
         except IngressFailClosedError as wrapped:
             locked_error = wrapped
 
@@ -1543,12 +1553,20 @@ def test_ingress_fail_closed_logs_safe_cause_diagnostics(conn):
         fail("lookup cause type or SQLSTATE was not logged")
     if "allowlist_phase=allowlist lookup failed" not in text:
         fail("lookup allowlist phase was not logged")
+    if "reason_code=ALLOWLIST_LOOKUP_FAILED" not in text:
+        fail("lookup reason_code was not logged")
     if "cause_type=UndefinedFunction" not in text or "sqlstate=42883" not in text:
         fail("locked lookup cause type or SQLSTATE was not logged")
     if "allowlist_phase=allowlist locked lookup failed" not in text:
         fail("locked lookup allowlist phase was not logged")
+    if "reason_code=ALLOWLIST_LOCKED_LOOKUP_FAILED" not in text:
+        fail("locked lookup reason_code was not logged")
     if "cause_present=True" not in text:
         fail("cause presence was not logged")
+    if lookup_error.__cause__ is None or lookup_error.__cause__.sqlstate != "42501":
+        fail("lookup cause or SQLSTATE was not preserved")
+    if locked_error.__cause__ is None or locked_error.__cause__.sqlstate != "42883":
+        fail("locked lookup cause or SQLSTATE was not preserved")
     for secret in (secret_id, secret_payload, secret_url, "postgresql://"):
         if secret in text:
             fail("fail-closed diagnostics leaked a sensitive value")

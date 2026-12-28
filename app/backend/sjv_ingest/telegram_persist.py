@@ -19,6 +19,7 @@ from sjv_ingest.capture_time import (
     window_covers_uncertainty,
 )
 from sjv_ingest.meter_ingress_filter import (
+    INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
     IngressFailClosedError,
     gate_frame_before_ingest,
 )
@@ -199,7 +200,10 @@ def _load_meter(conn, meter_id: int) -> dict:
         (meter_id,),
     ).fetchone()
     if row is None:
-        raise IngressFailClosedError("meter row disappeared during TX2")
+        raise IngressFailClosedError(
+            "meter row disappeared during TX2",
+            reason_code=INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
+        )
     return {"id": row[0], "meter_key": row[1], "dedup_window": row[2]}
 
 

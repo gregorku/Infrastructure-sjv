@@ -24,6 +24,7 @@ from sjv_ingest.auth_resolve import (
 from sjv_ingest.evaluator import EvaluationResult, evaluate_item
 from sjv_ingest.meter_ingress_filter import (
     AggregatedRejectStats,
+    INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
     IngressFailClosedError,
     IngressStaleAllowError,
     RejectedIngressItem,
@@ -196,7 +197,8 @@ def accept_telegrams_delivery(
         )
 
     raise IngressFailClosedError(
-        "ingress allowlist raced repeatedly; fail-closed without TX1"
+        "ingress allowlist raced repeatedly; fail-closed without TX1",
+        reason_code=INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
     )
 
 

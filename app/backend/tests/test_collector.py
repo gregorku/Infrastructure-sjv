@@ -9,6 +9,7 @@ import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from paho.mqtt.client import MQTT_ERR_SUCCESS
 from sjv_collector.config import SUBSCRIBE_QOS, SUBSCRIBE_TOPIC, CollectorConfig
@@ -31,16 +32,37 @@ from sjv_collector.mqtt_client import (
 )
 from sjv_collector.runtime import CollectorRuntime, CollectorStartError
 from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
-from sjv_ingest.meter_ingress_filter import IngressFailClosedError
+from sjv_ingest.contract import Item
+from sjv_ingest.meter_ingress_filter import (
+    INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+    INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+    INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
+    INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
+    INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
+    INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+    IngressDecision,
+    IngressFailClosedError,
+    IngressStaleAllowError,
+    RejectedIngressItem,
+    lookup_meter_for_ingress,
+    lookup_meter_for_ingress_for_share,
+    partition_items_for_ingress,
+)
 from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
     previous_utc_month,
     utc_partition_month,
 )
-from sjv_ingest.orchestrator import AcceptedTelegramsDelivery, EmptyTelegramsBatchError
+from sjv_ingest.orchestrator import (
+    AcceptedTelegramsDelivery,
+    EmptyTelegramsBatchError,
+    accept_telegrams_delivery,
+)
 from sjv_ingest.service import IngestRejected
+from sjv_ingest.telegram_persist import _load_meter
 from sjv_ingest.trusted_esp import TrustedEspAuth
 from sjv_ingest.wire_esp import WireParseError
+from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 import psycopg
 import sjv_collector.runtime as runtime_mod
@@ -210,12 +232,12 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertEqual(result.outcome, DeliveryOutcome.REJECTION_COMMITTED)
         self.assertTrue(result.puback_allowed)
 
-    def _ingress_fail_closed(self, phase, cause):
+    def _ingress_fail_closed(self, phase, cause, reason_code=INGRESS_FAIL_CLOSED_UNCLASSIFIED):
         try:
             raise cause
         except Exception as original:
             try:
-                raise IngressFailClosedError(phase) from original
+                raise IngressFailClosedError(phase, reason_code=reason_code) from original
             except IngressFailClosedError as wrapped:
                 return wrapped
 
@@ -226,12 +248,18 @@ class PubackDecisionTests(unittest.TestCase):
         cause = psycopg.errors.InsufficientPrivilege(
             f"permission denied for {secret_id} {secret_payload} {secret_url}"
         )
-        wrapped = self._ingress_fail_closed("allowlist lookup failed", cause)
+        wrapped = self._ingress_fail_closed(
+            "allowlist lookup failed",
+            cause,
+            INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+        )
         diag = ingress_fail_closed_diagnostics(wrapped)
         self.assertTrue(diag["cause_present"])
         self.assertEqual(diag["cause_type"], "InsufficientPrivilege")
         self.assertEqual(diag["sqlstate"], "42501")
         self.assertEqual(diag["allowlist_phase"], "allowlist lookup failed")
+        self.assertEqual(diag["reason_code"], INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED)
+        self.assertIs(wrapped.__cause__, cause)
 
         def boom(*args, **kwargs):
             raise wrapped
@@ -246,6 +274,7 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertIn("cause_type=InsufficientPrivilege", text)
         self.assertIn("sqlstate=42501", text)
         self.assertIn("allowlist_phase=allowlist lookup failed", text)
+        self.assertIn("reason_code=ALLOWLIST_LOOKUP_FAILED", text)
         self.assertNotIn(secret_id, text)
         self.assertNotIn(secret_payload, text)
         self.assertNotIn(secret_url, text)
@@ -253,11 +282,18 @@ class PubackDecisionTests(unittest.TestCase):
 
     def test_ingress_fail_closed_logs_locked_lookup_phase(self):
         cause = psycopg.errors.UndefinedFunction("function sjv_meter_ingress_lock missing")
-        wrapped = self._ingress_fail_closed("allowlist locked lookup failed", cause)
+        wrapped = self._ingress_fail_closed(
+            "allowlist locked lookup failed",
+            cause,
+            INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+        )
         diag = ingress_fail_closed_diagnostics(wrapped)
         self.assertEqual(diag["cause_type"], "UndefinedFunction")
         self.assertEqual(diag["sqlstate"], "42883")
         self.assertEqual(diag["allowlist_phase"], "allowlist locked lookup failed")
+        self.assertEqual(
+            diag["reason_code"], INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED
+        )
 
         def boom(*args, **kwargs):
             raise wrapped
@@ -268,6 +304,7 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
         self.assertFalse(result.puback_allowed)
         self.assertIn("allowlist_phase=allowlist locked lookup failed", text)
+        self.assertIn("reason_code=ALLOWLIST_LOCKED_LOOKUP_FAILED", text)
         self.assertNotIn("allowlist lookup failed", text.replace("allowlist locked lookup failed", ""))
 
     def test_ingress_fail_closed_without_cause_keeps_fail_closed(self):
@@ -282,6 +319,229 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertIn("cause_present=False", text)
         self.assertIn("cause_type=None", text)
         self.assertIn("sqlstate=None", text)
+        self.assertIn("reason_code=UNCLASSIFIED", text)
+
+    def test_ingress_fail_closed_default_reason_code_is_unclassified(self):
+        exc = IngressFailClosedError("allowlist")
+        self.assertEqual(exc.reason_code, INGRESS_FAIL_CLOSED_UNCLASSIFIED)
+        self.assertEqual(str(exc), "allowlist")
+        self.assertIsNone(exc.__cause__)
+        self.assertEqual(
+            ingress_fail_closed_diagnostics(exc)["reason_code"],
+            INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+        )
+        for invalid in ("NOT_A_CODE", None, 1, ["ALLOWLIST_LOOKUP_FAILED"], {"code": "x"}):
+            invalid_exc = IngressFailClosedError("allowlist", reason_code=invalid)
+            self.assertEqual(invalid_exc.reason_code, INGRESS_FAIL_CLOSED_UNCLASSIFIED)
+            invalid_exc.reason_code = invalid
+            self.assertEqual(
+                ingress_fail_closed_diagnostics(invalid_exc)["reason_code"],
+                INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+            )
+
+    def _assert_fail_closed_log(self, exc, reason_code, *, secrets=()):
+        with self.assertLogs("sjv_collector.delivery", level="ERROR") as captured:
+            result = process_delivery(
+                FakeConn(),
+                _job(),
+                accept=lambda *args, **kwargs: (_ for _ in ()).throw(exc),
+            )
+        text = "\n".join(captured.output)
+        self.assertEqual(result.outcome, DeliveryOutcome.FAIL_CLOSED)
+        self.assertFalse(result.puback_allowed)
+        self.assertIn("event=fail_closed", text)
+        self.assertIn(f"reason_code={reason_code}", text)
+        self.assertIn("cause_present=", text)
+        self.assertIn("cause_type=", text)
+        self.assertIn("sqlstate=", text)
+        self.assertIn("allowlist_phase=", text)
+        for secret in secrets:
+            self.assertNotIn(secret, text)
+        return text
+
+    def test_production_reason_codes_from_fail_closed_sites(self):
+        secret_id = "27282728"
+        secret_wmbus = "a1b2c3d4"
+        secret_msg_key = "9f3c51a07be2d410-17-1"
+        race_msg_keys = (
+            "9f3c51a07be2d410-17-1",
+            "9f3c51a07be2d410-17-2",
+            "9f3c51a07be2d410-17-3",
+            "9f3c51a07be2d410-17-4",
+        )
+        secret_url = "postgresql://sjv:secret@db/sjv"
+        cause = psycopg.errors.InsufficientPrivilege(
+            f"permission denied for wmbus_id={secret_id} payload=SECRET {secret_url}"
+        )
+        secrets = (
+            secret_id,
+            secret_wmbus,
+            secret_msg_key,
+            *race_msg_keys,
+            secret_url,
+            "SECRET",
+            "postgresql://",
+        )
+
+        class BoomConn:
+            def execute(self, *args, **kwargs):
+                raise cause
+
+        with self.assertRaises(IngressFailClosedError) as lookup_ctx:
+            lookup_meter_for_ingress(BoomConn(), "TST", secret_id)
+        lookup_exc = lookup_ctx.exception
+        self.assertEqual(str(lookup_exc), "allowlist lookup failed")
+        self.assertEqual(lookup_exc.reason_code, INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED)
+        self.assertIs(lookup_exc.__cause__, cause)
+        self.assertEqual(lookup_exc.__cause__.sqlstate, "42501")
+        lookup_diag = ingress_fail_closed_diagnostics(lookup_exc)
+        self.assertEqual(lookup_diag["reason_code"], INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED)
+        self.assertEqual(lookup_diag["sqlstate"], "42501")
+        lookup_text = self._assert_fail_closed_log(
+            lookup_exc,
+            INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+            secrets=secrets,
+        )
+        self.assertIn("cause_present=True", lookup_text)
+        self.assertIn("cause_type=InsufficientPrivilege", lookup_text)
+        self.assertIn("sqlstate=42501", lookup_text)
+
+        with self.assertRaises(IngressFailClosedError) as locked_ctx:
+            lookup_meter_for_ingress_for_share(BoomConn(), "TST", secret_id)
+        locked_exc = locked_ctx.exception
+        self.assertEqual(str(locked_exc), "allowlist locked lookup failed")
+        self.assertEqual(
+            locked_exc.reason_code, INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED
+        )
+        self.assertIs(locked_exc.__cause__, cause)
+        self.assertEqual(
+            ingress_fail_closed_diagnostics(locked_exc)["sqlstate"],
+            "42501",
+        )
+        self._assert_fail_closed_log(
+            locked_exc,
+            INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+            secrets=secrets,
+        )
+
+        class UnknownConn:
+            def execute(self, *args, **kwargs):
+                return SimpleNamespace(fetchone=lambda: None)
+
+        frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
+            secret_wmbus
+        )
+        item = Item(index=0, original=frame, message_kind="raw_wmbus", msg_key=None)
+        with self.assertRaises(IngressFailClosedError) as missing_ctx:
+            partition_items_for_ingress(UnknownConn(), (item,))
+        missing_exc = missing_ctx.exception
+        self.assertEqual(
+            str(missing_exc),
+            "rejected raw_wmbus item lacks msg_key for terminal ACK",
+        )
+        self.assertEqual(
+            missing_exc.reason_code,
+            INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
+        )
+        missing_text = self._assert_fail_closed_log(
+            missing_exc,
+            INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
+            secrets=secrets,
+        )
+        self.assertIn("allowlist_phase=None", missing_text)
+
+        class MissingMeterConn:
+            def execute(self, *args, **kwargs):
+                return SimpleNamespace(fetchone=lambda: None)
+
+        with self.assertRaises(IngressFailClosedError) as meter_ctx:
+            _load_meter(MissingMeterConn(), 9)
+        meter_exc = meter_ctx.exception
+        self.assertEqual(str(meter_exc), "meter row disappeared during TX2")
+        self.assertEqual(
+            meter_exc.reason_code,
+            INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
+        )
+        meter_text = self._assert_fail_closed_log(
+            meter_exc,
+            INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
+            secrets=secrets,
+        )
+        self.assertIn("allowlist_phase=None", meter_text)
+
+        allowed_items = tuple(
+            Item(
+                index=index,
+                original=frame,
+                message_kind="raw_wmbus",
+                msg_key=msg_key,
+            )
+            for index, msg_key in enumerate(race_msg_keys)
+        )
+        accept_calls = []
+
+        def reject_next_allowed_item(conn, delivery):
+            del conn
+            remaining_keys = tuple(item.msg_key for item in delivery.items)
+            self.assertGreaterEqual(len(remaining_keys), 2)
+            raced_key = remaining_keys[0]
+            accept_calls.append(remaining_keys)
+            raise IngressStaleAllowError(
+                (
+                    RejectedIngressItem(
+                        msg_key=raced_key,
+                        decision=IngressDecision.REJECT_UNKNOWN,
+                    ),
+                )
+            )
+
+        auth = TrustedEspAuth(device_id=1, ingest_source_id=2, endpoint_id=3)
+        parsed = SimpleNamespace(items=allowed_items, received_at=RECEIVED)
+        with (
+            patch("sjv_ingest.orchestrator.assert_topic_matches_device"),
+            patch("sjv_ingest.orchestrator.resolve_trusted_auth", return_value=auth),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch(
+                "sjv_ingest.orchestrator.parse_esp_telegrams_payload",
+                return_value=parsed,
+            ),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
+            patch(
+                "sjv_ingest.orchestrator.partition_items_for_ingress",
+                return_value=(allowed_items, ()),
+            ),
+            patch(
+                "sjv_ingest.orchestrator.trusted_esp_accept",
+                side_effect=reject_next_allowed_item,
+            ),
+        ):
+            with self.assertRaises(IngressFailClosedError) as race_ctx:
+                accept_telegrams_delivery(
+                    FakeConn(),
+                    topic=TOPIC,
+                    device_code="ESP-SJV-001",
+                    raw=RAW,
+                    received_at=RECEIVED,
+                )
+        self.assertEqual(len(accept_calls), 3)
+        self.assertEqual(accept_calls[0], race_msg_keys)
+        self.assertEqual(accept_calls[1], race_msg_keys[1:])
+        self.assertEqual(accept_calls[2], race_msg_keys[2:])
+        race_exc = race_ctx.exception
+        self.assertEqual(
+            str(race_exc),
+            "ingress allowlist raced repeatedly; fail-closed without TX1",
+        )
+        self.assertEqual(
+            race_exc.reason_code,
+            INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
+        )
+        race_text = self._assert_fail_closed_log(
+            race_exc,
+            INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
+            secrets=secrets,
+        )
+        self.assertIn("allowlist_phase=None", race_text)
 
     def test_fail_closed_errors_withhold_puback(self):
         errors = (

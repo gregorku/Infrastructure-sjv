@@ -15,7 +15,11 @@ from enum import Enum
 import psycopg
 
 from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
-from sjv_ingest.meter_ingress_filter import IngressFailClosedError
+from sjv_ingest.meter_ingress_filter import (
+    INGRESS_FAIL_CLOSED_REASON_CODES,
+    INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+    IngressFailClosedError,
+)
 from sjv_ingest.mqtt_rejection import (
     EndpointLimitInvariantError,
     PayloadTooLargeError,
@@ -91,6 +95,18 @@ def allowlist_fail_closed_phase(exc: BaseException) -> str | None:
     return None
 
 
+def ingress_fail_closed_reason_code(exc: IngressFailClosedError) -> str:
+    """Return a known constant reason_code, never free-form exception text."""
+
+    reason_code = getattr(exc, "reason_code", INGRESS_FAIL_CLOSED_UNCLASSIFIED)
+    if (
+        isinstance(reason_code, str)
+        and reason_code in INGRESS_FAIL_CLOSED_REASON_CODES
+    ):
+        return reason_code
+    return INGRESS_FAIL_CLOSED_UNCLASSIFIED
+
+
 def ingress_fail_closed_diagnostics(exc: IngressFailClosedError) -> dict[str, object]:
     """Safe fields from IngressFailClosedError.__cause__. No SQL, IDs or secrets."""
 
@@ -108,6 +124,7 @@ def ingress_fail_closed_diagnostics(exc: IngressFailClosedError) -> dict[str, ob
         "cause_type": cause_type,
         "sqlstate": sqlstate,
         "allowlist_phase": allowlist_fail_closed_phase(exc),
+        "reason_code": ingress_fail_closed_reason_code(exc),
     }
 
 
@@ -116,7 +133,7 @@ def _log_fail_closed(job: DeliveryJob, exc: BaseException) -> None:
         diag = ingress_fail_closed_diagnostics(exc)
         logger.error(
             "event=fail_closed topic=%s mid=%s error=%s cause_present=%s "
-            "cause_type=%s sqlstate=%s allowlist_phase=%s",
+            "cause_type=%s sqlstate=%s allowlist_phase=%s reason_code=%s",
             job.topic,
             job.mid,
             type(exc).__name__,
@@ -124,6 +141,7 @@ def _log_fail_closed(job: DeliveryJob, exc: BaseException) -> None:
             diag["cause_type"],
             diag["sqlstate"],
             diag["allowlist_phase"],
+            diag["reason_code"],
         )
         return
     logger.error(

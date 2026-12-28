@@ -82,8 +82,44 @@ class AggregatedRejectStats:
         return self.unknown + self.not_current + self.retired
 
 
+INGRESS_FAIL_CLOSED_UNCLASSIFIED = "UNCLASSIFIED"
+INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED = "ALLOWLIST_LOOKUP_FAILED"
+INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED = "ALLOWLIST_LOCKED_LOOKUP_FAILED"
+INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY = (
+    "REJECTED_RAW_WMBUS_MISSING_MSG_KEY"
+)
+INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED = (
+    "ALLOWLIST_RACE_RETRIES_EXHAUSTED"
+)
+INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2 = "METER_ROW_DISAPPEARED_TX2"
+INGRESS_FAIL_CLOSED_REASON_CODES = frozenset(
+    {
+        INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+        INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+        INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+        INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
+        INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
+        INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
+    }
+)
+
+
 class IngressFailClosedError(RuntimeError):
     """Current allowlist cannot be read; must not accept telegrams."""
+
+    def __init__(
+        self,
+        *args: object,
+        reason_code: str = INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+    ) -> None:
+        super().__init__(*args)
+        if (
+            isinstance(reason_code, str)
+            and reason_code in INGRESS_FAIL_CLOSED_REASON_CODES
+        ):
+            self.reason_code = reason_code
+        else:
+            self.reason_code = INGRESS_FAIL_CLOSED_UNCLASSIFIED
 
 
 class IngressStaleAllowError(Exception):
@@ -275,7 +311,10 @@ def lookup_meter_for_ingress(
             (manufacturer_code, wmbus_id),
         ).fetchone()
     except Exception as exc:  # noqa: BLE001 — any DB failure is fail-closed
-        raise IngressFailClosedError("allowlist lookup failed") from exc
+        raise IngressFailClosedError(
+            "allowlist lookup failed",
+            reason_code=INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
+        ) from exc
     return classify_wmbus_row(row)
 
 
@@ -293,7 +332,10 @@ def lookup_meter_for_ingress_for_share(
             (manufacturer_code, wmbus_id),
         ).fetchone()
     except Exception as exc:  # noqa: BLE001
-        raise IngressFailClosedError("allowlist locked lookup failed") from exc
+        raise IngressFailClosedError(
+            "allowlist locked lookup failed",
+            reason_code=INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
+        ) from exc
     return classify_wmbus_row(row)
 
 
@@ -359,7 +401,8 @@ def partition_items_for_ingress(
         if not isinstance(msg_key, str) or not msg_key.strip():
             # Without msg_key the ESP queue cannot be drained via ACK; fail closed.
             raise IngressFailClosedError(
-                "rejected raw_wmbus item lacks msg_key for terminal ACK"
+                "rejected raw_wmbus item lacks msg_key for terminal ACK",
+                reason_code=INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
             )
         rejected.append(RejectedIngressItem(msg_key=msg_key, decision=verdict.decision))
     return tuple(allowed), tuple(rejected)
