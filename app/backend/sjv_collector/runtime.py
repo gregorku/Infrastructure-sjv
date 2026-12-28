@@ -304,6 +304,27 @@ class CollectorRuntime:
                 return self._reconnect_db(conn)
             return conn
 
+        if result.outcome == DeliveryOutcome.ISOLATED_REJECT:
+            isolated = 0 if result.accepted is None else result.accepted.isolated_count
+            batch_items = 0 if result.accepted is None else result.accepted.batch_item_count
+            logger.info(
+                "event=isolated_reject topic=%s mid=%s reason_code=%s "
+                "batch_items=%s isolated_items=%s",
+                job.topic,
+                job.mid,
+                "REJECTED_RAW_WMBUS_MISSING_MSG_KEY",
+                batch_items,
+                isolated,
+            )
+            self.events.append(("isolated_reject", job.mid))
+            self._send_delivery_puback(job, result, stop_on_failure=False)
+            if connection_unusable(conn) and not self._stop.is_set():
+                return self._reconnect_db(conn)
+            return conn
+
+        if result.accepted is not None and result.accepted.isolated_count:
+            self.events.append(("isolated_reject", job.mid))
+
         if result.outcome == DeliveryOutcome.R7_ALL_REJECT:
             self.events.append(("r7_all_reject", job.mid))
             published = self._publish_delivery_application_ack(

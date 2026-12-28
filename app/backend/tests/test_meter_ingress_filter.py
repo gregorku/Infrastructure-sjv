@@ -140,7 +140,7 @@ class MeterIngressFilterTests(unittest.TestCase):
         self.assertIn("ingest_receipts", forbidden)
         self.assertIn("ingest_payloads", forbidden)
         fields = set(AggregatedRejectStats.__dataclass_fields__)
-        self.assertEqual(fields, {"unknown", "not_current", "retired"})
+        self.assertEqual(fields, {"unknown", "not_current", "retired", "isolated"})
 
     def test_classify_wmbus_row_none(self):
         self.assertEqual(
@@ -245,6 +245,69 @@ class MeterIngressFilterTests(unittest.TestCase):
 
         with self.assertRaises(IngressFailClosedError):
             lookup_meter_for_ingress(Boom(), "TST", "04806798")
+
+    def test_invalid_msg_key_is_isolated_without_aborting_batch(self):
+        from sjv_ingest.contract import Item
+        from sjv_ingest.meter_ingress_filter import partition_items_for_ingress
+
+        class AllowOrUnknownConn:
+            def execute(self, sql, params=None):
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("TST", "04806798"):
+                            return (1, "active", True)
+                        return None
+
+                return Result()
+
+        allow_frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
+            "04806798"
+        )
+        unknown_frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
+            "deadbeef"
+        )
+        items = (
+            Item(index=0, original=allow_frame, message_kind="raw_wmbus", msg_key=None),
+            Item(
+                index=1,
+                original=allow_frame,
+                message_kind="raw_wmbus",
+                msg_key="9f3c51a07be2d410-17-2",
+            ),
+            Item(index=2, original=unknown_frame, message_kind="raw_wmbus", msg_key=""),
+            Item(
+                index=3,
+                original=unknown_frame,
+                message_kind="raw_wmbus",
+                msg_key="   ",
+            ),
+            Item(
+                index=4,
+                original=unknown_frame,
+                message_kind="raw_wmbus",
+                msg_key="not-canonical",
+            ),
+            Item(
+                index=5,
+                original=unknown_frame,
+                message_kind="raw_wmbus",
+                msg_key="9f3c51a07be2d410-17-5",
+            ),
+        )
+        stats = AggregatedRejectStats()
+        allowed, rejected = partition_items_for_ingress(
+            AllowOrUnknownConn(), items, stats
+        )
+        self.assertEqual(len(allowed), 1)
+        self.assertEqual(allowed[0].msg_key, "9f3c51a07be2d410-17-2")
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(rejected[0].msg_key, "9f3c51a07be2d410-17-5")
+        self.assertEqual(stats.isolated, 4)
+        ack = application_ack_for_ingress_rejects(rejected)
+        self.assertEqual(
+            [row.msg_key for row in ack.results],
+            ["9f3c51a07be2d410-17-5"],
+        )
 
     def test_reject_ack_terminates_without_new_wire_status(self):
         rejected = (

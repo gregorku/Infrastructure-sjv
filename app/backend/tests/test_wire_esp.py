@@ -8,7 +8,11 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sjv_ingest.trusted_esp import TrustedEspAuth, TrustedEspAcceptInput, build_trusted_envelope
-from sjv_ingest.wire_esp import WireParseError, parse_esp_telegrams_payload
+from sjv_ingest.wire_esp import (
+    WireParseError,
+    parse_esp_telegrams_payload,
+    stored_telegrams_payload,
+)
 
 RECEIVED = datetime(2026, 11, 9, 13, 10, 5, tzinfo=timezone.utc)
 INSTANCE = "9f3c51a07be2d410"
@@ -350,6 +354,35 @@ class WireEspParseTest(unittest.TestCase):
                 ),
                 received_at=RECEIVED,
             )
+
+
+class StoredTelegramsPayloadTest(unittest.TestCase):
+    def test_all_kept_returns_original_bytes(self):
+        raw = _payload(_valid_body())
+        stored = stored_telegrams_payload(raw, (0,), parsed_item_count=1)
+        self.assertIs(stored, raw)
+
+    def test_mixed_keeps_allowed_frame_hex_including_crc(self):
+        allowed_hex = "2A442D2CFFEE"
+        rejected_hex = "00c0ffeeaa"
+        raw = _payload(
+            _valid_body(
+                items=[
+                    _item(frame=allowed_hex, msg_key=f"{INSTANCE}-17-1"),
+                    _item(frame=rejected_hex, msg_key=f"{INSTANCE}-17-2"),
+                ]
+            )
+        )
+        stored = stored_telegrams_payload(raw, (0,), parsed_item_count=2)
+        self.assertIsNot(stored, raw)
+        body = json.loads(stored.decode("utf-8"))
+        self.assertEqual(body["v"], 1)
+        self.assertEqual(body["tx"], _tx())
+        self.assertEqual(len(body["items"]), 1)
+        self.assertEqual(body["items"][0]["frame"], allowed_hex)
+        self.assertNotIn(rejected_hex, stored.decode("utf-8"))
+        parsed = parse_esp_telegrams_payload(stored, received_at=RECEIVED)
+        self.assertEqual(parsed.items[0].frame.original, bytes.fromhex(allowed_hex))
 
 
 if __name__ == "__main__":

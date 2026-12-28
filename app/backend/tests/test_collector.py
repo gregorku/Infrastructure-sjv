@@ -181,6 +181,25 @@ class PubackDecisionTests(unittest.TestCase):
         self.assertTrue(result.puback_allowed)
         self.assertIsNotNone(result.evaluated)
 
+    def test_isolated_only_batch_allows_puback_without_ack(self):
+        result = process_delivery(
+            FakeConn(),
+            _job(),
+            accept=lambda *args, **kwargs: AcceptedTelegramsDelivery(
+                payload_id=None,
+                payload_partition_month=None,
+                device_code="ESP-SJV-001",
+                auth=TrustedEspAuth(device_id=1, ingest_source_id=2, endpoint_id=3),
+                item_indexes=(),
+                rejected=(),
+                isolated_count=1,
+                batch_item_count=1,
+            ),
+        )
+        self.assertEqual(result.outcome, DeliveryOutcome.ISOLATED_REJECT)
+        self.assertTrue(result.puback_allowed)
+        self.assertIsNone(result.evaluated)
+
     def test_r7_all_reject_ack_build_failure_withholds_puback(self):
         def boom_evaluate(conn, accepted):
             raise RuntimeError("ack build failed")
@@ -432,23 +451,13 @@ class PubackDecisionTests(unittest.TestCase):
             secret_wmbus
         )
         item = Item(index=0, original=frame, message_kind="raw_wmbus", msg_key=None)
-        with self.assertRaises(IngressFailClosedError) as missing_ctx:
-            partition_items_for_ingress(UnknownConn(), (item,))
-        missing_exc = missing_ctx.exception
-        self.assertEqual(
-            str(missing_exc),
-            "rejected raw_wmbus item lacks msg_key for terminal ACK",
-        )
-        self.assertEqual(
-            missing_exc.reason_code,
-            INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
-        )
-        missing_text = self._assert_fail_closed_log(
-            missing_exc,
-            INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
-            secrets=secrets,
-        )
-        self.assertIn("allowlist_phase=None", missing_text)
+        from sjv_ingest.meter_ingress_filter import AggregatedRejectStats
+
+        stats = AggregatedRejectStats()
+        allowed, rejected = partition_items_for_ingress(UnknownConn(), (item,), stats)
+        self.assertEqual(allowed, ())
+        self.assertEqual(rejected, ())
+        self.assertEqual(stats.isolated, 1)
 
         class MissingMeterConn:
             def execute(self, *args, **kwargs):
@@ -684,6 +693,47 @@ class RuntimeFailClosedTests(unittest.TestCase):
         self.assertEqual(self.acks, [])
         self.assertFalse(self.runtime.ingress_blocked)
         self.assertTrue(self.runtime._accepting.is_set())
+
+    def test_isolated_reject_does_not_stop_runtime(self):
+        def accept(*args, **kwargs):
+            return AcceptedTelegramsDelivery(
+                payload_id=None,
+                payload_partition_month=None,
+                device_code="ESP-SJV-001",
+                auth=TrustedEspAuth(device_id=1, ingest_source_id=2, endpoint_id=3),
+                item_indexes=(),
+                rejected=(),
+                isolated_count=1,
+                batch_item_count=1,
+            )
+
+        self.runtime._client = SimpleNamespace(is_connected=lambda: True)
+        with self.assertLogs("sjv_collector.delivery", level="INFO") as captured:
+            self._handle(accept)
+        text = "\n".join(captured.output)
+        self.assertEqual(self.acks, [7])
+        self.assertFalse(self.runtime.ingress_blocked)
+        self.assertTrue(self.runtime._accepting.is_set())
+        self.assertIn("event=isolated_reject", text)
+        self.assertIn("reason_code=REJECTED_RAW_WMBUS_MISSING_MSG_KEY", text)
+        self.assertNotIn(RAW.decode("utf-8"), text)
+        later = _job(mid=8, topic="sjv/v1/dev/ESP-SJV-002/telegrams")
+
+        def later_accept(*args, **kwargs):
+            raise UnknownDeviceError("active device not found for device_code")
+
+        original = runtime_mod.process_delivery
+
+        def process(conn_worker, job):
+            return original(conn_worker, job, accept=later_accept)
+
+        runtime_mod.process_delivery = process
+        try:
+            self.runtime._handle_job(FakeConn(), later)
+        finally:
+            runtime_mod.process_delivery = original
+        self.assertEqual(self.acks, [7, 8])
+        self.assertFalse(self.runtime.ingress_blocked)
 
     def test_unauthorized_device_does_not_stop_runtime(self):
         def boom(*args, **kwargs):

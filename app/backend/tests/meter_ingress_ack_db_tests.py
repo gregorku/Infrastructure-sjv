@@ -57,6 +57,34 @@ def frame_for_wmbus(
     return bytes([0x2E, 0x44]) + m + wid
 
 
+def _wire_raw(items) -> bytes:
+    body = {
+        "v": 1,
+        "tx": {
+            "instance": INSTANCE,
+            "boot": 17,
+            "uptime_ms": 2000,
+            "at": RECEIVED.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        },
+        "items": [
+            {
+                "rx": {
+                    "instance": INSTANCE,
+                    "boot": 17,
+                    "uptime_ms": 1000,
+                },
+                "fmt": "B",
+                "crc": True,
+                "frame": item.frame.original.hex(),
+                "rssi": -70,
+                "msg_key": item.msg_key,
+            }
+            for item in items
+        ],
+    }
+    return json.dumps(body, separators=(",", ":")).encode("utf-8")
+
+
 def make_item(index: int, seq: int, wmbus_hex8: str, *, soft: bool = False) -> Item:
     frame = frame_for_wmbus(wmbus_hex8, soft=soft)
     return Item(
@@ -346,7 +374,7 @@ def test_mixed_ack_merges_tx2_and_rejects(conn, endpoint_id):
             conn,
             topic=TOPIC,
             device_code=DEVICE,
-            raw=b"{}",
+            raw=_wire_raw(batch),
             received_at=RECEIVED,
         )
         evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
@@ -427,6 +455,59 @@ def test_crc_original_preserved_and_gate(conn):
     print("PASS CRC: original preserved; gate blocks non-CRC frame")
 
 
+def test_isolated_invalid_msg_key_omitted_from_ack(conn, endpoint_id):
+    before = counts_forbidden(conn)
+    isolated_unknown = replace(make_item(0, 60, REJECT_ID), msg_key=None)
+    isolated_allow = replace(make_item(1, 61, ALLOW_ID), msg_key="  ")
+    valid_reject = make_item(2, 62, REJECT_ID)
+    valid_allow = make_item(3, 63, ALLOW_ID)
+    stats = AggregatedRejectStats()
+    allowed, rejected = partition_items_for_ingress(
+        conn,
+        (isolated_unknown, isolated_allow, valid_reject, valid_allow),
+        stats,
+    )
+    if [item.msg_key for item in allowed] != [f"{INSTANCE}-17-63"]:
+        fail(f"only canonical ALLOW item may enter TX1: {allowed!r}")
+    if [row.msg_key for row in rejected] != [f"{INSTANCE}-17-62"]:
+        fail(f"ACK rejects must keep only canonical keys: {rejected!r}")
+    if stats.isolated != 2:
+        fail(f"expected two isolated items, got {stats.isolated}")
+    auth = TrustedEspAuth(device_id=1, ingest_source_id=1, endpoint_id=endpoint_id)
+
+    class Parsed:
+        items = (isolated_unknown, isolated_allow, valid_reject)
+        received_at = RECEIVED
+
+    with (
+        patch("sjv_ingest.orchestrator.assert_topic_matches_device", return_value=DEVICE),
+        patch("sjv_ingest.orchestrator.resolve_trusted_auth", return_value=auth),
+        patch("sjv_ingest.orchestrator.parse_esp_telegrams_payload", return_value=Parsed),
+        patch("sjv_ingest.orchestrator.trusted_esp_accept") as mock_tx1,
+    ):
+        accepted = accept_telegrams_delivery(
+            conn,
+            topic=TOPIC,
+            device_code=DEVICE,
+            raw=b"{}",
+            received_at=RECEIVED,
+        )
+    mock_tx1.assert_not_called()
+    if accepted.isolated_count != 2 or accepted.tx1_committed:
+        fail(f"isolated mix must not TX1: {accepted!r}")
+    evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
+    statuses = {
+        row["msg_key"]: row["status"]
+        for row in evaluated.application_ack.to_wire()["results"]
+    }
+    if statuses != {f"{INSTANCE}-17-62": "unknown_meter"}:
+        fail(f"ACK must omit isolated items: {statuses}")
+    after = counts_forbidden(conn)
+    if after != before:
+        fail(f"isolated mix created durable rows: {before} -> {after}")
+    print("PASS isolated invalid msg_key omitted from ACK and TX1")
+
+
 def test_soft_address_allow_and_reject_ack_unknown_meter(conn):
     """Soft M-field known meter ALLOW; unknown still ACK unknown_meter, no durable write."""
     soft_allow = make_item(0, 50, ALLOW_ID, soft=True)
@@ -462,6 +543,7 @@ def main():
         test_mixed_ack_merges_tx2_and_rejects(conn, ids["endpoint_id"])
         test_repeat_reject_delivery_still_terminal(conn, ids["endpoint_id"])
         test_crc_original_preserved_and_gate(conn)
+        test_isolated_invalid_msg_key_omitted_from_ack(conn, ids["endpoint_id"])
         test_soft_address_allow_and_reject_ack_unknown_meter(conn)
     print("PASS meter_ingress_ack_db_tests")
 

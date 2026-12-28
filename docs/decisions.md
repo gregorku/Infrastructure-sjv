@@ -1,6 +1,6 @@
 # Rozhodnutí
 
-Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 17. 12. 2026 přibylo schválené **R41** (monitoring M1–M18, N1–N5); R7, R31, R36, R37-O2, R39 a MQTT topics/envelope se nemění. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením. Dne 19. 12. 2026 přibylo schválené **R42** (testovací VPS a řízený přenos sběru do produkce). R7, R31, R39, R41, MQTT envelope/topics/ACK a PostgreSQL jako dlouhodobý zdroj pravdy se nemění. R42 samo o sobě neznamená dokončený přenos ani produkční připravenost. Dne 20. 12. 2026 je potvrzený dlouhodobý provozní postup etap **A–D** (dokončení datové části na testovacím VPS, čistá instalace, samostatně schválené produkční nasazení, další vývoj na testu). Téhož dne je výslovně rozhodnuto, že testovací data se do produkce nepřenášejí. Tento zápis nemění R7, R31, R33, R39, R41 ani datové kontrakty. Žádná z etap A–D není tímto zápisem označená jako dokončená. Dne 27. 12. 2026 přibylo schválené **R43** o správě a registraci přijímačů. R7, R31, R37, R39, R41, R42, MQTT envelope/topics/ACK a `sjv_registry` jako registr měřidel se nemění. R43 samo o sobě neznamená existenci webové administrace ani dokončenou databázovou registraci přijímačů. Téhož dne přibylo schválené **R44** o trvalé identitě měřidel a přijímačů, aktivní a historické evidenci. Téhož dne se R44 zpřesnilo podle schválené denní historie R39 a podle jednoznačných kategorií životního cyklu měřidel. R7, R31, R39, R41, R43, retenční lhůty a MQTT kontrakt se nemění. R44 samo o sobě neznamená implementaci administrativních operací, změnu schématu ani změnu retence.
+Stav: dokumentace po technické revizi (kolo 3) z 9. 11. 2026, doplněná 10. 11. 2026 o univerzální datovou vrstvu a ACRIOS (rozhodnutí 15–19), druhé kolo kontroly příjmu (20–24), třetí kolo (25–30) a upřesnění formulace 20 a 26 ve čtvrtém kole. Dne 17. 12. 2026 přibylo schválené **R41** (monitoring M1–M18, N1–N5); R7, R31, R36, R37-O2, R39 a MQTT topics/envelope se nemění. Dne 16. 11. 2026 přibylo rozhodnutí R31 o výměnách a metrologické historii. Téhož dne se uzavřely jeho tři otevřené body: metrologické lhůty a upozornění, význam `failed` a shoda `location`. R1–R30 zůstávají schválené a beze změny. Dne 17. 11. 2026 přibylo rozhodnutí R32 o doručení s prokázaným `message_ref` po `timed_out`. R1–R31 se nemění. Dne 20. 11. 2026 přibylo rozhodnutí R33 o PostgreSQL 19 a o zahájení ostrého sběru 1. 1. 2027. Znění rozhodnutí 1–32 a revizí R1–R32 se nemění. Téhož dne přibylo rozhodnutí R34 o dokončení ingest schématu a 26. 11. 2026 R36 o obecné telemetrii a bateriovém monitoringu. Znění R1–R35 se nemění. Dne 28. 11. 2026 přibylo schválené kontraktní rozhodnutí R37 o důkazu identity položky fronty vlastního ESP32 (`esp_queue_v1`). Znění R1–R36 se nemění. Téhož dne bylo schváleno doplnění **R37-O1** (D1, D2, D4, D6, D7) o application ACK, `content_mismatch` a oddělení MQTT PUBACK. Znění R20, R29, R35 a R37 se nemění; O1 je uzavírá v rozsahu ACK/receipt projekce. Téhož dne bylo schváleno doplnění **R37-O4** (varianta B) o trusted ESP MQTT příjem, DB pojistku P4 a SECURITY DEFINER funkce. Znění R20, R29, R35, R37 a R37-O1 se nemění. Dne 29. 11. 2026 bylo u O4 uzavřeno **U3**: `device_external_ids.origin` doplňuje hodnotu `collector` (technický původ operace důvěryhodného collectoru; není admin role). Dne 29. 11. 2026 bylo schváleno doplnění **R37-O2** o pořadí `seq` vůči LittleFS, obnově poškozených záznamů, vyčerpání `seq` a zákazu dropu nepotvrzených položek. Znění R20, R29, R35, R37, R37-O1 a R37-O4 se nemění. Téhož dne bylo schváleno doplnění **R37-O3** o NVS boot epochu, provisioning, eFuse kotvu, dvoufázovou rotaci `esp_instance` na zařízení a L5 committed record (včetně mikro-upřesnění L5-A/B/C). Téhož dne O3 doplňuje **explicitní administrátorskou autorizaci** každé rotace identity A→B (zařízení ani VPS nesmí rotaci schválit samy). Znění R20, R29, R35, R37, R37-O1, R37-O2 a R37-O4 se nemění mimo nezbytné odkazy na toto doplnění. Schválení R37/O1/O2/O3/O4 neznamená produkční připravenost collectoru, firmwaru, SQL migrací ani evaluatoru a **nenahrazuje** fyzické brown-out testy na ESP32-S3. Schválení dokumentace neznamená souhlas s nasazením. Dne 19. 12. 2026 přibylo schválené **R42** (testovací VPS a řízený přenos sběru do produkce). R7, R31, R39, R41, MQTT envelope/topics/ACK a PostgreSQL jako dlouhodobý zdroj pravdy se nemění. R42 samo o sobě neznamená dokončený přenos ani produkční připravenost. Dne 20. 12. 2026 je potvrzený dlouhodobý provozní postup etap **A–D** (dokončení datové části na testovacím VPS, čistá instalace, samostatně schválené produkční nasazení, další vývoj na testu). Téhož dne je výslovně rozhodnuto, že testovací data se do produkce nepřenášejí. Tento zápis nemění R7, R31, R33, R39, R41 ani datové kontrakty. Žádná z etap A–D není tímto zápisem označená jako dokončená. Dne 27. 12. 2026 přibylo schválené **R43** o správě a registraci přijímačů. R7, R31, R37, R39, R41, R42, MQTT envelope/topics/ACK a `sjv_registry` jako registr měřidel se nemění. R43 samo o sobě neznamená existenci webové administrace ani dokončenou databázovou registraci přijímačů. Téhož dne přibylo schválené **R44** o trvalé identitě měřidel a přijímačů, aktivní a historické evidenci. Téhož dne se R44 zpřesnilo podle schválené denní historie R39 a podle jednoznačných kategorií životního cyklu měřidel. R7, R31, R39, R41, R43, retenční lhůty a MQTT kontrakt se nemění. R44 samo o sobě neznamená implementaci administrativních operací, změnu schématu ani změnu retence. Dne 28. 12. 2026 přibylo schválené **R45** o okamžitém odmítání nepovolených přijímačů a rádiových měřidel. R7 zůstává základem zákazu ukládání neznámých měřidel a jejich telegramů. R45 zpřesňuje pořadí příjmu: fyzické měřidlo se ověří před TX1. R37 §3 bod 4 se pro nepovolené fyzické měřidlo nahrazuje pravidlem R45. MQTT envelope, topic names, formát `msg_key` a seznam ACK literálů se nemění. R45 samo o sobě neznamená hotovou implementaci ověření před pracovní frontou collectoru. Téhož dne přibylo schválené upřesnění evidence přijímačů `disabled` a `revoked`. Dočasná deaktivace a trvalé vyřazení zůstávají oddělené administrativní stavy. Význam R43, R44 a R45 se tím nemění. Toto upřesnění samo o sobě nerozhoduje odstranění MQTT účtu. Téhož dne přibylo schválené rozhodnutí, že `retired` u měřidla a `revoked` u přijímače jsou terminální stavy. Běžná administrativní aktivace je nevrací. Výjimečná oprava chybného vyřazení zůstává samostatný auditovaný postup a tímto zápisem se neimplementuje. Běžné ukončení instalace měřidla ve stavu `active` dál umožňuje opětovnou instalaci podle R44. Téhož dne přibylo schválené doplnění pravidel `remove_meter` a `replace_meter` a zachování historických dat. Ukončení instalace, výměna ani trvalé vyřazení nesmí poškodit historická data. `remove_meter` a `replace_meter` `meters.status` na `retired` nemění.
 
 ## Potvrzená rozhodnutí
 
@@ -204,6 +204,8 @@ Systém zavádí samostatnou tabulku `ingest_payload_items`, která uchovává j
 9. Payload bez konečných příjmů představuje nedokončené vyhodnocení. Po restartu lze vyhodnocení obnovit z původního payloadu a trvale uložených položek. Obnova nesmí používat hash jako identitu ani vytvářet duplicity telegramů či odečtů. Příjem, jehož vyhodnocení již bylo potvrzeno, se nesmí znovu zpracovat jako nový příjem.
 
 R35 neschvaluje nové statusy příjmu, změnu `ingest_message_keys.outcome`, zápis do `meter_readings`, deduplikační algoritmus, pravidla fragmentace ani transportní adaptéry. Tyto oblasti zůstávají předmětem samostatného vyhodnocení a schválení.
+
+**Upřesnění R35 (28. 12. 2026):** obecně se zachovávají původní bajty přijatých povolených telegramů. U MQTT dávky, jejíž všechny položky jsou povolené, `ingest_payloads.payload` uchovává původní přijaté bajty. U MQTT dávky, která obsahuje odmítnuté nebo izolované položky, se ukládá bezpečná obálka pouze s položkami, které vstoupily do TX1. Původní rámce povolených položek včetně CRC se nemění. Původní nefiltrované transportní tělo se po filtraci neuchovává. R7 a R45 mají přednost před požadavkem na uchování celé transportní obálky. `payload_sha256` je kontrola integrity skutečně uložených bajtů a není identitou zprávy.
 
 ## Doplnění 26. 11. 2026: obecná telemetrie a bateriový monitoring
 
@@ -991,6 +993,263 @@ R44 nemění R7, R31, R39, R41 ani R43. `sjv_registry` zůstává registrem mě�
 
 **Stav 27. 12. 2026:** rozhodnutí je zapsané. Schéma už drží identity v `meters` a `devices`. Allowlist i resolver přístroj bez aktivní provozní podmínky do příjmu nepustí. Chybí provozní operace trvalého vyřazení, granty změny stavu, administrativní pohledy připravených, aktivních a historických měřidel a zákaz DELETE identity pro vlastníka. Webová administrace zůstává etapa D. Živá databáze se tímto zápisem znovu nečetla.
 
+## Doplnění 28. 12. 2026: okamžité odmítání nepovolených přijímačů a měřidel
+
+**R45 – Okamžité odmítání nepovolených přijímačů a rádiových měřidel**
+
+Schválené 28. 12. 2026. Cíl: žádný nepovolený přijímač ani telegram od nepovoleného rádiového měřidla nesmí zatěžovat aplikační zpracování, pracovní fronty ani databázi novými ingest záznamy. Odmítnutí nových dat nemaže identitu měřidla v `meters` ani přijímače v `devices`. R1–R44 zůstávají historická rozhodnutí; jejich původní znění se tímto zápisem nepřepisuje. MQTT envelope, topic names, formát `msg_key` a seznam ACK literálů se nemění. R45 stanovuje požadovaný výsledek. Hotový technický mechanismus ověření před pracovní frontou collectoru tímto zápisem nevzniká.
+
+### Přijímače
+
+- Přijímač smí předávat data jen tehdy, když jeho identita existuje v `devices`, je aktivní a má jednoznačnou platnou vazbu na odpovídající `ingest_sources` a povolený endpoint.
+- Autentizace MQTT, topic ACL a databázová identita musí odpovídat témuž přijímači ([R43](decisions.md)).
+- Přijímač bez platné registrace, deaktivovaný (`disabled`) nebo trvale vyřazený (`revoked`) nesmí vstoupit do aplikačního příjmu.
+- Jeho data se nesmějí ukládat ani zařazovat do pracovní fronty.
+- Samotná existence MQTT účtu není důkazem povolené databázové identity.
+- `disabled` je dočasná deaktivace. `revoked` je trvalé vyřazení. Ani jeden stav nemaže identitu v `devices` ([R44](decisions.md)). `disabled` není totéž co `revoked`.
+- Neaktivní přijímač nesmí projít `resolve_trusted_auth` a nesmí předávat nová data do SJV. To platí pro `disabled` i `revoked`.
+- Vyřazení přijímače (`revoked`) znamená přesun z aktivní evidence do historického pohledu administrace. Řádek `devices` se fyzicky nepřesouvá ani nemaže. Nová archivní tabulka se nezavádí.
+- Historický, tedy trvale vyřazený (`revoked`) přijímač zůstává dostupný v historickém pohledu administrace. Jeho dosavadní telemetrie, události, identifikátory a vazby zůstávají podle příslušných retenčních pravidel R36, R41 a R44. Dočasně deaktivovaný (`disabled`) přijímač do tohoto historického pohledu nepatří.
+- Dočasně deaktivovaný (`disabled`) přijímač zůstává v `devices`. Identita se nemaže. Zobrazuje se v samostatném administrativním seznamu dočasně deaktivovaných přijímačů. Deaktivace není přesun do historického pohledu. Detail: [doplnění 28. 12. 2026 o evidenci `disabled` a `revoked`](#doplnění-28-12-2026-evidence-přijímačů-disabled-a-revoked).
+- Historická identita přijímače zůstává zachována podle R43/R44. Vyřazení identitu nemaže.
+
+### Rádiová měřidla
+
+- Povolené je pouze měřidlo evidované v `meters`, se stavem `active` a otevřenou instalací ([R44](decisions.md)).
+- Kategorie R44 zůstávají: **připravené** (`status = active`, bez jakékoliv instalace); **aktivní** (`status = active` a otevřená instalace, `removed_at IS NULL`); **historické** (`status = retired`, nebo `status = active`, již instalované, ale nyní bez otevřené instalace).
+- Neznámé, připravené, historické nebo jinak nepovolené měřidlo se okamžitě odmítne.
+- Historické měřidlo není neznámé měřidlo. Jeho identita zůstává v `meters`, identifikátory, historické odečty, provenience, instalace a výměny zůstávají podle R39/R44. Nový telegram historického měřidla se odmítne a do nového příjmu nesmí vstoupit.
+- Vyřazení měřidla znamená přesun z aktivní evidence do historického pohledu administrace. Do historického pohledu patří celá kategorie R44 **historické**, včetně `status = active`, již instalovaného a nyní bez otevřené instalace. Řádek `meters` se fyzicky nepřesouvá ani nemaže. Nová archivní tabulka se nezavádí.
+- Odmítnutí nového telegramu není smazání zařízení ani měřidla. Měřidlo v historické evidenci nesmí být povolené pro nový příjem dat.
+- Odmítnutý telegram se nesmí dostat do TX1 ani TX2.
+- Nesmí vzniknout `ingest_payloads`, `ingest_payload_items`, `ingest_receipts`, `ingest_message_keys`, `raw_telegrams`, `raw_telegram_daily`, `decode_queue`, `unknown_meter_sightings` ani jiné trvalé záznamy o odmítnutém rádiovém telegramu.
+- Odmítnutý telegram se nesmí zachovávat pro pozdější reprocess.
+
+### Izolace odmítnutých dat
+
+- Odmítnutá data nesmějí obsazovat pracovní frontu collectoru určenou pro povolené zprávy.
+- Nesmějí blokovat povolená data.
+- Nesmějí vyvolat `queue_full`, `ingress_stopped`, fail-closed kvůli běžnému odmítnutí ani restartovací smyčku.
+- Odmítnutí musí být rychlé, deterministické a oddělené od zpracování povolených dat.
+- Systémová chyba při ověření registru se musí odlišit od běžného odmítnutí. Nesmí se vydávat za neznámé měřidlo ani za nepovolený přijímač.
+
+### Potvrzení
+
+- MQTT QoS 1 doručení odmítnutých dat musí být korektně ukončeno PUBACK, aby broker nedoručoval tutéž zprávu opakovaně.
+- U autentizovaného a povoleného ESP musí být pro rozpoznaný nepovolený telegram použit Application ACK `unknown_meter`, aby ESP mohlo odstranit položku ze své persistentní fronty.
+- Application ACK není přijetí ani uložení telegramu. Literál `unknown_meter` ukončí ESP frontu. U historického, připraveného nebo jinak evidovaného, ale nepovoleného měřidla neznamená, že řádek v `meters` chybí.
+- MQTT PUBACK a Application ACK zůstávají dvě rozdílná potvrzení ([R37-O1](decisions.md) D7).
+- Pokud chybí identifikátor `msg_key`, Application ACK položky ESP fronty vzniknout nemůže. Dokumentace ACK bez identifikátoru nevymýšlí. Transportní MQTT PUBACK a potvrzení položky ESP fronty zůstávají oddělené.
+- Položka bez platného `msg_key` se izoluje. Za neplatný `msg_key` se považuje chybějící hodnota, prázdný řetězec, řetězec jen z whitespace a hodnota, která nesplňuje kanonický formát R37. Izolovaná položka nevstoupí do TX1, neuloží se, nezaloží `ingest_rejections`, `ingest_receipts`, `ingest_message_keys`, `unknown_meter_sightings` ani raw telegram a nedostane Application ACK. Collector se kvůli ní nezastaví a MQTT se neodpojí. Izolace jedné položky nepřeruší zpracování ostatních položek stejné dávky.
+- Platná položka ALLOW s kanonickým `msg_key` pokračuje TX1, TX2 a Application ACK. Platná položka REJECT s kanonickým `msg_key` dostane Application ACK `unknown_meter`. ACK obsahuje jen položky s platným `msg_key`.
+- Pokud dávka po izolaci neobsahuje žádnou položku pro TX1 ani žádný Application ACK, MQTT PUBACK smí ukončit QoS 1 doručení až po dokončení izolace. PUBACK je jen transportní potvrzení brokeru. Není Application ACK a není potvrzením zpracování položky ESP. Bez `msg_key` se nevytváří náhradní identita z hashe.
+- Chování ESP firmware při PUBACK bez Application ACK tímto zápisem není provozně ověřené.
+
+### Vztah k R7, R20 a R37
+
+- R7 zůstává základem zákazu ukládání neznámých měřidel a jejich telegramů.
+- R45 zpřesňuje pořadí: fyzické měřidlo se ověří před TX1.
+- R37 §3 bod 4 se pro nepovolené fyzické měřidlo nahrazuje pravidlem R45: neznámé měřidlo nezakládá ani nevyžaduje R20 deduplikaci.
+- R20 se používá pro povolené položky s prokázanou identitou ESP fronty.
+- P1–P7 z R37 zůstávají pro povolené ESP položky zachovány.
+- R37-O1 pravidla Application ACK a MQTT PUBACK zůstávají zachována, pokud nejsou v přímém rozporu s R45.
+- Nepovolená položka nesmí být uložena jen proto, aby bylo možné provést R20 deduplikaci.
+- U smíšené dávky se nepovolené položky odmítnou a povolené položky se zpracují standardní cestou. Odmítnuté položky nesmějí blokovat ostatní.
+
+### Požadované pořadí příjmu
+
+1. Ověření identity a oprávnění přijímače.
+2. Ověření topicu vůči autentizované identitě.
+3. Rychlé rozpoznání a odmítnutí nepovolených dat.
+4. U povoleného měřidla pokračování do TX1.
+5. R37 proof a R20 deduplikace povolené položky.
+6. TX2, CRC, raw evidence a případná dekódovací fronta.
+
+### Rozlišení stavů příjmu
+
+- **Běžné odmítnutí nepovoleného přijímače:** data nevstoupí do aplikačního příjmu, neuloží se a collector se kvůli tomu nezastaví. Identita přijímače v `devices` zůstává.
+- **Běžné odmítnutí nepovoleného měřidla:** telegram nevstoupí do TX1 ani TX2, neuloží se a collector se kvůli tomu nezastaví. U připraveného i historického měřidla identita v `meters` zůstává. Historické měřidlo se tím nestává neznámým.
+- **Systémová chyba databázového registru:** lookup nebo ověření autoritativního registru selže. To není běžné odmítnutí a není to `unknown_meter`.
+- **Chyba transportu nebo neplatná obálka:** payload nelze bezpečně číst jako platnou ESP telegrams obálku. To není verdikt allowlistu měřidla.
+
+### Požadavek další implementační etapy
+
+Současný collector v `runtime.py` vkládá příchozí MQTT payload do `runtime.jobs` už v `_on_message`. Databázové ověření přijímače a filtr měřidel probíhají až následně v workeru. To R45 nesplňuje. Požadavek další etapy:
+
+- ověření nepovolených dat musí proběhnout před jejich vložením do pracovní fronty;
+- MQTT callback nesmí být blokován dlouhými databázovými operacemi;
+- případná cache allowlistu musí mít bezpečnou aktualizaci a nesmí propustit zastarale povolené zařízení nebo měřidlo;
+- chyba nebo zastarání autoritativního registru nesmí být zaměněno za běžné odmítnutí;
+- odmítnuté položky nesmějí vyvolat restart collectoru.
+
+Konkrétní implementační mechanismus se tímto rozhodnutím nevybírá. Přednačtená cache se nezavádí bez návrhu její invalidace, obnovy a chování při výpadku DB.
+
+### Co R45 nemění
+
+- R7 jako základ zákazu ukládání neznámých měřidel.
+- R43 a R44: identita vyřazeného zařízení se nemaže. Měřidla zůstávají v `meters`, přijímače v `devices`. Historická evidence je kategorie nebo pohled administrace, nikoli nová databázová tabulka.
+- MQTT envelope, topic names, formát `msg_key` a ACK literály. Literál `unknown_meter` ukončí položku ESP fronty a neznamená, že historické měřidlo chybí v `meters`.
+- Schválené retenční lhůty. R45 nezavádí novou retenční kategorii. Historické odečty, provenience, instalace, výměny a dosavadní telemetrie přijímačů zůstávají podle R39/R44 a ostatních schválených retenčních pravidel, pro statistiky a administrativní dohled.
+- Schéma databáze. R45 nezavádí novou tabulku, archivní tabulku, evidenci odmítnutých rádiových telegramů, trvalé receipts pro nepovolené telegramy ani nový deduplikační mechanismus.
+- `unknown_meter_sightings` zůstává legacy tabulkou; radio ingress ji neplní.
+
+**Stav 28. 12. 2026:** rozhodnutí je zapsané. Filtr měřidel před TX1 a odmítnutí bez trvalého zápisu radio unknown už odpovídají R7. Položka bez platného `msg_key` se v collector cestě izoluje bez TX1, bez Application ACK a bez zastavení collectoru; po izolaci smí PUBACK ukončit MQTT doručení. Ověření nepovolených dat před pracovní frontou collectoru **není** implementované. Chování ESP firmware při PUBACK bez Application ACK zůstává provozně neověřené.
+
+## Doplnění 28. 12. 2026: evidence přijímačů `disabled` a `revoked`
+
+Schválené 28. 12. 2026. Toto upřesnění rozlišuje dočasně deaktivované přijímače (`disabled`) a trvale vyřazené přijímače (`revoked`). Je v souladu s R43, R44 a R45. Původní znění R43, R44 a R45 se tímto zápisem nepřepisuje. Schéma, nová archivní tabulka ani pravidla `replace_meter` a `remove_meter` se nemění.
+
+### Stav `disabled`
+
+- `disabled` znamená dočasnou deaktivaci přijímače.
+- Přijímač zůstává v hlavní evidenci `devices`.
+- Identita, identifikátory, historické vazby a auditní historie se zachovávají.
+- Přijímač se nezobrazuje mezi aktivními přijímači.
+- Zobrazuje se v samostatném administrativním seznamu dočasně deaktivovaných přijímačů.
+- Nesmí přijímat nová data prostřednictvím `resolve_trusted_auth`.
+- Samotná deaktivace není trvalé vyřazení a není přesun do historického pohledu.
+
+### Stav `revoked`
+
+- `revoked` znamená trvalé vyřazení přijímače z provozu.
+- Přijímač zůstává v hlavní evidenci `devices`.
+- Identita, identifikátory, historické vazby a auditní historie se zachovávají.
+- Zobrazuje se v historickém pohledu přijímačů.
+- Nesmí přijímat nová data prostřednictvím `resolve_trusted_auth`.
+- Přechod do `revoked` je samostatná administrativní operace.
+
+### Společné zásady
+
+- `disabled` a `revoked` jsou oddělené stavy.
+- Deaktivace sama o sobě neznamená trvalé vyřazení.
+- Historická evidence je administrativní pohled. Není to samostatná databázová tabulka.
+- Ani deaktivace, ani trvalé vyřazení nesmí fyzicky mazat řádek z `devices`.
+- Zachování identity neznamená zachování oprávnění k MQTT komunikaci. Otázka fyzického odstranění MQTT účtu zůstává otevřená.
+- Neaktivní přijímač nesmí být autorizován k příjmu nových dat. To platí pro `disabled` i `revoked`.
+- Případná opětovná aktivace dočasně deaktivovaného (`disabled`) přijímače musí respektovat bezpečnostní pravidla a je samostatnou administrativní operací. `revoked` je terminální stav. Běžná aktivace ho zpět do aktivního provozu nepřevádí. Detail: [doplnění 28. 12. 2026 o terminálních stavech](#doplnění-28-12-2026-terminální-stavy-retired-a-revoked).
+
+**Stav 28. 12. 2026:** pravidlo je zapsané. Administrativní seznamy a provozní změna `devices.status` zůstávají neimplementované. Tento zápis kód, schéma, testy ani provoz nemění.
+
+## Doplnění 28. 12. 2026: terminální stavy `retired` a `revoked`
+
+Schválené 28. 12. 2026. Toto rozhodnutí stanovuje nevratnost trvalého vyřazení měřidel a přijímačů. Je v souladu s R43, R44 a R45. Původní znění R43, R44 a R45 se tímto zápisem nepřepisuje. Schéma, nová archivní tabulka ani pravidla `replace_meter` a `remove_meter` se nemění. Operace výjimečné opravy se tímto zápisem neimplementuje.
+
+### Měřidla – `retired`
+
+- `retired` znamená trvalé vyřazení měřidla.
+- Jde o terminální stav.
+- Běžná administrativní aktivace nesmí převést `retired` zpět na `active`.
+- Případná oprava chybného vyřazení je možná pouze jako výjimečný, samostatný a auditovaný administrativní postup.
+- Identita, sériová čísla, historické vazby, instalace, odečty a provenience zůstávají.
+- Vyřazení nesmí fyzicky mazat záznam z `meters`.
+
+### Přijímače – `revoked`
+
+- `revoked` znamená trvalé vyřazení přijímače.
+- Jde o terminální stav.
+- Běžná administrativní aktivace nesmí převést `revoked` zpět do aktivního provozu.
+- Případná oprava chybného vyřazení je možná pouze jako výjimečný, samostatný a auditovaný administrativní postup.
+- Identita, identifikátory, historické vazby a auditní historie zůstávají.
+- Vyřazení nesmí fyzicky mazat záznam z `devices`.
+- Opětovná aktivace slíbená v R43 platí pro dočasnou deaktivaci (`disabled`). Běžná aktivace `revoked` nevrací.
+
+### Vyřazení a běžné ukončení instalace
+
+- Měřidlo se statusem `active`, které již nemá otevřenou instalaci, zůstává způsobilé k případné opětovné instalaci podle R44.
+- Samotné `remove_meter` nebo `replace_meter` `meters.status` na `retired` nemění. Trvalé vyřazení je samostatná administrativní operace.
+- Opětovná instalace měřidla ve stavu `active` není návratem z `retired`.
+- Detail pravidel `remove_meter`, `replace_meter` a zachování historických dat: [doplnění 28. 12. 2026](#doplnění-28-12-2026-ukončení-instalací-výměna-měřidel-a-zachování-historických-dat).
+
+### Historie a bezpečnost
+
+- `retired` a `revoked` zůstávají v historickém pohledu administrace.
+- Historická evidence není nová databázová tabulka.
+- Ani jeden terminální stav nesmí být běžnou cestou změněn zpět.
+- Výjimečná oprava musí být auditovaná a nesmí obejít bezpečnostní pravidla příjmu dat.
+- Zachování identity neznamená zachování oprávnění přijímat nová data.
+- Otázka fyzického odstranění MQTT účtu zůstává otevřená.
+
+**Stav 28. 12. 2026:** rozhodnutí je zapsané. Provozní operace trvalého vyřazení ani výjimečné opravy nejsou implementované. Tento zápis kód, schéma, testy ani provoz nemění.
+
+## Doplnění 28. 12. 2026: ukončení instalací, výměna měřidel a zachování historických dat
+
+Schválené 28. 12. 2026. Toto doplnění sjednocuje pravidla `remove_meter` a `replace_meter` a stanovuje, že ukončení instalace, výměna ani trvalé vyřazení měřidla nesmí poškodit historická data ani možnost jejich zobrazení v administraci. Navazuje na R31, R39, R43, R44 a R45. Původní znění těchto rozhodnutí se tímto zápisem nepřepisuje. Schéma, nová archivní tabulka ani retenční pravidla se nemění. Administrativní operace se tímto zápisem neimplementují.
+
+### `remove_meter`
+
+- `remove_meter` ukončuje aktuální instalaci měřidla.
+- Uzavře příslušnou instalační vazbu vyplněním `removed_at`.
+- Samotná operace nemění `meters.status` z `active` na `retired`.
+- Měřidlo zůstává v hlavní evidenci `meters`.
+- Měřidlo ve stavu `active`, které nemá otevřenou instalaci, zůstává způsobilé k opětovné instalaci podle R44.
+- Historická instalace a všechny její vazby zůstávají zachované.
+
+### `replace_meter`
+
+- `replace_meter` je řízená výměna měřidla.
+- Ukončí dosavadní instalaci původního měřidla.
+- Zachová původní měřidlo v evidenci.
+- Zachová historickou instalační vazbu původního měřidla.
+- Založí odpovídající instalační vazbu nového měřidla.
+- Původní měřidlo se automaticky nepřevádí do stavu `retired`.
+- Pokud je původní měřidlo nadále ve stavu `active`, může být podle R44 později znovu instalováno.
+- Nové měřidlo musí splňovat podmínky pro instalaci podle R44.
+
+### Zachování historických dat
+
+Každá operace ukončení instalace, výměny nebo trvalého vyřazení musí zachovat vše potřebné pro správné zobrazení historických údajů.
+
+Musí zůstat zachováno zejména:
+
+- trvalá identita měřidla v `meters`;
+- výrobce, typ, výrobní číslo a další evidenční údaje potřebné k identifikaci měřidla;
+- historické instalační vazby včetně časových údajů instalace a odebrání;
+- vazba měřidla na příslušné odběrné místo nebo jiný evidovaný objekt za dobu jeho instalace;
+- historické odečty v `meter_readings`;
+- provenience odečtů v `reading_provenance`;
+- denní historické hodnoty v `meter_daily_values`;
+- údaje potřebné k rozlišení jednotlivých měřidel při zobrazení historie před výměnou a po výměně;
+- potřebné jednotky, názvy a popisné údaje pro správnou interpretaci historických hodnot.
+
+Historické zobrazení musí být schopné určit, které měřidlo bylo v konkrétním období přiřazeno k danému odběrnému místu, a zobrazit jeho příslušné hodnoty i po výměně nebo vyřazení.
+
+Historická data nesmějí být při výměně nebo vyřazení přepsána hodnotami nového měřidla ani sloučena způsobem, který by znemožnil rozlišit jejich původ.
+
+V současném návrhu je evidovaný objekt instalace byt: `meter_installations.apartment_id`. Umístění v bytě je `meter_installations.location`. Samostatná tabulka odběrného místa v návrhu není. Výrobce rádiové identity je `meters.manufacturer_code`. Výrobní číslo z typového štítku je v `meter_external_ids` na streamu `nameplate`. Typ a jednotka jsou `meters.medium`, `meters.model`, `meters.wmbus_type` a `meters.unit`. Odečty zůstávají u `meter_id`. `installation_id` v `meter_readings` se podle R8 nepřidává. Přiřazení měřidla k bytu v čase se určuje z `meter_installations`. Zda historické zobrazení potřebuje samostatné odběrné místo, čitelný název výrobce nebo povinné výrobní číslo, zůstává otevřené. Nové tabulky ani sloupce se tímto zápisem nezavádějí.
+
+### Retence
+
+- `meter_readings`, `reading_provenance` a `meter_daily_values` se uchovávají podle schválených pravidel R39 a R44 bez časového omezení.
+- `meter_daily_values` zachovává poslední platnou denní hodnotu a pravidla carry-forward.
+- Provozní a technická data, včetně raw telegramů, mají vlastní retenční pravidla podle příslušných rozhodnutí.
+- R44 nesmí být interpretováno jako požadavek na neomezené uchovávání všech provozních telegramů.
+- Cyklická retence provozních dat nesmí odstranit údaje nezbytné pro historické statistiky a zobrazení spotřeby.
+
+### Trvalé vyřazení měřidla
+
+- `retired` je terminální stav.
+- Trvalé vyřazení je samostatná administrativní operace, nikoli automatický důsledek `remove_meter` nebo `replace_meter`.
+- Měřidlo zůstává v `meters`.
+- Všechny historické vazby a údaje potřebné pro zobrazení historie zůstávají zachované.
+- Měřidlo se zobrazí v historické evidenci.
+- Běžná aktivace nesmí převést `retired` zpět na `active`.
+
+### Zákaz poškození historických vazeb
+
+Žádná z těchto operací nesmí:
+
+- fyzicky odstranit historické měřidlo;
+- odstranit nebo přepsat historickou instalaci;
+- odstranit historické odečty nebo jejich provenienci;
+- odstranit denní historické hodnoty;
+- zrušit historickou vazbu na odběrné místo;
+- změnit identitu původního měřidla tak, aby se jeho historie zobrazovala jako historie jiného měřidla;
+- způsobit, že historické hodnoty po výměně měřidla zmizí z administrace.
+
+Uzavření instalace vyplněním `removed_at` historickou instalaci nemaže. Oprava už uložené výměny zůstává auditovaný postup podle R31 a nesmí historická data původního měřidla přepsat hodnotami nového měřidla.
+
+**Stav 28. 12. 2026:** pravidla jsou zapsaná. Knihovna `sjv_registry` operace `remove_meter` a `replace_meter` obsahuje. Webová administrace a provozní UI historie **NEIMPLEMENTOVÁNO**. Tento zápis kód, schéma, testy ani provoz nemění.
+
 ## Otevřené body
 
 Hodnoty, které nejsou známé, se nedoplňují odhadem.
@@ -1038,7 +1297,16 @@ Hodnoty, které nejsou známé, se nedoplňují odhadem.
 | **R42** Postup po přechodu: testovací VPS bez produkčních secrets a bez neřízeného sběru | zákaz souběžného produkčního sběru |
 | **R43** Schválený provozní SQL postup ruční registrace přijímače, včetně připojení a kontroly částečného zápisu | pokračování sběru po MQTT účtu. Role `sjv_provision` je na testovací DB ověřená. Registrace `esp32-test` 28. 12. 2026 proběhla, přesné provedené SQL příkazy ale nejsou doložené. Referenční transakční postup je v [operations.md](operations.md#ruční-registrace-přijímače). Schválený opakovatelný runbook vytvoření `esp-mqtt` zůstává otevřený, protože administrativní identita, připojení a přesný SQL příkaz založení nejsou doložené. R44 doplňuje konvenci `ingest_sources.code = devices.code` |
 | **R43** Fyzický příjem telegramu `esp32-test` collectorem a ověření výsledných záznamů v databázi | databázová registrace a přímé vyhodnocení resolverem 28. 12. 2026 na testovacím VPS `sjv-monitoring` jsou ověřené (`device_id = 1`, `ingest_source_id = 1`, `endpoint_id = 1`). Aktuální připojení fyzického ESP32, autentizace, publikování na `sjv/v1/dev/esp32-test/telegrams`, přijetí collectorem a kontrola výsledných záznamů zůstávají samostatné neověřené kroky. Dřívější kontrola téhož dne ještě našla chybějící endpoint a registraci. Historicky 27. 12. 2026 v 12:46:36 +01:00 měly `devices`, `ingest_sources` a `ingest_endpoints` 0 řádků |
-| **R44** Zda výměna a odebrání měřidla nastaví `meters.status = retired`, nebo zda `retired` patří jen k trvalému vyřazení | současný `replace_meter` a `remove_meter` status nemění; allowlist stačí uzavřená instalace |
-| **R44** Zda je `retired` u měřidla a `revoked` u přijímače konečný stav, nebo je dovolená opětovná aktivace | R43 u přijímače slibuje opětovnou aktivaci; `disabled` a `revoked` nerozlišuje |
+| ~~**R44** Zda výměna a odebrání měřidla nastaví `meters.status = retired`, nebo zda `retired` patří jen k trvalému vyřazení~~ | **Uzavřeno 28. 12. 2026:** `retired` patří jen k samostatnému trvalému vyřazení. `remove_meter` a `replace_meter` status nemění. Měřidlo ve stavu `active` bez otevřené instalace zůstává způsobilé k opětovné instalaci |
+| Zda historické zobrazení vyžaduje samostatnou entitu odběrného místa vedle `meter_installations.apartment_id` a `location` | současný návrh váže instalaci na byt. Samostatná tabulka odběrného místa není. Nová tabulka se bez rozhodnutí nezavádí |
+| Zda je pro historické zobrazení nutný čitelný název výrobce vedle `meters.manufacturer_code` | v `meters` je kód výrobce, model, médium a jednotka. Samostatný textový název výrobce schéma nemá |
+| Zda historické zobrazení vyžaduje výrobní číslo z typového štítku i u měřidla, které ho v `meter_external_ids` nemá | stream `nameplate` je v návrhu, ale uložení výrobního čísla není povinné. Rádiová identita zůstává `manufacturer_code` a `wmbus_id` |
+| Zda pozdější auditovaný `UPDATE` už uzavřené instalace smí změnit `apartment_id` nebo `location` | současný návrh `UPDATE` instalace povoluje a audituje. Změna by mohla přepsat historickou vazbu na byt nebo umístění. Toto doplnění zakazuje, aby ukončení, výměna nebo vyřazení historickou vazbu zrušily |
+| ~~**R44** Zda je `retired` u měřidla a `revoked` u přijímače konečný stav, nebo je dovolená opětovná aktivace~~ | **Uzavřeno 28. 12. 2026:** `retired` a `revoked` jsou terminální stavy. Běžná aktivace je nevrací. Výjimečná oprava chybného vyřazení je samostatný auditovaný postup. Opětovná aktivace R43 platí pro `disabled`. Opětovná instalace měřidla ve stavu `active` není návratem z `retired` |
+| Konkrétní postup výjimečné opravy chybného `retired` nebo `revoked` | rozhodnutí vyžaduje výjimečný, samostatný a auditovaný administrativní postup. Role, schválení a podoba auditu nejsou určené. Operace se neimplementuje |
 | **R44** Zda smí být MQTT účet vyřazeného přijímače odstraněn `mqtt-users.sh remove` | databázová identita musí zůstat v každém případě |
 | **R44** Zákaz DELETE identity i pro vlastníka schématu a granty změny `meters.status` / `devices.status` | současné aplikační role DELETE identity nemají; vlastník a superuser tabulky vlastní |
+| **R45** Mechanismus ověření nepovolených dat před vložením do `runtime.jobs`, bez dlouhého blokování MQTT callbacku | R45 to vyžaduje; současný `_on_message` payload do fronty vkládá dřív, než worker ověří registr. Cache, invalidace, obnova a chování při výpadku DB nejsou vybrané |
+| ~~**R45** Odmítnutý `raw_wmbus` bez `msg_key`: Application ACK položky ESP fronty vzniknout nemůže. Zda MQTT PUBACK smí doručení ukončit, nebo zda zůstává fail-closed bez PUBACK~~ | **Uzavřeno 28. 12. 2026:** chybějící nebo nekanonický `msg_key` položku izoluje bez TX1 a bez Application ACK. Collector se nezastaví. Po izolaci dávky smí MQTT PUBACK ukončit doručení. PUBACK není Application ACK. Platné položky stejné dávky se zpracují. Náhradní identita z hashe se nevytváří. Chování ESP firmware zůstává provozně neověřené |
+| **R45** Zda `AuthResolveError` (chybějící `ingest_sources`, duplicitní vazby, chybějící nebo duplicitní aktivní endpoint) je běžné odmítnutí nepovoleného přijímače, nebo systémová chyba registru | R45 tyto dvě třídy odděluje. Současný kód `AuthResolveError` zapisuje MQTT rejection a `UnknownDeviceError` nikoli. Jednoznačné zařazení vyžaduje další rozhodnutí |
+| **R45** PUBACK u běžného odmítnutí nepovoleného přijímače versus požadavek, že systémová chyba registru nesmí PUBACK vydat za verdikt | současný kód při `UnknownDeviceError` posílá PUBACK bez Application ACK; při `IngressFailClosedError` PUBACK neposílá. Hranice mezi neplatnou registrací a nedostupným registrem musí zůstat rozlišitelná |

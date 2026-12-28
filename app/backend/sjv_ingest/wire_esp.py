@@ -45,7 +45,9 @@ def parse_esp_telegrams_payload(
 
     ``received_at`` must be timezone-aware; the returned ``ParsedEspWire.received_at``
     is always normalized to UTC for ``TrustedEspAcceptInput.server_received_at``.
-    Callers keep the unchanged ``raw`` bytes as ``original``.
+    Callers keep unchanged ``raw`` bytes as ``original`` only when every
+    received item is allowed into TX1. A mixed batch stores a safe envelope
+    built by ``stored_telegrams_payload``.
     """
 
     if not isinstance(raw, bytes):
@@ -89,6 +91,74 @@ def parse_esp_telegrams_payload(
         items=tuple(items),
         envelope_source_time=envelope_source_time,
         received_at=received_at_utc,
+    )
+
+
+def stored_telegrams_payload(
+    raw: bytes,
+    keep_indexes,
+    *,
+    parsed_item_count: int,
+) -> bytes:
+    """Return bytes stored in ``ingest_payloads.payload`` after ingress filter.
+
+    When every parsed item is kept, the original MQTT bytes are returned
+    unchanged. When any item is rejected or isolated, the stored envelope
+    keeps ``v``, ``tx`` and only the kept item objects copied from the
+    received JSON. Frame hex strings, including CRC, are not rewritten.
+    """
+
+    if not isinstance(raw, bytes):
+        raise WireParseError("payload must be bytes")
+    if isinstance(parsed_item_count, bool) or not isinstance(parsed_item_count, int):
+        raise WireParseError("parsed_item_count must be an integer")
+    if parsed_item_count < 1:
+        raise WireParseError("parsed_item_count must be at least 1")
+
+    indexes = []
+    seen = set()
+    for value in keep_indexes:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise WireParseError("keep index must be a non-negative integer")
+        if value in seen:
+            raise WireParseError("keep indexes must be unique")
+        seen.add(value)
+        indexes.append(value)
+    if not indexes:
+        raise WireParseError("stored envelope requires at least one allowed item")
+    if len(indexes) > parsed_item_count:
+        raise WireParseError("keep indexes exceed parsed item count")
+    if len(indexes) == parsed_item_count:
+        return raw
+    return _safe_telegrams_envelope(raw, indexes)
+
+
+def _safe_telegrams_envelope(raw: bytes, keep_indexes) -> bytes:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise WireParseError("payload is not UTF-8") from exc
+    try:
+        body = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise WireParseError("payload is not JSON") from exc
+    if not isinstance(body, dict):
+        raise WireParseError("payload root must be a JSON object")
+    items_raw = body.get("items")
+    if not isinstance(items_raw, list):
+        raise WireParseError("items must be a JSON array")
+    kept = []
+    for index in keep_indexes:
+        if index >= len(items_raw):
+            raise WireParseError("keep index is outside received items")
+        kept.append(items_raw[index])
+    envelope = {
+        "v": body.get("v"),
+        "tx": body.get("tx"),
+        "items": kept,
+    }
+    return json.dumps(envelope, separators=(",", ":"), ensure_ascii=False).encode(
+        "utf-8"
     )
 
 

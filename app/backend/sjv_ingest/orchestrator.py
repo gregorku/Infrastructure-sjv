@@ -4,8 +4,11 @@ Two callable phases so a future MQTT adapter can ``manual_ack`` (Hop B)
 strictly between TX1 COMMIT and TX2. No MQTT, no PUBACK, no ACK publish.
 
 Pre-TX1 meter ingress filter (authoritative allowlist) runs after wire parse.
-Rejected ``raw_wmbus`` items are not stored; they are merged into Application
-ACK as ``unknown_meter`` so the ESP queue terminates without a new wire format.
+Rejected ``raw_wmbus`` items are not stored. Rejects with a canonical
+``msg_key`` are merged into Application ACK as ``unknown_meter``. Items
+without a canonical ``msg_key`` are isolated: no TX1, no Application ACK.
+A mixed batch stores a safe envelope that contains only items that entered
+TX1. The unfiltered MQTT body stays in memory only.
 """
 
 from __future__ import annotations
@@ -44,7 +47,11 @@ from sjv_ingest.trusted_esp import (
     TrustedEspAuth,
     trusted_esp_accept,
 )
-from sjv_ingest.wire_esp import WireParseError, parse_esp_telegrams_payload
+from sjv_ingest.wire_esp import (
+    WireParseError,
+    parse_esp_telegrams_payload,
+    stored_telegrams_payload,
+)
 
 
 class OrchestratorError(ValueError):
@@ -70,6 +77,8 @@ class AcceptedTelegramsDelivery:
     auth: TrustedEspAuth
     item_indexes: tuple[int, ...]
     rejected: tuple[RejectedIngressItem, ...] = ()
+    isolated_count: int = 0
+    batch_item_count: int = 0
 
     @property
     def item_count(self) -> int:
@@ -164,13 +173,20 @@ def accept_telegrams_delivery(
                 auth=auth,
                 item_indexes=(),
                 rejected=rejected,
+                isolated_count=stats.isolated,
+                batch_item_count=len(parsed.items),
             )
 
         renumbered = renumber_items_for_tx1(allowed)
+        stored_original = stored_telegrams_payload(
+            raw,
+            tuple(item.index for item in allowed),
+            parsed_item_count=len(parsed.items),
+        )
         delivery = TrustedEspAcceptInput(
             auth=auth,
             server_received_at=parsed.received_at,
-            original=raw,
+            original=stored_original,
             items=renumbered,
         )
         try:
@@ -194,6 +210,8 @@ def accept_telegrams_delivery(
             auth=auth,
             item_indexes=tuple(item.index for item in renumbered),
             rejected=rejected,
+            isolated_count=stats.isolated,
+            batch_item_count=len(parsed.items),
         )
 
     raise IngressFailClosedError(

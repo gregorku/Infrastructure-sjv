@@ -68,6 +68,7 @@ class AggregatedRejectStats:
     unknown: int = 0
     not_current: int = 0
     retired: int = 0
+    isolated: int = 0
 
     def record(self, decision: IngressDecision) -> None:
         if decision is IngressDecision.REJECT_UNKNOWN:
@@ -76,6 +77,9 @@ class AggregatedRejectStats:
             self.not_current += 1
         elif decision is IngressDecision.REJECT_RETIRED:
             self.retired += 1
+
+    def record_isolated(self) -> None:
+        self.isolated += 1
 
     @property
     def total_rejected(self) -> int:
@@ -88,6 +92,7 @@ INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED = "ALLOWLIST_LOCKED_LOOKUP_FA
 INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY = (
     "REJECTED_RAW_WMBUS_MISSING_MSG_KEY"
 )
+ISOLATED_REJECT_REASON_CODE = INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY
 INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED = (
     "ALLOWLIST_RACE_RETRIES_EXHAUSTED"
 )
@@ -97,7 +102,6 @@ INGRESS_FAIL_CLOSED_REASON_CODES = frozenset(
         INGRESS_FAIL_CLOSED_UNCLASSIFIED,
         INGRESS_FAIL_CLOSED_ALLOWLIST_LOOKUP_FAILED,
         INGRESS_FAIL_CLOSED_ALLOWLIST_LOCKED_LOOKUP_FAILED,
-        INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
         INGRESS_FAIL_CLOSED_ALLOWLIST_RACE_RETRIES_EXHAUSTED,
         INGRESS_FAIL_CLOSED_METER_ROW_DISAPPEARED_TX2,
     }
@@ -376,6 +380,16 @@ def gate_frame_before_ingest(
     return verdict
 
 
+def has_canonical_esp_msg_key(msg_key: object) -> bool:
+    """Return True only for the R37 canonical ESP queue ``msg_key``."""
+
+    try:
+        parse_esp_queue_msg_key(msg_key)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def partition_items_for_ingress(
     conn,
     items: tuple[Item, ...],
@@ -383,28 +397,35 @@ def partition_items_for_ingress(
     *,
     locked: bool = False,
 ) -> tuple[tuple[Item, ...], tuple[RejectedIngressItem, ...]]:
-    """Split items into TX1-eligible vs pre-TX1 rejects (fail-closed)."""
+    """Split items into TX1-eligible vs pre-TX1 rejects (fail-closed).
+
+    An item without a canonical ``msg_key`` is isolated: it enters neither TX1
+    nor the Application ACK reject list. One isolated item does not abort the
+    rest of the batch. Allowlist lookup errors remain fail-closed.
+    """
     allowed: list[Item] = []
     rejected: list[RejectedIngressItem] = []
     for item in items:
         if item.message_kind != "raw_wmbus":
-            # Non-radio kinds are out of this gate; keep for TX1 as today.
+            if not has_canonical_esp_msg_key(item.msg_key):
+                if stats is not None:
+                    stats.record_isolated()
+                continue
             allowed.append(item)
             continue
         verdict = gate_frame_before_ingest(
             conn, frame_bytes_from_item(item), stats, locked=locked
         )
+        if not has_canonical_esp_msg_key(item.msg_key):
+            if stats is not None:
+                stats.record_isolated()
+            continue
         if verdict.allowed:
             allowed.append(item)
             continue
-        msg_key = item.msg_key
-        if not isinstance(msg_key, str) or not msg_key.strip():
-            # Without msg_key the ESP queue cannot be drained via ACK; fail closed.
-            raise IngressFailClosedError(
-                "rejected raw_wmbus item lacks msg_key for terminal ACK",
-                reason_code=INGRESS_FAIL_CLOSED_REJECTED_RAW_WMBUS_MISSING_MSG_KEY,
-            )
-        rejected.append(RejectedIngressItem(msg_key=msg_key, decision=verdict.decision))
+        rejected.append(
+            RejectedIngressItem(msg_key=item.msg_key, decision=verdict.decision)
+        )
     return tuple(allowed), tuple(rejected)
 
 
@@ -419,9 +440,14 @@ def assert_items_still_allowed_locked(
     stats: AggregatedRejectStats | None = None,
 ) -> None:
     """Re-check inside TX1; raise IngressStaleAllowError if any lost eligibility."""
+    locked_stats = stats if stats is not None else AggregatedRejectStats()
     _allowed, rejected = partition_items_for_ingress(
-        conn, items, stats, locked=True
+        conn, items, locked_stats, locked=True
     )
+    if locked_stats.isolated:
+        raise IngressFailClosedError(
+            "TX1 item lacks canonical msg_key during locked re-check",
+        )
     if rejected:
         raise IngressStaleAllowError(rejected)
 

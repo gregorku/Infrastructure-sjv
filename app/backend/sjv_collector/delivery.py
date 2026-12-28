@@ -18,6 +18,7 @@ from sjv_ingest.auth_resolve import AuthResolveError, UnknownDeviceError
 from sjv_ingest.meter_ingress_filter import (
     INGRESS_FAIL_CLOSED_REASON_CODES,
     INGRESS_FAIL_CLOSED_UNCLASSIFIED,
+    ISOLATED_REJECT_REASON_CODE,
     IngressFailClosedError,
 )
 from sjv_ingest.mqtt_rejection import (
@@ -65,6 +66,7 @@ class DeliveryOutcome(Enum):
     REJECTION_COMMITTED = "rejection_committed"
     R7_ALL_REJECT = "r7_all_reject"
     UNAUTHORIZED_DEVICE = "unauthorized_device"
+    ISOLATED_REJECT = "isolated_reject"
     FAIL_CLOSED = "fail_closed"
 
 
@@ -262,7 +264,24 @@ def process_delivery(
             error=exc,
         )
 
+    _log_isolated_reject(job, accepted)
+
     if not accepted.tx1_committed:
+        if accepted.isolated_count and not accepted.rejected:
+            logger.info(
+                "event=isolated_reject topic=%s mid=%s reason_code=%s "
+                "batch_items=%s isolated_items=%s",
+                job.topic,
+                job.mid,
+                ISOLATED_REJECT_REASON_CODE,
+                accepted.batch_item_count,
+                accepted.isolated_count,
+            )
+            return DeliveryResult(
+                outcome=DeliveryOutcome.ISOLATED_REJECT,
+                puback_allowed=True,
+                accepted=accepted,
+            )
         evaluated = None
         try:
             evaluated = evaluate(conn, accepted)
@@ -301,6 +320,24 @@ def process_delivery(
         outcome=DeliveryOutcome.TX1_COMMITTED,
         puback_allowed=True,
         accepted=accepted,
+    )
+
+
+def _log_isolated_reject(job: DeliveryJob, accepted: AcceptedTelegramsDelivery) -> None:
+    """Safe isolation diagnostics. Never logs payload, W-MBus ID, or msg_key."""
+
+    if accepted.isolated_count <= 0:
+        return
+    if not accepted.tx1_committed and not accepted.rejected:
+        return
+    logger.info(
+        "event=isolated_reject topic=%s mid=%s reason_code=%s "
+        "batch_items=%s isolated_items=%s",
+        job.topic,
+        job.mid,
+        ISOLATED_REJECT_REASON_CODE,
+        accepted.batch_item_count,
+        accepted.isolated_count,
     )
 
 

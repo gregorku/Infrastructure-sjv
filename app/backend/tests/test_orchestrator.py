@@ -584,6 +584,71 @@ class AcceptTelegramsDeliveryTest(unittest.TestCase):
         self.assertEqual([item.index for item in delivery.items], [0, 1])
         self.assertEqual(accepted.item_indexes, (0, 1))
 
+    def test_mixed_batch_passes_safe_envelope_not_original_mqtt_bytes(self):
+        rejected_hex = "00c0ffeeaa"
+        allowed_hex = FRAME_HEX
+        body = _valid_body(
+            items=[
+                _item(seq=1, frame=rejected_hex),
+                _item(seq=2, frame=allowed_hex),
+            ]
+        )
+        raw = _payload(body)
+        parsed = parse_esp_telegrams_payload(raw, received_at=RECEIVED)
+        conn = MagicMock()
+        captured: dict = {}
+
+        def trusted_side_effect(c, delivery):
+            captured["original"] = delivery.original
+            captured["indexes"] = [item.index for item in delivery.items]
+            captured["frames"] = [item.frame.original for item in delivery.items]
+            return AcceptResult(56, MONTH, awaiting_evaluation=True)
+
+        def partition_side_effect(c, items, stats=None, locked=False):
+            return (items[1],), (
+                RejectedIngressItem(
+                    msg_key=items[0].msg_key,
+                    decision=IngressDecision.REJECT_UNKNOWN,
+                ),
+            )
+
+        with (
+            patch(
+                "sjv_ingest.orchestrator.assert_topic_matches_device",
+                return_value=DEVICE,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.resolve_trusted_auth",
+                return_value=AUTH,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.partition_items_for_ingress",
+                side_effect=partition_side_effect,
+            ),
+            patch(
+                "sjv_ingest.orchestrator.trusted_esp_accept",
+                side_effect=trusted_side_effect,
+            ),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_payload_limit"),
+            patch("sjv_ingest.orchestrator.enforce_mqtt_batch_limit"),
+        ):
+            accept_telegrams_delivery(
+                conn,
+                topic=TOPIC,
+                device_code=DEVICE,
+                raw=raw,
+                received_at=RECEIVED,
+            )
+
+        self.assertIsNot(captured["original"], raw)
+        stored = json.loads(captured["original"].decode("utf-8"))
+        self.assertEqual(len(stored["items"]), 1)
+        self.assertEqual(stored["items"][0]["frame"], allowed_hex)
+        self.assertNotIn(rejected_hex, captured["original"].decode("utf-8"))
+        self.assertEqual(captured["indexes"], [0])
+        self.assertEqual(captured["frames"], [bytes.fromhex(allowed_hex)])
+        self.assertEqual(parsed.items[1].frame.original, bytes.fromhex(allowed_hex))
+
 
 class IngressFilterOrchestratorTest(unittest.TestCase):
     def test_all_rejected_skips_tx1_and_acks_unknown_meter(self):

@@ -6,6 +6,7 @@ isolated-schema target used by isolated-schema-test.sh.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -34,6 +35,8 @@ from sjv_ingest.orchestrator import (
     accept_telegrams_delivery,
     evaluate_accepted_telegrams_delivery,
 )
+from sjv_ingest.recovery import recover_month
+from sjv_ingest.restore import load_envelope
 from sjv_ingest.auth_resolve import AuthResolveError
 from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
@@ -947,25 +950,412 @@ def test_orchestrator_classifications(conn, ctx):
     print("PASS orchestrator UTF-8/JSON/structure/auth/endpoint classifications")
 
 
+def _forbidden_counts(conn):
+    return {
+        "ingest_payloads": payload_count(conn),
+        "ingest_rejections": rejection_count(conn),
+        "ingest_receipts": conn.execute("SELECT count(*) FROM ingest_receipts").fetchone()[0],
+        "ingest_message_keys": conn.execute(
+            "SELECT count(*) FROM ingest_message_keys"
+        ).fetchone()[0],
+        "unknown_meter_sightings": conn.execute(
+            "SELECT count(*) FROM unknown_meter_sightings"
+        ).fetchone()[0],
+        "raw_telegrams": conn.execute("SELECT count(*) FROM raw_telegrams").fetchone()[0],
+    }
+
+
 def test_missing_msg_key_is_not_rejection(conn, ctx):
-    raw = json.dumps(
-        valid_body(format_b_frame(ALLOW_ID).hex(), seq=11, include_msg_key=False)
-    ).encode("utf-8")
-    digest = mqtt_delivery_sha256(TOPIC, raw)
-    before = rejection_count(conn, digest)
-    try:
-        accept_telegrams_delivery(
+    conn.execute("SET ROLE sjv_collector")
+    require_collector(conn)
+    before = _forbidden_counts(conn)
+    cases = (
+        (ALLOW_ID, False, None),
+        (UNKNOWN_ID, False, None),
+        (ALLOW_ID, True, ""),
+        (UNKNOWN_ID, True, "   "),
+        (ALLOW_ID, True, "not-canonical"),
+    )
+    for wmbus_id, include_key, override in cases:
+        body = valid_body(
+            format_b_frame(wmbus_id).hex(),
+            seq=11,
+            include_msg_key=include_key,
+        )
+        if override is not None:
+            body["items"][0]["msg_key"] = override
+        raw = json.dumps(body).encode("utf-8")
+        accepted = accept_telegrams_delivery(
             conn,
             topic=TOPIC,
             device_code=DEVICE,
             raw=raw,
             received_at=ctx["received"],
         )
-    except Exception:
-        pass
-    if rejection_count(conn, digest) != before:
-        fail("missing msg_key must not create a new MQTT rejection")
-    print("PASS missing msg_key is not classified as rejection")
+        if accepted.tx1_committed or accepted.rejected or accepted.isolated_count != 1:
+            fail(f"invalid msg_key must isolate without TX1: {accepted!r}")
+        evaluated = evaluate_accepted_telegrams_delivery(conn, accepted)
+        if evaluated.application_ack is not None:
+            fail("isolated item must not build Application ACK")
+    mixed = valid_body(format_b_frame(ALLOW_ID).hex(), seq=12)
+    mixed["items"].append(
+        {
+            **valid_body(format_b_frame(UNKNOWN_ID).hex(), seq=13, include_msg_key=False)[
+                "items"
+            ][0]
+        }
+    )
+    mixed_raw = json.dumps(mixed).encode("utf-8")
+    mixed_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=mixed_raw,
+        received_at=ctx["received"],
+    )
+    if not mixed_accepted.tx1_committed or mixed_accepted.isolated_count != 1:
+        fail(f"mixed batch must keep valid ALLOW item: {mixed_accepted!r}")
+    mixed_eval = evaluate_accepted_telegrams_delivery(conn, mixed_accepted)
+    ack_keys = (
+        []
+        if mixed_eval.application_ack is None
+        else [row.msg_key for row in mixed_eval.application_ack.results]
+    )
+    if ack_keys != [f"{INSTANCE}-17-12"]:
+        fail(f"ACK must contain only canonical keys: {ack_keys!r}")
+    reject_mixed = valid_body(
+        format_b_frame(UNKNOWN_ID).hex(), seq=14, include_msg_key=True
+    )
+    reject_mixed["items"].append(
+        valid_body(format_b_frame(UNKNOWN_ID).hex(), seq=15, include_msg_key=False)[
+            "items"
+        ][0]
+    )
+    reject_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=json.dumps(reject_mixed).encode("utf-8"),
+        received_at=ctx["received"],
+    )
+    if reject_accepted.tx1_committed or reject_accepted.isolated_count != 1:
+        fail(f"reject mix must isolate only the invalid key: {reject_accepted!r}")
+    reject_eval = evaluate_accepted_telegrams_delivery(conn, reject_accepted)
+    reject_keys = [row.msg_key for row in reject_eval.application_ack.results]
+    if reject_keys != [f"{INSTANCE}-17-14"]:
+        fail(f"all-reject ACK must omit isolated item: {reject_keys!r}")
+    after = _forbidden_counts(conn)
+    if after["ingest_rejections"] != before["ingest_rejections"]:
+        fail("isolated msg_key must not create ingest_rejections")
+    if after["ingest_receipts"] != before["ingest_receipts"] + 1:
+        fail("only the valid ALLOW item may create a receipt")
+    if after["unknown_meter_sightings"] != before["unknown_meter_sightings"]:
+        fail("isolated item must not write unknown_meter_sightings")
+    print("PASS missing or non-canonical msg_key is isolated, not a rejection")
+
+
+def _stored_payload(conn, payload_id, month):
+    row = conn.execute(
+        """
+        SELECT payload, payload_sha256, size_bytes
+        FROM ingest_payloads
+        WHERE id = %s AND partition_month = %s
+        """,
+        (payload_id, month),
+    ).fetchone()
+    if row is None:
+        fail(f"stored payload {payload_id} was not found")
+    payload = bytes(row[0])
+    digest = bytes(row[1])
+    size_bytes = row[2]
+    if digest != hashlib.sha256(payload).digest():
+        fail("payload_sha256 does not match stored payload bytes")
+    if size_bytes != len(payload):
+        fail(f"size_bytes {size_bytes} != stored payload length {len(payload)}")
+    return payload
+
+
+def _item_frames(conn, payload_id, month):
+    return conn.execute(
+        """
+        SELECT item_index, msg_key, original, frame_original
+        FROM ingest_payload_items
+        WHERE payload_id = %s AND payload_partition_month = %s
+        ORDER BY item_index
+        """,
+        (payload_id, month),
+    ).fetchall()
+
+
+def _assert_absent(blob, markers, where):
+    text = blob.decode("utf-8", errors="replace") if isinstance(blob, (bytes, bytearray)) else str(blob)
+    lowered = text.lower()
+    for marker in markers:
+        needle = marker.lower()
+        if needle in lowered or needle.encode("ascii") in blob:
+            fail(f"{where} still contains rejected or isolated marker {marker!r}")
+
+
+def _receipt_frames(conn, payload_id, month):
+    return conn.execute(
+        """
+        SELECT original_frame
+        FROM ingest_receipts
+        WHERE payload_id = %s AND payload_partition_month = %s
+        """,
+        (payload_id, month),
+    ).fetchall()
+
+
+def test_safe_mqtt_envelope_after_ingress_filter(conn, ctx):
+    conn.execute("SET ROLE sjv_collector")
+    require_collector(conn)
+    received = ctx["received"]
+    def allow_frame_for(seq):
+        return format_b_frame(ALLOW_ID, acc=seq & 0xFF, payload=bytes((0x90, seq & 0xFF)))
+
+    def reject_frame_for(seq):
+        return format_b_frame(UNKNOWN_ID, acc=seq & 0xFF, payload=bytes((0x91, seq & 0xFF)))
+
+    allow_frame = allow_frame_for(901)
+    reject_frame = reject_frame_for(903)
+    isolated_frame = reject_frame_for(905)
+
+    clean_raw = json.dumps(valid_body(allow_frame.hex(), seq=901)).encode("utf-8")
+    clean = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=clean_raw,
+        received_at=received,
+    )
+    if not clean.tx1_committed:
+        fail("clean ALLOW batch must commit TX1")
+    clean_payload = _stored_payload(conn, clean.payload_id, clean.payload_partition_month)
+    if clean_payload != clean_raw:
+        fail("clean ALLOW batch must keep original MQTT bytes")
+    clean_items = _item_frames(conn, clean.payload_id, clean.payload_partition_month)
+    if len(clean_items) != 1 or bytes(clean_items[0][3]) != allow_frame:
+        fail("clean ALLOW frame including CRC was not stored unchanged")
+    clean_eval = evaluate_accepted_telegrams_delivery(conn, clean)
+    if not clean_eval.evaluations or clean_eval.evaluations[0].receipt_status != "accepted":
+        fail(f"clean ALLOW TX2 failed: {clean_eval.evaluations!r}")
+
+    mixed_allow = allow_frame_for(902)
+    mixed_body = valid_body(mixed_allow.hex(), seq=902)
+    mixed_body["items"].append(valid_body(reject_frame.hex(), seq=903)["items"][0])
+    mixed_raw = json.dumps(mixed_body).encode("utf-8")
+    before_mixed_payloads = payload_count(conn)
+    mixed = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=mixed_raw,
+        received_at=received,
+    )
+    if payload_count(conn) != before_mixed_payloads + 1 or mixed.item_count != 1:
+        fail(f"ALLOW+REJECT must store one payload and one item: {mixed!r}")
+    mixed_payload = _stored_payload(conn, mixed.payload_id, mixed.payload_partition_month)
+    if mixed_payload == mixed_raw:
+        fail("mixed batch stored the unfiltered MQTT body")
+    stored_mixed = json.loads(mixed_payload.decode("utf-8"))
+    if stored_mixed.get("v") != 1 or "tx" not in stored_mixed or len(stored_mixed["items"]) != 1:
+        fail(f"safe envelope lost ESP fields: {stored_mixed!r}")
+    if stored_mixed["items"][0]["frame"] != mixed_allow.hex():
+        fail("allowed frame hex including CRC changed in the stored envelope")
+    _assert_absent(
+        mixed_payload,
+        (reject_frame.hex(), UNKNOWN_ID, f"{INSTANCE}-17-903"),
+        "mixed stored envelope",
+    )
+    mixed_items = _item_frames(conn, mixed.payload_id, mixed.payload_partition_month)
+    if len(mixed_items) != 1 or mixed_items[0][0] != 0 or bytes(mixed_items[0][3]) != mixed_allow:
+        fail(f"TX1 item CRC/index mismatch: {mixed_items!r}")
+    mixed_eval = evaluate_accepted_telegrams_delivery(conn, mixed)
+    mixed_ack = {row.msg_key: row.status for row in mixed_eval.application_ack.results}
+    if mixed_ack != {f"{INSTANCE}-17-902": "accepted", f"{INSTANCE}-17-903": "unknown_meter"}:
+        fail(f"ALLOW+REJECT ACK mismatch: {mixed_ack!r}")
+    for frame in _receipt_frames(conn, mixed.payload_id, mixed.payload_partition_month):
+        if frame[0] is not None and bytes(frame[0]) == reject_frame:
+            fail("rejected frame stored on ingest_receipts")
+
+    isolated_allow = allow_frame_for(904)
+    isolated_mix = valid_body(isolated_allow.hex(), seq=904)
+    isolated_item = valid_body(isolated_frame.hex(), seq=905, include_msg_key=False)["items"][0]
+    isolated_mix["items"].append(isolated_item)
+    isolated_raw = json.dumps(isolated_mix).encode("utf-8")
+    isolated_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=isolated_raw,
+        received_at=received,
+    )
+    if not isolated_accepted.tx1_committed or isolated_accepted.isolated_count != 1:
+        fail(f"ALLOW+isolated must keep ALLOW item: {isolated_accepted!r}")
+    isolated_payload = _stored_payload(
+        conn,
+        isolated_accepted.payload_id,
+        isolated_accepted.payload_partition_month,
+    )
+    _assert_absent(
+        isolated_payload,
+        (isolated_frame.hex(), UNKNOWN_ID),
+        "ALLOW+isolated stored envelope",
+    )
+    if len(_item_frames(conn, isolated_accepted.payload_id, isolated_accepted.payload_partition_month)) != 1:
+        fail("isolated item entered ingest_payload_items")
+    isolated_eval = evaluate_accepted_telegrams_delivery(conn, isolated_accepted)
+    isolated_keys = [row.msg_key for row in isolated_eval.application_ack.results]
+    if isolated_keys != [f"{INSTANCE}-17-904"]:
+        fail(f"isolated mix ACK must omit the isolated item: {isolated_keys!r}")
+
+    triple_allow = allow_frame_for(906)
+    triple_reject = reject_frame_for(907)
+    triple_isolated = reject_frame_for(908)
+    triple = valid_body(triple_allow.hex(), seq=906)
+    triple["items"].append(valid_body(triple_reject.hex(), seq=907)["items"][0])
+    triple["items"].append(
+        valid_body(triple_isolated.hex(), seq=908, include_msg_key=False)["items"][0]
+    )
+    triple_raw = json.dumps(triple).encode("utf-8")
+    triple_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=triple_raw,
+        received_at=received,
+    )
+    triple_eval = evaluate_accepted_telegrams_delivery(conn, triple_accepted)
+    triple_ack = {row.msg_key: row.status for row in triple_eval.application_ack.results}
+    if triple_ack != {
+        f"{INSTANCE}-17-906": "accepted",
+        f"{INSTANCE}-17-907": "unknown_meter",
+    }:
+        fail(f"triple mix ACK must contain only canonical keys: {triple_ack!r}")
+    triple_payload = _stored_payload(
+        conn, triple_accepted.payload_id, triple_accepted.payload_partition_month
+    )
+    triple_json = json.loads(triple_payload.decode("utf-8"))
+    if len(triple_json["items"]) != 1 or triple_json["items"][0]["msg_key"] != f"{INSTANCE}-17-906":
+        fail("triple mix envelope must contain only the allowed item")
+    _assert_absent(
+        triple_payload,
+        (
+            triple_reject.hex(),
+            triple_isolated.hex(),
+            UNKNOWN_ID,
+            f"{INSTANCE}-17-907",
+        ),
+        "triple mix stored envelope",
+    )
+
+    recover_allow = allow_frame_for(909)
+    recover_reject = reject_frame_for(910)
+    recover_body = valid_body(recover_allow.hex(), seq=909)
+    recover_body["items"].append(valid_body(recover_reject.hex(), seq=910)["items"][0])
+    recover_raw = json.dumps(recover_body).encode("utf-8")
+    recover_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=recover_raw,
+        received_at=received,
+    )
+    loaded = load_envelope(
+        conn, recover_accepted.payload_id, recover_accepted.payload_partition_month
+    )
+    if loaded.original != _stored_payload(
+        conn, recover_accepted.payload_id, recover_accepted.payload_partition_month
+    ):
+        fail("restore.load_envelope did not return the stored safe envelope")
+    if len(loaded.items) != 1 or loaded.items[0].frame.original != recover_allow:
+        fail("restore did not load the allowed frame including CRC")
+    _assert_absent(loaded.original, (recover_reject.hex(), UNKNOWN_ID), "restored envelope")
+    recover_month(conn, recover_accepted.payload_partition_month, batch_size=50)
+    recovered_receipts = conn.execute(
+        """
+        SELECT count(*) FROM ingest_receipts
+        WHERE payload_id = %s AND payload_partition_month = %s
+        """,
+        (recover_accepted.payload_id, recover_accepted.payload_partition_month),
+    ).fetchone()[0]
+    if recovered_receipts != 1:
+        fail("recovery after TX1 without TX2 must finish only the allowed item")
+    if len(_item_frames(conn, recover_accepted.payload_id, recover_accepted.payload_partition_month)) != 1:
+        fail("recovery created an extra stored item")
+
+    first_repeat = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=mixed_raw,
+        received_at=received,
+    )
+    first_repeat_eval = evaluate_accepted_telegrams_delivery(conn, first_repeat)
+    first_repeat_status = {
+        row.msg_key: row.receipt_status for row in first_repeat_eval.evaluations
+    }
+    if first_repeat_status.get(f"{INSTANCE}-17-902") != "duplicate_delivery":
+        fail(f"redelivery must keep R20 duplicate rules: {first_repeat_status!r}")
+    repeat_payload = _stored_payload(
+        conn, first_repeat.payload_id, first_repeat.payload_partition_month
+    )
+    if hashlib.sha256(repeat_payload).digest() == hashlib.sha256(mixed_raw).digest():
+        fail("stored envelope hash must describe stored bytes, not the unfiltered body")
+    _assert_absent(repeat_payload, (reject_frame.hex(), UNKNOWN_ID), "redelivered envelope")
+    key_row = conn.execute(
+        """
+        SELECT item_index, outcome
+        FROM ingest_message_keys
+        WHERE ingest_source_id = %s
+          AND msg_key_namespace = 'mqtt'
+          AND msg_key = %s
+        """,
+        (ctx["source_id"], f"{INSTANCE}-17-902"),
+    ).fetchone()
+    if key_row != (0, "accepted"):
+        fail(f"R20 identity must stay (source, mqtt, msg_key, 0): {key_row!r}")
+
+    isolated_only = valid_body(isolated_frame.hex(), seq=911, include_msg_key=False)
+    isolated_only_raw = json.dumps(isolated_only).encode("utf-8")
+    before_isolated = _forbidden_counts(conn)
+    isolated_only_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=isolated_only_raw,
+        received_at=received,
+    )
+    isolated_only_eval = evaluate_accepted_telegrams_delivery(conn, isolated_only_accepted)
+    if isolated_only_accepted.tx1_committed or isolated_only_eval.application_ack is not None:
+        fail("isolated-only batch must not TX1 or Application ACK")
+    after_isolated = _forbidden_counts(conn)
+    if after_isolated != before_isolated:
+        fail(f"isolated-only wrote durable rows: {before_isolated} -> {after_isolated}")
+    follow = json.dumps(valid_body(allow_frame_for(912).hex(), seq=912)).encode("utf-8")
+    follow_accepted = accept_telegrams_delivery(
+        conn,
+        topic=TOPIC,
+        device_code=DEVICE,
+        raw=follow,
+        received_at=received,
+    )
+    if not follow_accepted.tx1_committed:
+        fail("valid message after isolated-only batch was not processed")
+    follow_payload = _stored_payload(
+        conn, follow_accepted.payload_id, follow_accepted.payload_partition_month
+    )
+    if follow_payload != follow:
+        fail("follow-up clean ALLOW batch must keep original MQTT bytes")
+    evaluate_accepted_telegrams_delivery(conn, follow_accepted)
+
+    after = _forbidden_counts(conn)
+    if after["ingest_rejections"] != before_isolated["ingest_rejections"]:
+        fail("safe envelope path wrote ingest_rejections")
+    if after["unknown_meter_sightings"] != before_isolated["unknown_meter_sightings"]:
+        fail("safe envelope path wrote unknown_meter_sightings")
+    print("PASS safe MQTT envelope stores only allowed telegrams")
 
 
 def assert_tx2_fixture_matches_implementation(conn, ctx, received_at, *, expect_too_old):
@@ -2240,6 +2630,7 @@ def main():
         test_identity_sequence_error_fail_closed(conn)
         test_orchestrator_classifications(conn, ctx)
         test_missing_msg_key_is_not_rejection(conn, ctx)
+        test_safe_mqtt_envelope_after_ingress_filter(conn, ctx)
         test_null_fk_rejection_and_repeat(conn)
         test_unknown_inactive_mismatch_and_missing_source(conn, ctx)
         test_payload_identity_ignores_json_and_fills_known_fks(conn, ctx)

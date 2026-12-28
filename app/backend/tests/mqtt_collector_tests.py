@@ -7,6 +7,7 @@ the live SJV broker.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -1005,6 +1006,25 @@ def test_e3_mixed_batch_includes_unknown_meter(conn):
             fail(f"E3 mixed ALLOW ACK mismatch: {results}")
         if results.get(f"{INSTANCE}-17-507") != "unknown_meter":
             fail(f"E3 mixed reject ACK mismatch: {results}")
+        _ensure_collector_role(conn)
+        stored = conn.execute(
+            """
+            SELECT payload, payload_sha256, size_bytes
+            FROM ingest_payloads
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        if stored is None:
+            fail("E3 mixed batch did not store a payload")
+        payload = bytes(stored[0])
+        if bytes(stored[1]) != hashlib.sha256(payload).digest() or stored[2] != len(payload):
+            fail("E3 mixed stored payload integrity mismatch")
+        stored_text = payload.decode("utf-8")
+        if format_b_frame(UNKNOWN_ID).hex() in stored_text or UNKNOWN_ID in stored_text:
+            fail("E3 mixed stored envelope still contains the rejected telegram")
+        if e3_allow_frame(506).hex() not in stored_text:
+            fail("E3 mixed stored envelope lost the allowed frame including CRC")
         names = [event[0] for event in runtime.events]
         for required in ("tx1_committed", "puback", "tx2_finished", "application_ack"):
             if required not in names:
@@ -1053,6 +1073,150 @@ def test_e3_r7_all_reject_does_not_publish_ack(conn):
         stop_runtime(runtime)
         stop_ack_listener(listener)
     print("PASS E3 R7 all-reject published Application ACK before PUBACK")
+
+
+def _body_without_msg_key(frame_hex, *, seq=1, msg_key=None, omit=False):
+    body = valid_body(frame_hex, seq=seq)
+    if omit:
+        body["items"][0].pop("msg_key", None)
+    else:
+        body["items"][0]["msg_key"] = msg_key
+    return body
+
+
+def test_isolated_invalid_msg_key_puback_and_continue(conn):
+    listener, received = start_ack_listener()
+    payloads = payload_count(conn)
+    rejections = rejection_count(conn)
+    receipts = receipt_count(conn)
+    runtime = start_runtime(client_id=f"iso-{RUN}")
+    acks = []
+    original_ack = runtime._client.ack
+    runtime._client.ack = lambda mid, qos: acks.append(mid) or original_ack(mid, qos)
+    log_handler = logging.Handler()
+    records = []
+
+    def emit(record):
+        records.append(record.getMessage())
+
+    log_handler.emit = emit
+    delivery_logger = logging.getLogger("sjv_collector.delivery")
+    runtime_logger = logging.getLogger("sjv_collector.runtime")
+    previous_delivery_level = delivery_logger.level
+    previous_runtime_level = runtime_logger.level
+    delivery_logger.setLevel(logging.INFO)
+    runtime_logger.setLevel(logging.INFO)
+    delivery_logger.addHandler(log_handler)
+    runtime_logger.addHandler(log_handler)
+    isolated_unknown = json.dumps(
+        _body_without_msg_key(header_only_frame(UNKNOWN_ID).hex(), omit=True)
+    ).encode("utf-8")
+    isolated_allow = json.dumps(
+        _body_without_msg_key(format_b_frame(ALLOW_ID).hex(), seq=801, msg_key="")
+    ).encode("utf-8")
+    isolated_space = json.dumps(
+        _body_without_msg_key(format_b_frame(ALLOW_ID).hex(), seq=802, msg_key="   ")
+    ).encode("utf-8")
+    isolated_bad = json.dumps(
+        _body_without_msg_key(
+            header_only_frame(UNKNOWN_ID).hex(), seq=803, msg_key="not-canonical"
+        )
+    ).encode("utf-8")
+    try:
+        for index, raw in enumerate(
+            (isolated_unknown, isolated_allow, isolated_space, isolated_bad)
+        ):
+            publish(TOPIC, raw, client_id=f"iso-pub-{index}-{RUN}")
+        wait_until(lambda: len(acks) >= 4, timeout=15, message="isolated PUBACK")
+        if received:
+            fail("isolated items published Application ACK")
+        if payload_count(conn) != payloads:
+            fail("isolated items created TX1")
+        if rejection_count(conn) != rejections:
+            fail("isolated items wrote ingest_rejections")
+        if receipt_count(conn) != receipts:
+            fail("isolated items wrote receipts")
+        if runtime.ingress_blocked:
+            fail("isolated items stopped ingress")
+        publish(TOPIC, isolated_unknown, client_id=f"iso-repeat-{RUN}")
+        wait_until(lambda: len(acks) >= 5, timeout=15, message="isolated redelivery PUBACK")
+        if received or payload_count(conn) != payloads or runtime.ingress_blocked:
+            fail("isolated redelivery changed durable state or stopped ingress")
+        mixed = valid_body(format_b_frame(ALLOW_ID).hex(), seq=804)
+        mixed["items"].append(
+            _body_without_msg_key(header_only_frame(UNKNOWN_ID).hex(), omit=True)["items"][0]
+        )
+        publish(TOPIC, json.dumps(mixed).encode("utf-8"), client_id=f"iso-mix-{RUN}")
+        wait_until(lambda: len(received) >= 1, timeout=15, message="mixed isolated ACK")
+        mixed_ack = decode_ack(received[0])
+        mixed_keys = [row["msg_key"] for row in mixed_ack["results"]]
+        if mixed_keys != [f"{INSTANCE}-17-804"]:
+            fail(f"mixed ACK must contain only canonical keys: {mixed_keys}")
+        _ensure_collector_role(conn)
+        mixed_stored = conn.execute(
+            """
+            SELECT payload, payload_sha256, size_bytes
+            FROM ingest_payloads
+            ORDER BY id DESC
+            LIMIT 1
+            """
+        ).fetchone()
+        mixed_payload = bytes(mixed_stored[0])
+        if (
+            bytes(mixed_stored[1]) != hashlib.sha256(mixed_payload).digest()
+            or mixed_stored[2] != len(mixed_payload)
+        ):
+            fail("mixed isolated stored payload integrity mismatch")
+        mixed_text = mixed_payload.decode("utf-8")
+        if header_only_frame(UNKNOWN_ID).hex() in mixed_text or UNKNOWN_ID in mixed_text:
+            fail("mixed isolated stored envelope still contains the isolated telegram")
+        reject_mix = valid_body(header_only_frame(UNKNOWN_ID).hex(), seq=805)
+        reject_mix["items"].append(
+            _body_without_msg_key(header_only_frame(UNKNOWN_ID).hex(), omit=True)["items"][0]
+        )
+        publish(TOPIC, json.dumps(reject_mix).encode("utf-8"), client_id=f"iso-rejmix-{RUN}")
+        wait_until(lambda: len(received) >= 2, timeout=15, message="reject mix ACK")
+        reject_ack = decode_ack(received[1])
+        reject_keys = [row["msg_key"] for row in reject_ack["results"]]
+        if reject_keys != [f"{INSTANCE}-17-805"]:
+            fail(f"reject mix ACK must omit isolated item: {reject_keys}")
+        follow = json.dumps(valid_body(format_b_frame(ALLOW_ID).hex(), seq=806)).encode(
+            "utf-8"
+        )
+        before_follow = payload_count(conn)
+        publish(TOPIC, follow, client_id=f"iso-follow-{RUN}")
+        wait_until(
+            lambda: payload_count(conn) >= before_follow + 1,
+            timeout=15,
+            message="follow-up valid delivery",
+        )
+        if runtime.ingress_blocked:
+            fail("follow-up delivery stopped ingress")
+        joined = "\n".join(records)
+        if "event=isolated_reject" not in joined:
+            fail("isolated reject event missing from logs")
+        if "REJECTED_RAW_WMBUS_MISSING_MSG_KEY" not in joined:
+            fail("isolated reject reason_code missing from logs")
+        for secret in (
+            isolated_unknown.decode("utf-8"),
+            UNKNOWN_ID,
+            ALLOW_ID,
+            f"{INSTANCE}-17-804",
+        ):
+            if secret in joined:
+                fail("isolated reject log leaked payload or identity")
+        names = [event[0] for event in runtime.events]
+        if "isolated_reject" not in names:
+            fail(f"runtime missing isolated_reject event: {names}")
+    finally:
+        delivery_logger.removeHandler(log_handler)
+        runtime_logger.removeHandler(log_handler)
+        delivery_logger.setLevel(previous_delivery_level)
+        runtime_logger.setLevel(previous_runtime_level)
+        runtime._client.ack = original_ack
+        stop_runtime(runtime)
+        stop_ack_listener(listener)
+    print("PASS isolated invalid msg_key PUBACK, no ACK, collector continued")
 
 
 def test_e3_r7_all_reject_publish_failure_withholds_puback(conn):
@@ -1686,6 +1850,7 @@ def main():
         test_p9_rejection_idempotent(conn)
         test_p10_worker_concurrency(conn)
         test_r7_all_reject_no_puback_no_rows(conn)
+        test_isolated_invalid_msg_key_puback_and_continue(conn)
         test_older_partition_hash_withholds_puback(conn)
         test_rejection_verify_sql_error_fail_closed(conn)
         test_worker_db_unavailable_does_not_connect_mqtt()
