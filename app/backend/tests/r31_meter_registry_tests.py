@@ -560,15 +560,25 @@ def main():
         )
         print("PASS SQL second installation with NULL initial_value rejected")
 
+        apartment_b = conn.execute(
+            """
+            INSERT INTO apartments (building_id, unit_number, floor)
+            VALUES (%s, '2', 1)
+            RETURNING id
+            """,
+            (base["building_id"],),
+        ).fetchone()[0]
+        conn.commit()
+
         meter_conc = insert_meter(conn, "ee00000000000007", wmbus_id="5566778e")
         conn.commit()
         conc_ok = []
         conc_err = []
         conc_barrier = threading.Barrier(2)
 
-        def concurrent_sql_first_null():
+        def concurrent_sql_first_null(apartment_id):
             try:
-                with psycopg.connect(URL) as other:
+                with psycopg.connect(URL, autocommit=False) as other:
                     conc_barrier.wait(timeout=10)
                     other.execute(
                         """
@@ -579,14 +589,20 @@ def main():
                             %s, %s, timestamptz '2018-01-01 00:00:00+01', NULL, 'concurrent-null', %s
                         )
                         """,
-                        (meter_conc, base["apartment_id"], base["user_id"]),
+                        (meter_conc, apartment_id, base["user_id"]),
                     )
                     other.commit()
                     conc_ok.append(True)
             except Exception as exc:
                 conc_err.append(exc)
 
-        conc_threads = [threading.Thread(target=concurrent_sql_first_null) for _ in range(2)]
+        conc_threads = [
+            threading.Thread(
+                target=concurrent_sql_first_null,
+                args=(apartment_id,),
+            )
+            for apartment_id in (base["apartment_id"], apartment_b)
+        ]
         for thread in conc_threads:
             thread.start()
         for thread in conc_threads:
@@ -610,17 +626,9 @@ def main():
             fail("concurrent SQL first NULL installations created more than one NULL row")
         print("PASS concurrent SQL NULL installations cannot bypass the first-install rule")
 
-        apartment_b = conn.execute(
-            """
-            INSERT INTO apartments (building_id, unit_number, floor)
-            VALUES (%s, '2', 1)
-            RETURNING id
-            """,
-            (base["building_id"],),
-        ).fetchone()[0]
         meter_mix = insert_meter(conn, "ee00000000000008", wmbus_id="5566778f")
         conn.commit()
-        holder = psycopg.connect(URL)
+        holder = psycopg.connect(URL, autocommit=False)
         holder.execute(
             """
             INSERT INTO meter_installations (
@@ -632,14 +640,32 @@ def main():
             """,
             (meter_mix, base["apartment_id"], base["user_id"]),
         )
+        holder_pid = holder.info.backend_pid
+        held_numeric = holder.execute(
+            """
+            SELECT initial_value
+              FROM meter_installations
+             WHERE meter_id = %s
+            """,
+            (meter_mix,),
+        ).fetchone()
+        if held_numeric != (12,):
+            holder.rollback()
+            holder.close()
+            fail(f"open numeric first installation was not visible in its own transaction: {held_numeric}")
         mix_result = {}
+        racer_pid = []
+        racer_ready = threading.Event()
 
         def concurrent_sql_null_after_numeric():
             try:
-                with psycopg.connect(URL) as racer:
-                    racer.execute(
-                        "SELECT set_config('application_name', 'sjv_null_after_numeric', false)"
-                    )
+                with psycopg.connect(
+                    URL,
+                    autocommit=False,
+                    application_name="sjv_null_after_numeric",
+                ) as racer:
+                    racer_pid.append(racer.info.backend_pid)
+                    racer_ready.set()
                     racer.execute(
                         """
                         INSERT INTO meter_installations (
@@ -656,38 +682,77 @@ def main():
             except psycopg.Error as exc:
                 mix_result["sqlstate"] = exc.sqlstate
                 mix_result["error"] = exc
+            except Exception as exc:
+                mix_result["error"] = exc
+            finally:
+                racer_ready.set()
 
         mix_thread = threading.Thread(target=concurrent_sql_null_after_numeric)
         mix_thread.start()
+        if not racer_ready.wait(timeout=10) or not racer_pid:
+            holder.rollback()
+            holder.close()
+            mix_thread.join(timeout=5)
+            fail(f"NULL insert backend pid was not reported: {mix_result}")
         mix_blocked = False
+        last_activity = None
         mix_deadline = time.monotonic() + 10
-        while time.monotonic() < mix_deadline:
-            if "ok" in mix_result or "sqlstate" in mix_result:
-                break
-            waiting = conn.execute(
+        with psycopg.connect(URL, autocommit=True) as probe:
+            holder_activity = probe.execute(
                 """
-                SELECT 1
+                SELECT state, xact_start IS NOT NULL
                   FROM pg_stat_activity
-                 WHERE application_name = 'sjv_null_after_numeric'
-                   AND wait_event_type = 'Lock'
-                """
+                 WHERE pid = %s
+                """,
+                (holder_pid,),
             ).fetchone()
-            if waiting is not None:
-                mix_blocked = True
-                break
-            time.sleep(0.05)
+            if holder_activity != ("idle in transaction", True):
+                holder.rollback()
+                holder.close()
+                mix_thread.join(timeout=5)
+                fail(
+                    "numeric first installation did not keep its transaction open: "
+                    f"{holder_activity}"
+                )
+            while time.monotonic() < mix_deadline:
+                if "ok" in mix_result or "sqlstate" in mix_result or "error" in mix_result:
+                    break
+                last_activity = probe.execute(
+                    """
+                    SELECT state, wait_event_type, wait_event, pg_blocking_pids(pid)
+                      FROM pg_stat_activity
+                     WHERE pid = %s
+                    """,
+                    (racer_pid[0],),
+                ).fetchone()
+                if (
+                    last_activity is not None
+                    and last_activity[1] == "Lock"
+                    and holder_pid in (last_activity[3] or [])
+                ):
+                    mix_blocked = True
+                    break
+                time.sleep(0.05)
         if mix_result.get("ok"):
             holder.rollback()
             holder.close()
             mix_thread.join(timeout=5)
             fail("NULL insert succeeded while the numeric first installation was still uncommitted")
+        if "sqlstate" in mix_result or "error" in mix_result:
+            holder.rollback()
+            holder.close()
+            mix_thread.join(timeout=5)
+            fail(
+                "NULL insert finished before the numeric first installation committed: "
+                f"{mix_result}"
+            )
         if not mix_blocked:
             holder.rollback()
             holder.close()
             mix_thread.join(timeout=5)
             fail(
                 "NULL insert did not wait on the open numeric first installation: "
-                f"{mix_result}"
+                f"result={mix_result} activity={last_activity}"
             )
         holder.commit()
         holder.close()
@@ -909,6 +974,23 @@ def main():
             fail("initial_value guard does not lock the meter before skipping a numeric value")
         if "NULL initial_value is allowed only on the first installation of a meter" not in guard_src:
             fail("initial_value guard lost the first-installation check")
+        install_triggers = conn.execute(
+            """
+            SELECT t.tgname
+              FROM pg_trigger AS t
+              JOIN pg_class AS c ON c.oid = t.tgrelid
+             WHERE c.relname = 'meter_installations'
+               AND NOT t.tgisinternal
+             ORDER BY t.tgname
+            """
+        ).fetchall()
+        trigger_names = [row[0] for row in install_triggers]
+        if trigger_names != [
+            "trg_meter_installations_apartment_lock",
+            "trg_meter_installations_initial_value_guard",
+            "trg_meter_installations_replacement_integrity",
+        ]:
+            fail(f"meter_installations triggers changed: {trigger_names}")
         print("PASS initial_value guard locks the meter and allows NULL only once")
 
         print("PASS r31_meter_registry_tests")
