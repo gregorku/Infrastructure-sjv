@@ -50,6 +50,11 @@ def expect_sqlstate(
     conn, role, statement, sqlstate, params=None, immediate_constraints=False
 ):
     try:
+        # SET LOCAL ROLE survives RELEASE SAVEPOINT. Restore the login role
+        # in the outer transaction: RESET ROLE inside the nested savepoint
+        # would be undone by ROLLBACK TO SAVEPOINT after the expected error.
+        if role is None:
+            conn.execute("RESET ROLE")
         with conn.transaction():
             if role is not None:
                 conn.execute(f"SET LOCAL ROLE {role}")
