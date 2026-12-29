@@ -1,0 +1,24 @@
+{
+  "meters": [
+    {
+      "manufacturer_code": "AAA",
+      "wmbus_id": "00000001",
+      "nameplate_serial": "EXAMPLE-0001",
+      "medium": "cold_water",
+      "apartment_id": 1,
+      "installed_at": "2027-01-01T00:00:00+01:00",
+      "initial_value": null,
+      "reason": "example-first-install"
+    },
+    {
+      "manufacturer_code": "AAA",
+      "wmbus_id": "00000002",
+      "nameplate_serial": "EXAMPLE-0002",
+      "medium": "heat_cost_allocator",
+      "apartment_id": 1,
+      "installed_at": "2027-01-01T00:00:00+01:00",
+      "initial_value": 0,
+      "reason": "example-zero-reading"
+    }
+  ]
+}

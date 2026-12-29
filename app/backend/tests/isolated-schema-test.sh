@@ -1337,7 +1337,7 @@ assert_template_idle() {
 
 is_allowed_integration_database() {
     case "$1" in
-        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_entrances|sjv_t_hca|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_entrances_r|sjv_t_hca_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
+        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_meter_import|sjv_t_entrances|sjv_t_hca|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_meter_import_r|sjv_t_entrances_r|sjv_t_hca_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
             return 0
             ;;
         *)
@@ -1704,7 +1704,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         if [[ "${name}" == "test_sjv_registry.py" ]]; then
@@ -1981,6 +1981,8 @@ run_integration_branch() {
         python tests/r31_meter_registry_tests.py
     run_integration_suite "sjv_t_registry${suffix}" "sjv-registry-db" "" \
         python tests/sjv_registry_db_tests.py
+    run_integration_suite "sjv_t_meter_import${suffix}" "sjv-meter-import-db" "" \
+        python tests/sjv_meter_import_db_tests.py
     run_integration_suite "sjv_t_entrances${suffix}" "building-entrances" "" \
         python tests/building_entrances_migration_tests.py
     run_integration_suite "sjv_t_hca${suffix}" "hca-storage" "" \

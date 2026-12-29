@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SJV meter import manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["meters"],
+  "properties": {
+    "meters": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "manufacturer_code",
+          "wmbus_id",
+          "nameplate_serial",
+          "medium",
+          "apartment_id",
+          "installed_at",
+          "initial_value",
+          "reason"
+        ],
+        "properties": {
+          "manufacturer_code": {
+            "type": "string",
+            "pattern": "^[A-Za-z]{3}$"
+          },
+          "wmbus_id": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f]{8}$"
+          },
+          "nameplate_serial": {
+            "type": "string",
+            "minLength": 1
+          },
+          "medium": {
+            "enum": ["cold_water", "hot_water", "heat", "heat_cost_allocator"]
+          },
+          "apartment_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "installed_at": {
+            "type": "string",
+            "description": "ISO-8601 timestamp with timezone"
+          },
+          "initial_value": {
+            "description": "Finite JSON number, including 0, or null for an undocumented first installation",
+            "oneOf": [
+              { "type": "null" },
+              { "type": "number" }
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wmbus_version": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },
+          "wmbus_type": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },
+          "driver": { "type": ["string", "null"] },
+          "model": { "type": ["string", "null"] },
+          "primary_register": { "type": ["string", "null"] },
+          "unit": { "type": ["string", "null"] },
+          "location": { "type": ["string", "null"] },
+          "seal_number": { "type": ["string", "null"] },
+          "note": { "type": ["string", "null"] },
+          "status": {
+            "type": "string",
+            "enum": ["active"],
+            "description": "If present, must be the exact string active. Omit the field to default to active."
+          }
+        }
+      }
+    }
+  }
+}

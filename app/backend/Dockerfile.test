@@ -53,6 +53,7 @@ COPY sjv_ingest/ ./sjv_ingest/
 COPY sjv_collector/ ./sjv_collector/
 COPY sjv_keys/ ./sjv_keys/
 COPY sjv_registry/ ./sjv_registry/
+COPY sjv_meter_import/ ./sjv_meter_import/
 COPY tests/ ./tests/
 COPY pyproject.toml uv.lock ./
 
