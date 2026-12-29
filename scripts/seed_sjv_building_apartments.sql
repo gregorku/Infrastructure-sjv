@@ -11,6 +11,23 @@
 
 BEGIN;
 
+-- alembic_version is readable by the login role sjv_bootstrap, not by sjv_owner.
+DO $$
+DECLARE
+    schema_version text;
+BEGIN
+    SELECT version_num
+      INTO schema_version
+      FROM public.alembic_version;
+    IF schema_version IS DISTINCT FROM '0035_apartment_unit_by_entrance' THEN
+        RAISE EXCEPTION
+            'seed requires alembic head 0035_apartment_unit_by_entrance, got %',
+            schema_version
+            USING ERRCODE = 'check_violation';
+    END IF;
+END;
+$$;
+
 SET LOCAL ROLE sjv_owner;
 
 DO $$
@@ -18,7 +35,6 @@ DECLARE
     expected_building_name constant text :=
         'Společenství vlastníků Hornická 1275 a 1276 Jirkov';
     mapped_by_value constant text := 'seed_sjv_building_apartments';
-    schema_version text;
     building_count integer;
     entrance_count integer;
     apartment_count integer;
@@ -39,16 +55,6 @@ BEGIN
             'seed requires current_user sjv_owner, got %',
             current_user
             USING ERRCODE = 'insufficient_privilege';
-    END IF;
-
-    SELECT version_num
-      INTO schema_version
-      FROM public.alembic_version;
-    IF schema_version IS DISTINCT FROM '0035_apartment_unit_by_entrance' THEN
-        RAISE EXCEPTION
-            'seed requires alembic head 0035_apartment_unit_by_entrance, got %',
-            schema_version
-            USING ERRCODE = 'check_violation';
     END IF;
 
     IF to_regclass('public.uq_apartments_building_unit_unmapped') IS NULL
