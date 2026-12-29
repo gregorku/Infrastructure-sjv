@@ -27,7 +27,7 @@ from sjv_ingest.wmbus_crc import may_create_raw_telegram
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0035_apartment_unit_by_entrance"
+HEAD = "0036_sontex_hca_storage"
 INSTANCE = "9f3c51a07be2d410"
 DEVICE = "ESP-INGRESS-ACK"
 TOPIC = f"sjv/v1/dev/{DEVICE}/telegrams"

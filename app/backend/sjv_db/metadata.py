@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Computed,
     Date,
     DateTime,
     ForeignKey,
@@ -21,9 +22,11 @@ from sqlalchemy import (
     LargeBinary,
     MetaData,
     Numeric,
+    PrimaryKeyConstraint,
     SmallInteger,
     Table,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.dialects.postgresql import CHAR, CITEXT, ExcludeConstraint, INET, JSONB, TSTZRANGE
@@ -622,6 +625,11 @@ ingest_receipts = Table(
     Column("decoded_observation_id", BigInteger),
     Column("decoded_partition_month", Date),
     Column("status", Text, nullable=False),
+    Index(
+        "ix_ingest_receipts_raw_telegram_id",
+        "raw_telegram_id",
+        "raw_partition_month",
+    ),
     CheckConstraint(_month.format(column="server_received_at"), name="partition_month"),
     CheckConstraint("payload_partition_month = partition_month", name="payload_month"),
     CheckConstraint(
@@ -1702,5 +1710,247 @@ notifications = Table(
         "ix_notifications_pending",
         "created_at",
         postgresql_where=text("status = 'pending'"),
+    ),
+)
+
+# Revision 0036: permanent Sontex HCA frame archive, versioned snapshots and
+# the 18 compact-profile registers. No foreign key to raw_telegrams: raw
+# partitions are retained for 24 months, the archive is permanent.
+meter_hca_telegram_frames = Table(
+    "meter_hca_telegram_frames",
+    metadata,
+    Column("raw_telegram_id", BigInteger, nullable=False),
+    Column("raw_partition_month", Date, nullable=False),
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), nullable=False),
+    Column("frame_hash", LargeBinary, nullable=False),
+    Column("canonical_frame", LargeBinary, nullable=False),
+    Column("frame_normalizer_version", Text, nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    PrimaryKeyConstraint(
+        "raw_telegram_id",
+        "raw_partition_month",
+        name="pk_meter_hca_telegram_frames",
+    ),
+    CheckConstraint(
+        "raw_partition_month = date_trunc('month', raw_partition_month::timestamp)::date",
+        name="month",
+    ),
+    CheckConstraint("octet_length(frame_hash) = 32", name="hash_len"),
+    CheckConstraint(
+        "canonical_frame IS NOT NULL AND octet_length(canonical_frame) > 0",
+        name="canonical",
+    ),
+    CheckConstraint(
+        "frame_hash IS NOT NULL"
+        " AND canonical_frame IS NOT NULL"
+        " AND frame_hash = pg_catalog.sha256(canonical_frame)",
+        name="hash_match",
+    ),
+    CheckConstraint("btrim(frame_normalizer_version) <> ''", name="normalizer"),
+    UniqueConstraint(
+        "raw_telegram_id",
+        "raw_partition_month",
+        "meter_id",
+        name="uq_meter_hca_telegram_frames_meter",
+    ),
+    UniqueConstraint(
+        "raw_telegram_id",
+        "raw_partition_month",
+        "meter_id",
+        "frame_hash",
+        name="uq_meter_hca_telegram_frames_identity",
+    ),
+)
+
+meter_hca_telegram_snapshots = Table(
+    "meter_hca_telegram_snapshots",
+    metadata,
+    _id(),
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), nullable=False),
+    Column(
+        "source_stream_id",
+        BigInteger,
+        ForeignKey("source_streams.id"),
+        nullable=False,
+    ),
+    Column(
+        "ingest_source_id",
+        BigInteger,
+        ForeignKey("ingest_sources.id"),
+        nullable=False,
+    ),
+    Column("raw_telegram_id", BigInteger, nullable=False),
+    Column("raw_partition_month", Date, nullable=False),
+    Column("frame_hash", LargeBinary, nullable=False),
+    Column("access_number", SmallInteger),
+    Column("telegram_anchor_at", TZ, nullable=False),
+    Column("current_consumption_hca", Numeric(18, 6), nullable=False),
+    Column("consumption_at_set_date_hca", Numeric(18, 6)),
+    Column("base_date", Date, nullable=False),
+    Column("set_date_text", Text),
+    Column("decoder_version", Text, nullable=False),
+    Column("hca_normalizer_version", Text, nullable=False),
+    Column("frame_normalizer_version", Text, nullable=False),
+    Column("driver", Text, nullable=False),
+    Column("decoded_content_hash", LargeBinary, nullable=False),
+    Column("superseded_at", TZ),
+    Column("superseded_by_snapshot_id", BigInteger),
+    Column("decode_request_id", Text, nullable=False),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    CheckConstraint(
+        "raw_partition_month = date_trunc('month', raw_partition_month::timestamp)::date",
+        name="month",
+    ),
+    CheckConstraint(
+        "base_date = date_trunc('month', base_date::timestamp)::date",
+        name="base_month",
+    ),
+    CheckConstraint("driver = 'sontex868'", name="driver"),
+    CheckConstraint("octet_length(frame_hash) = 32", name="frame_hash"),
+    CheckConstraint("octet_length(decoded_content_hash) = 32", name="decoded_hash"),
+    CheckConstraint(
+        "btrim(decoder_version) <> ''"
+        " AND btrim(hca_normalizer_version) <> ''"
+        " AND btrim(frame_normalizer_version) <> ''",
+        name="versions",
+    ),
+    CheckConstraint("btrim(decode_request_id) <> ''", name="request"),
+    CheckConstraint(
+        "("
+        "superseded_at IS NULL AND superseded_by_snapshot_id IS NULL"
+        ") OR ("
+        "superseded_at IS NOT NULL"
+        " AND superseded_by_snapshot_id IS NOT NULL"
+        " AND superseded_by_snapshot_id <> id"
+        ")",
+        name="supersede",
+    ),
+    UniqueConstraint(
+        "raw_telegram_id",
+        "raw_partition_month",
+        "decoder_version",
+        "hca_normalizer_version",
+        name="uq_meter_hca_telegram_snapshots_decode_version",
+    ),
+    UniqueConstraint(
+        "id",
+        "meter_id",
+        "raw_telegram_id",
+        "raw_partition_month",
+        name="uq_meter_hca_telegram_snapshots_row_identity",
+    ),
+    UniqueConstraint(
+        "id",
+        "meter_id",
+        "raw_telegram_id",
+        "raw_partition_month",
+        "frame_hash",
+        name="uq_meter_hca_telegram_snapshots_identity",
+    ),
+    UniqueConstraint(
+        "id",
+        "meter_id",
+        "raw_telegram_id",
+        "raw_partition_month",
+        "frame_hash",
+        "base_date",
+        "decoder_version",
+        "hca_normalizer_version",
+        name="uq_meter_hca_telegram_snapshots_full_identity",
+    ),
+    ForeignKeyConstraint(
+        ["raw_telegram_id", "raw_partition_month", "meter_id", "frame_hash"],
+        [
+            "meter_hca_telegram_frames.raw_telegram_id",
+            "meter_hca_telegram_frames.raw_partition_month",
+            "meter_hca_telegram_frames.meter_id",
+            "meter_hca_telegram_frames.frame_hash",
+        ],
+        name="fk_meter_hca_telegram_snapshots_frame",
+    ),
+    ForeignKeyConstraint(
+        [
+            "superseded_by_snapshot_id",
+            "meter_id",
+            "raw_telegram_id",
+            "raw_partition_month",
+        ],
+        [
+            "meter_hca_telegram_snapshots.id",
+            "meter_hca_telegram_snapshots.meter_id",
+            "meter_hca_telegram_snapshots.raw_telegram_id",
+            "meter_hca_telegram_snapshots.raw_partition_month",
+        ],
+        name="fk_meter_hca_telegram_snapshots_superseded_by",
+    ),
+    Index(
+        "ix_meter_hca_telegram_snapshots_telegram",
+        "raw_telegram_id",
+        "raw_partition_month",
+    ),
+)
+
+meter_hca_monthly_history = Table(
+    "meter_hca_monthly_history",
+    metadata,
+    _id(),
+    Column("snapshot_id", BigInteger, nullable=False),
+    Column("meter_id", BigInteger, nullable=False),
+    Column("raw_telegram_id", BigInteger, nullable=False),
+    Column("raw_partition_month", Date, nullable=False),
+    Column("frame_hash", LargeBinary, nullable=False),
+    Column("storage_nr", SmallInteger, nullable=False),
+    Column(
+        "month_offset",
+        SmallInteger,
+        Computed("storage_nr - 66", persisted=True),
+    ),
+    Column("base_date", Date, nullable=False),
+    Column(
+        "profile_date",
+        Date,
+        Computed(
+            "(base_date + ((storage_nr - 48) * interval '1 month'))::date",
+            persisted=True,
+        ),
+    ),
+    Column("hca_value", Numeric(18, 6), nullable=False),
+    Column("decoder_version", Text, nullable=False),
+    Column("hca_normalizer_version", Text, nullable=False),
+    Column("superseded_at", TZ),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    CheckConstraint("storage_nr BETWEEN 48 AND 65", name="storage"),
+    CheckConstraint(
+        "base_date = date_trunc('month', base_date::timestamp)::date",
+        name="base_month",
+    ),
+    CheckConstraint("octet_length(frame_hash) = 32", name="frame_hash"),
+    UniqueConstraint(
+        "snapshot_id",
+        "storage_nr",
+        name="uq_meter_hca_monthly_history_snapshot_storage",
+    ),
+    ForeignKeyConstraint(
+        [
+            "snapshot_id",
+            "meter_id",
+            "raw_telegram_id",
+            "raw_partition_month",
+            "frame_hash",
+            "base_date",
+            "decoder_version",
+            "hca_normalizer_version",
+        ],
+        [
+            "meter_hca_telegram_snapshots.id",
+            "meter_hca_telegram_snapshots.meter_id",
+            "meter_hca_telegram_snapshots.raw_telegram_id",
+            "meter_hca_telegram_snapshots.raw_partition_month",
+            "meter_hca_telegram_snapshots.frame_hash",
+            "meter_hca_telegram_snapshots.base_date",
+            "meter_hca_telegram_snapshots.decoder_version",
+            "meter_hca_telegram_snapshots.hca_normalizer_version",
+        ],
+        name="fk_meter_hca_monthly_history_snapshot",
     ),
 )

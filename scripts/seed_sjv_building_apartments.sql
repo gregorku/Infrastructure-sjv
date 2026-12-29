@@ -3,7 +3,7 @@
 -- and 19 assigned apartments from evidence_meridel_SJV(4).xlsx, sheet Měřidla.
 -- Apartment 1275/04 is included on purpose.
 --
--- Requires Alembic head 0035_apartment_unit_by_entrance.
+-- Requires Alembic head 0036_sontex_hca_storage.
 -- Run only with psql -v ON_ERROR_STOP=1 as a login that can SET ROLE sjv_owner.
 -- This file does not change schema, grants, meters, installations, members or readings.
 
@@ -19,9 +19,9 @@ BEGIN
     SELECT version_num
       INTO schema_version
       FROM public.alembic_version;
-    IF schema_version IS DISTINCT FROM '0035_apartment_unit_by_entrance' THEN
+    IF schema_version IS DISTINCT FROM '0036_sontex_hca_storage' THEN
         RAISE EXCEPTION
-            'seed requires alembic head 0035_apartment_unit_by_entrance, got %',
+            'seed requires alembic head 0036_sontex_hca_storage, got %',
             schema_version
             USING ERRCODE = 'check_violation';
     END IF;

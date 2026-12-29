@@ -15,7 +15,7 @@ from sjv_ingest.meter_ingress_filter import (
 )
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0035_apartment_unit_by_entrance"
+HEAD = "0036_sontex_hca_storage"
 OLD_ID = "aa110001"
 NEW_ID = "bb220002"
 MANUF = "TST"

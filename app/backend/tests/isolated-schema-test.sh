@@ -1828,15 +1828,17 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0035_apartment_unit_by_entrance" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0035_apartment_unit_by_entrance (got '${version}')." >&2
+    if [[ "${version}" != "0036_sontex_hca_storage" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0036_sontex_hca_storage (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(
         docker exec "${CONTAINER}" psql -U sjv_bootstrap -d sjv_tpl -v ON_ERROR_STOP=1 -tAc \
             "SELECT
-                (SELECT count(*) FROM source_streams WHERE code <> 'nameplate')
-              + (SELECT CASE WHEN count(*) = 1 THEN 0 ELSE 1 END FROM source_streams)
+                (SELECT count(*) FROM source_streams WHERE code NOT IN ('nameplate', 'radio'))
+              + (SELECT CASE WHEN count(*) = 2 THEN 0 ELSE 1 END FROM source_streams)
+              + (SELECT CASE WHEN count(*) = 1 THEN 0 ELSE 1 END
+                   FROM source_streams WHERE code = 'radio' AND kind = 'radio')
               + (SELECT count(*) FROM roles WHERE code NOT IN ('admin', 'member', 'board', 'technician'))
               + (SELECT CASE WHEN count(*) = 4 THEN 0 ELSE 1 END FROM roles)
               + (SELECT count(*) FROM building_entrances WHERE entrance_number NOT IN ('1275', '1276'))
@@ -1981,6 +1983,8 @@ run_integration_branch() {
         python tests/sjv_registry_db_tests.py
     run_integration_suite "sjv_t_entrances${suffix}" "building-entrances" "" \
         python tests/building_entrances_migration_tests.py
+    run_integration_suite "sjv_t_hca${suffix}" "hca-storage" "" \
+        python tests/hca_storage_migration_tests.py
     run_integration_suite "sjv_t_ing_filter${suffix}" "meter-ingress-filter-db" "" \
         python tests/meter_ingress_filter_db_tests.py
     run_integration_suite "sjv_t_ing_conc${suffix}" "meter-ingress-concurrency" "" \

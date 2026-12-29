@@ -69,6 +69,10 @@ def upgrade() -> None:
             "alert_rules",
             "alert_instances",
             "notifications",
+            # Sontex HCA storage — revision 0036
+            "meter_hca_telegram_frames",
+            "meter_hca_telegram_snapshots",
+            "meter_hca_monthly_history",
         ):
             continue
         generator.traverse_single(table)

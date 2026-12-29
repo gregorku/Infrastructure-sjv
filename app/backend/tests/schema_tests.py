@@ -67,6 +67,17 @@ def fail(message):
     raise SystemExit(message)
 
 
+def ensure_radio_stream(conn):
+    row = conn.execute(
+        "SELECT id, kind FROM source_streams WHERE code = 'radio'"
+    ).fetchone()
+    if row is None:
+        conn.execute("INSERT INTO source_streams (code, kind) VALUES ('radio', 'radio')")
+        return
+    if row[1] != "radio":
+        fail(f"source_streams code=radio exists with kind {row[1]!r}")
+
+
 def expect_sqlstate(conn, role, statement, sqlstate):
     try:
         with conn.transaction():
@@ -130,7 +141,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0035_apartment_unit_by_entrance",):
+        if version != ("0036_sontex_hca_storage",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
@@ -261,7 +272,7 @@ def main():
             fail(f"expected at least {len(parents) * 4} month partitions, found {children}")
         print("PASS partitions")
 
-        conn.execute("INSERT INTO source_streams (code, kind) VALUES ('radio', 'radio')")
+        ensure_radio_stream(conn)
         conn.execute(
             "INSERT INTO meters (meter_key, medium, status) "
             "VALUES (decode('0102030405060708', 'hex'), 'cold_water', 'active')"

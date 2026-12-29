@@ -16,7 +16,7 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 | M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
 | Q11 COMMIT per meter (A) | **schváleno** |
 | M3 close + consumer (`0011`) | **HOTOVO v kódu**; izolované PG IT 19. 12. 2026 PASS; provozní scheduler ne |
-| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Historický head 19. 12. 2026: `0031_ingest_rejections_mqtt_delivery`. Aktuální head kódu je `0032_building_entrances` |
+| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Historický head 19. 12. 2026: `0031_ingest_rejections_mqtt_delivery`. Aktuální head kódu je `0036_sontex_hca_storage` · **IMPLEMENTOVÁNO · NEOVĚŘENO**. Živá testovací DB zůstává `0034_provision_role` · ověřeno 28. 12. 2026 |
 | Izolované PG IT | **IZOLOVANĚ OVĚŘENO 22. 12. 2026** na head `0032` podle doložených výsledků v [project-state.md](project-state.md). Historický PASS 19. 12. 2026 byl na headu `0031`. Historický stav 2026-12-03: NEOVĚŘENO na 0011 |
 | M3 předimplementační revize | **HOTOVO** |
 | Writer reading→enqueue | nezačato (mimo M3). Provozní close scheduler chybí |
