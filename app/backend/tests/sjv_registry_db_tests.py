@@ -767,11 +767,13 @@ def main():
                 wmbus_version=0x1A,
                 wmbus_type=0x07,
             )
+            # Other connections cannot lock or install an uncommitted meter row.
+            conn.commit()
             conc_results = []
             conc_errors = []
             conc_barrier = threading.Barrier(2)
 
-            def concurrent_first_install(request_suffix):
+            def concurrent_first_install(request_suffix, apartment_id):
                 try:
                     with psycopg.connect(URL) as other:
                         other.execute("SET ROLE sjv_api")
@@ -780,7 +782,7 @@ def main():
                             install_meter(
                                 other,
                                 meter_id=meter_conc,
-                                apartment_id=base["apartment_id"],
+                                apartment_id=apartment_id,
                                 installed_at=datetime(2018, 1, 1, 0, 0, tzinfo=PRAGUE),
                                 initial_value=None,
                                 reason="concurrent-first-null",
@@ -791,14 +793,24 @@ def main():
                 except Exception as exc:
                     conc_errors.append(exc)
 
+            conc_apartments = (base["apartment_id"], base["apartment_b"])
             conc_threads = [
-                threading.Thread(target=concurrent_first_install, args=(index,))
-                for index in range(2)
+                threading.Thread(
+                    target=concurrent_first_install,
+                    args=(index, apartment_id),
+                )
+                for index, apartment_id in enumerate(conc_apartments)
             ]
             for thread in conc_threads:
                 thread.start()
             for thread in conc_threads:
                 thread.join(timeout=20)
+            alive = [thread.name for thread in conc_threads if thread.is_alive()]
+            if alive:
+                fail(
+                    "concurrent first NULL installations timed out with workers still running: "
+                    f"{alive}"
+                )
             conc_rows = conn.execute(
                 """
                 SELECT count(*), count(*) FILTER (WHERE initial_value IS NULL)
@@ -807,10 +819,27 @@ def main():
                 """,
                 (meter_conc,),
             ).fetchone()
+            if len(conc_results) == 2 and not conc_errors:
+                fail("both concurrent first NULL installations succeeded")
+            if not conc_results and len(conc_errors) == 2:
+                fail(
+                    "both concurrent first NULL installations failed: "
+                    f"{[getattr(exc, 'code', type(exc).__name__) for exc in conc_errors]}"
+                )
             if len(conc_results) != 1 or len(conc_errors) != 1:
                 fail(
                     "concurrent first NULL installations were not serialized: "
-                    f"ok={len(conc_results)} err={len(conc_errors)}"
+                    f"ok={len(conc_results)} err={len(conc_errors)} "
+                    f"errors={[getattr(exc, 'code', type(exc).__name__) for exc in conc_errors]}"
+                )
+            conc_error = conc_errors[0]
+            if not isinstance(conc_error, RegistryError) or conc_error.code not in (
+                "invalid_initial_value",
+                "overlapping_installation",
+            ):
+                fail(
+                    "concurrent first NULL installation failed with an unexpected error: "
+                    f"{getattr(conc_error, 'code', type(conc_error).__name__)}"
                 )
             if conc_rows != (1, 1):
                 fail(f"concurrent first NULL installations left unexpected rows: {conc_rows}")
