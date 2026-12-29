@@ -38,8 +38,8 @@ def column_udt(conn, table, column):
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0034_provision_role",):
-            fail(f"verify requires alembic 0034_provision_role (post-0007 head), got {version}")
+        if version != ("0035_apartment_unit_by_entrance",):
+            fail(f"verify requires alembic 0035_apartment_unit_by_entrance (post-0007 head), got {version}")
 
         for table, column, want in (
             ("ingest_payload_items", "age_ms", "numeric"),

@@ -1828,8 +1828,8 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0034_provision_role" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0034_provision_role (got '${version}')." >&2
+    if [[ "${version}" != "0035_apartment_unit_by_entrance" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0035_apartment_unit_by_entrance (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(

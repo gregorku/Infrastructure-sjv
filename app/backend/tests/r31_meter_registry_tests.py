@@ -5,7 +5,7 @@ import os
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0034_provision_role"
+HEAD = "0035_apartment_unit_by_entrance"
 
 
 def fail(message):
@@ -112,7 +112,7 @@ def main():
         base = seed_base(conn)
         conn.commit()
 
-        # Duplicate apartment unit rejected.
+        # Duplicate unmapped apartment unit in one building rejected.
         expect_sqlstate(
             conn,
             None,
@@ -120,7 +120,37 @@ def main():
             "23505",
             (base["building_id"],),
         )
-        print("PASS duplicate apartment unit rejected")
+        print("PASS duplicate unmapped apartment unit rejected")
+
+        first_same = conn.execute(
+            "INSERT INTO apartments (building_id, unit_number) VALUES (%s, '01') RETURNING id",
+            (base["building_id"],),
+        ).fetchone()[0]
+        conn.execute(
+            "SELECT sjv_map_apartment_entrance(%s, '1275', 'r31', NULL)",
+            (first_same,),
+        )
+        entrance_1276 = conn.execute(
+            "SELECT id FROM building_entrances WHERE entrance_number = '1276'"
+        ).fetchone()[0]
+        second_same = conn.execute(
+            """
+            INSERT INTO apartments (building_id, entrance_id, unit_number)
+            VALUES (%s, %s, '01')
+            RETURNING id
+            """,
+            (base["building_id"], entrance_1276),
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO apartment_entrance_map (apartment_id, entrance_number, mapped_by)
+            VALUES (%s, '1276', 'r31')
+            """,
+            (second_same,),
+        )
+        if first_same == second_same:
+            fail("same unit in two entrances shared apartments.id")
+        print("PASS same unit_number allowed in different entrances")
 
         meter_a = insert_meter(conn, "aa00000000000001", wmbus_id="04806798")
         conn.execute(

@@ -103,7 +103,13 @@ apartments = Table(
     Column("floor", Integer),
     Column("note", Text),
     Column("deleted_at", TZ),
-    Index("uq_apartments_building_unit", "building_id", "unit_number", unique=True),
+    Index(
+        "uq_apartments_building_unit_unmapped",
+        "building_id",
+        "unit_number",
+        unique=True,
+        postgresql_where=text("entrance_id IS NULL"),
+    ),
     Index(
         "uq_apartments_entrance_unit_partial",
         "entrance_id",

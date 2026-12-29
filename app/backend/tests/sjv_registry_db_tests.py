@@ -26,7 +26,7 @@ from sjv_registry import (
 from sjv_registry.identity import normalize_wmbus_id
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0034_provision_role"
+HEAD = "0035_apartment_unit_by_entrance"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"
 KEK = bytes(range(32))

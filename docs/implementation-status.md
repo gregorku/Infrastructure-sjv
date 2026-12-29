@@ -6,8 +6,8 @@ Kontrola 2026-12-28. Tento dokumentační zápis testy, Docker ani PostgreSQL ne
 
 | Položka | Stav |
 | --- | --- |
-| Alembic head kódu | `0034_provision_role`. Řetěz `0001`–`0034` je lineární |
-| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace je na testovací DB provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring` |
+| Alembic head kódu | `0035_apartment_unit_by_entrance`. Řetěz `0001`–`0035` je lineární. Migrace 0035 je v checkoutu **IMPLEMENTOVÁNO · NEOVĚŘENO**. Testy, Docker ani databáze v tomto zápisu neběžely |
+| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace je na testovací DB provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring`. Migrace 0035 na živé DB aplikovaná není |
 | Role `sjv_provision` | na živé testovací DB existuje · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují |
 | Nová instalace PostgreSQL | init čte `POSTGRES_SJV_PROVISION_PASSWORD`. Compose předává `PG_PROVISION_PASSWORD` z runtime `.env`. Existující runtime `.env` musí proměnnou dostat přes `update-env.sh`. Název role je pevně `sjv_provision`; `PG_PROVISION_USER` se nezavádí |
 | Existující DB | migrace 0034 zakládá roli bez hesla v SQL. Init proměnná heslo již existující role nenastaví. Na testovací DB je heslo role 28. 12. 2026 nastavené |
@@ -42,6 +42,15 @@ Kontrola 2026-12-28. Tento dokumentační zápis testy, Docker ani PostgreSQL ne
 
 Historická kontrola 2026-12-16: K4 MQTT/TLS veřejný endpoint · tehdejší Git HEAD `5866387`. Historický checkout E1: `4142a85` (`corsor E1`).
 Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cursor na notebooku upravuje zdrojové soubory a dokumentaci a testy nespouští. Notebook kontroluje diff a Git stav. Testy a integrační ověření se spouštějí na VPS. Commit a push až po kontrole a výslovném schválení.
+
+## E2.2.9 — Migrace 0035 apartment_unit_by_entrance
+
+| | |
+| --- | --- |
+| Stav | **IMPLEMENTOVÁNO · NEOVĚŘENO**. Checkout 29. 12. 2026. Živá testovací DB zůstává na `0034_provision_role` |
+| Implementováno | `0035_apartment_unit_by_entrance` (`down_revision` `0034_provision_role`); částečný unikát `uq_apartments_building_unit_unmapped`; zachovaný `uq_apartments_entrance_unit_partial`; trigger smíšeného stavu a advisory zámek pro souběžné `INSERT` a mapování; odložená kontrola, že každý přiřazený byt má odpovídající auditní mapu |
+| Chybí | izolované `alembic upgrade head`, `alembic check` a navazující testy; provozní migrace živé DB |
+| Nemění se | `0032_post.sql`; `apartments.id`; mapovací funkce a její zámky; append-only `apartment_entrance_map`; vazba `meter_installations.apartment_id`; globální unikát `building_entrances.entrance_number`; zákaz `EXECUTE` mapovací funkce pro aplikační role; zákaz zápisu `sjv_api` do mapy |
 
 ## E2.2.8 — Migrace 0033 meter_registry_api
 

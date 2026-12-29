@@ -20,7 +20,7 @@ from sjv_db.sql_script import sql_statements
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HERE = Path(__file__).resolve().parent
 PREFLIGHT = HERE.joinpath("ingest_rejections_preflight.sql")
-HEAD = "0034_provision_role"
+HEAD = "0035_apartment_unit_by_entrance"
 ISOLATED_DATABASES = frozenset(
     {
         "sjv_t_schema",
