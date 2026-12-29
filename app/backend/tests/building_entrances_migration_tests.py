@@ -46,7 +46,9 @@ def connect_worker():
     return psycopg.connect(URL, connect_timeout=CONNECT_TIMEOUT_S)
 
 
-def expect_sqlstate(conn, role, statement, sqlstate, params=None):
+def expect_sqlstate(
+    conn, role, statement, sqlstate, params=None, immediate_constraints=False
+):
     try:
         with conn.transaction():
             if role is not None:
@@ -55,6 +57,10 @@ def expect_sqlstate(conn, role, statement, sqlstate, params=None):
                 conn.execute(statement)
             else:
                 conn.execute(statement, params)
+            if immediate_constraints:
+                # Nested transactions use savepoints. Deferred constraint
+                # triggers fire at commit, not at savepoint release.
+                conn.execute("SET CONSTRAINTS ALL IMMEDIATE")
     except psycopg.Error as exc:
         if exc.sqlstate != sqlstate:
             fail(f"statement as {role} raised {exc.sqlstate}, expected {sqlstate}: {exc}")
@@ -3153,7 +3159,9 @@ def scenario_unit_uniqueness_by_entrance(conn):
         """,
         "23514",
         (api_building, entrance_id(conn, "1275")),
+        immediate_constraints=True,
     )
+    conn.execute("SET CONSTRAINTS ALL DEFERRED")
     leftover_api = conn.execute(
         """
         SELECT count(*) FROM apartments
