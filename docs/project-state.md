@@ -1,16 +1,17 @@
 # Stav projektu Infrastructure-sjv
 
-**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-28. Tento dokumentační zápis testy nespouštěl, Docker nespouštěl, PostgreSQL nespouštěl, backup ani restore nespouštěl a na VPS nic neměnil. Nové připojení k živé databázi tato revize neprovedla. Přebírá doložené výsledky z 28. 12. 2026 na testovacím VPS `sjv-monitoring`: dřívější read-only kontrolu živé testovací databáze `sjv`, pozdější založení společného endpointu `esp-mqtt`, registraci `esp32-test`, přímé ověření resolveru v kontejneru `sjv-collector`, nasazení collectoru s `COLLECTOR_QUEUE_SIZE=64`, kolizi Client ID MQTT Exploreru a izolované zprávy z `esp32-test` v logu collectoru. Historické evidence níže nejsou aktuálním stavem.
+**Výchozí bod pro každou novou práci.** Aktuální evidence: 2026-12-29. Tento dokumentační zápis testy nespouštěl, Docker nespouštěl, PostgreSQL nespouštěl, backup ani restore nespouštěl a na VPS nic neměnil. Nové připojení k živé databázi tato revize neprovedla. Přebírá doložený úspěšný běh `bash ./app/backend/tests/isolated-schema-test.sh` z 29. 12. 2026 a dřívější provozní evidenci z 28. 12. 2026 na testovacím VPS `sjv-monitoring`: dřívější read-only kontrolu živé testovací databáze `sjv`, pozdější založení společného endpointu `esp-mqtt`, registraci `esp32-test`, přímé ověření resolveru v kontejneru `sjv-collector`, nasazení collectoru s `COLLECTOR_QUEUE_SIZE=64`, kolizi Client ID MQTT Exploreru a izolované zprávy z `esp32-test` v logu collectoru. Historické evidence níže nejsou aktuálním stavem.
 
-## Aktuální stav 2026-12-28
+## Aktuální stav 2026-12-29
 
 | Položka | Stav |
 | --- | --- |
 | Správa přijímačů | Schválené [R43](decisions.md). Přijímače jsou zařízení v `devices`, každý má `ingest_sources` typu `device`, MQTT přijímače sdílejí endpoint `esp-mqtt`. Collector identitu jen ověřuje a zařízení ani endpoint nevytváří. `sjv_registry` registruje měřidla, ne přijímače |
 | Trvalá identita přístrojů | Schválené [R44](decisions.md). Identita měřidla a přijímače zůstává trvale. Připravené měřidlo má `status = active` a dosud nemá žádnou instalaci. Aktivní měřidlo má `status = active` a otevřenou instalaci, i když už dříve instalaci mělo. Historické má `status = retired`, nebo `status = active`, již bylo instalováno a nyní nemá otevřenou instalaci. NULL nebo neplatný `status` se do těchto kategorií nezařadí. Denní historie spotřeby zůstává podle R39. Ostatní provozní a technická data mají vlastní cyklickou retenci. R39 se nemění. Administrativní operace vyřazení a pohledy evidence **NEIMPLEMENTOVÁNO** |
 | Webová administrace přijímačů | **NEIMPLEMENTOVÁNO**. Patří do etapy D. Není registrací měřidel |
-| Alembic head checkoutu | `0035_apartment_unit_by_entrance`. Řetěz `0001`–`0035` je lineární. Migrace 0035 je **IMPLEMENTOVÁNO · NEOVĚŘENO**. Každý přiřazený byt musí mít auditní mapu |
-| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace `0034_provision_role` je na testovací DB `sjv` provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring`. Migrace 0035 na živé DB aplikovaná není |
+| Alembic head checkoutu | `0035_apartment_unit_by_entrance`. Řetěz `0001`–`0035` je lineární. Migrace 0035 je **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO** 29. 12. 2026. Každý přiřazený byt musí mít auditní mapu. Izolovaný PASS není provozní ověření ani nasazení |
+| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace `0034_provision_role` je na testovací DB `sjv` provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring`. Tato revize živou DB znovu neověřovala. Migrace 0035 na živé DB aplikovaná není a produkční migrace 0035 nebyla provedena |
+| Izolované ověření 29. 12. 2026 | `bash ./app/backend/tests/isolated-schema-test.sh` doběhl úspěšně. Rozsah: izolované databáze a integrační testy harnessu. Doložené řetězce: `PASS required audit map`; `PASS apartment unit uniqueness by entrance`; `PASS apartment unit uniqueness concurrency`; `PASS building_entrances_migration_tests`; `TARGET_MODEL_TESTS_OK`; `PASS integration suites on isolated clones`; `Isolated ingest migration passed on two empty databases (sjv, sjv_repeat).` Izolovaný test živou DB neověřoval a migraci 0035 na ni neaplikoval |
 | Role `sjv_provision` | na živé testovací DB existuje · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Ověřené atributy: `rolsuper=false`, `rolcreatedb=false`, `rolcreaterole=false`, `rolinherit=false`, `rolcanlogin=true`, `rolbypassrls=false`. Role nemá žádné členství v jiných rolích. Přímá oprávnění: `devices` INSERT a SELECT; `ingest_sources` INSERT a SELECT; `ingest_endpoints` SELECT. Heslo je nastaveno a přihlášení jako `sjv_provision` bylo samostatně úspěšně ověřeno. Heslo ani hash se nezapisují. Role zapisuje `devices` a `ingest_sources` a společný `esp-mqtt` nezakládá |
 | Ruční registrace | MQTT účet: **IMPLEMENTOVÁNO** nástrojem `scripts/mqtt-users.sh`, bez zápisu do PostgreSQL. Společný endpoint vzniká oprávněnou administrativní cestou; `sjv_provision` ho nezakládá. Schválený opakovatelný zápisový runbook vytvoření endpointu zůstává otevřený, protože přesný SQL příkaz založení není doložený. Zařízení a jeho `ingest_sources` registruje `sjv_provision`. Collector zařízení ani endpoint nevytváří. Referenční transakční postup registrace zařízení je v [operations.md](operations.md#ruční-registrace-přijímače); přesné provedené SQL příkazy 28. 12. 2026 nejsou doložené. `device_credentials` současný resolver nečte |
 | MQTT účet `esp32-test` | podle `mqtt-users.sh list` `enabled` · ověřeno 28. 12. 2026. Publikování na `sjv/v1/dev/esp32-test/telegrams` bylo ověřeno dříve. Později 28. 12. 2026 collector v logu zpracoval izolované zprávy z `esp32-test`. To není důkaz úspěšného uložení platných produkčních telegramů |
@@ -29,6 +30,21 @@
 Stavy se rozlišují: **IMPLEMENTOVÁNO** · **NEIMPLEMENTOVÁNO** · **IZOLOVANĚ OVĚŘENO** · **PROVOZNĚ OVĚŘENO** · **NASAZENO** · **NEOVĚŘENO**. Starší zápisy mohou používat **IZOLOVANĚ OTESTOVÁNO**; v aktuálním stavu to znamená **IZOLOVANĚ OVĚŘENO**. Izolovaný PASS není provozní ověření ani nasazení. Existence kódu nebo testovacího souboru není důkaz úspěšného testu.
 
 Aktuální VPS `sjv-monitoring` je výhradně testovací prostředí. Není to budoucí produkční server. Platí etapy A–D: dokončit datovou část na testu, čistá reinstalace, samostatný provozní VPS, web až potom. Testovací data se do produkce nepřenášejí.
+
+## Historická evidence 2026-12-28
+
+Tento oddíl popisuje stav zapsaný 28. 12. 2026. Není aktuálním stavem. Tehdejší dokumentační revize nové připojení k živé databázi neprovedla. Tehdejší zápis přebíral doložené výsledky z 28. 12. 2026 na testovacím VPS `sjv-monitoring`. Migrace 0035 byla tehdy v checkoutu zapsaná jako **IMPLEMENTOVÁNO · NEOVĚŘENO**.
+
+| Položka | Stav k 28. 12. 2026 |
+| --- | --- |
+| Alembic head checkoutu | `0035_apartment_unit_by_entrance`. Řetěz `0001`–`0035` je lineární. Migrace 0035 je **IMPLEMENTOVÁNO · NEOVĚŘENO**. Každý přiřazený byt musí mít auditní mapu |
+| Head živé testovací DB | `0034_provision_role` · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026. Migrace `0034_provision_role` je na testovací DB `sjv` provozně aplikovaná. Výsledná revize byla ověřena dotazem na `alembic_version`. Ověření se týká testovacího VPS `sjv-monitoring`. Migrace 0035 na živé DB aplikovaná není |
+| Role `sjv_provision` | na živé testovací DB existuje · **PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS** 28. 12. 2026 |
+| Společný endpoint `esp-mqtt` | na živé testovací DB založen · ověřeno 28. 12. 2026 na testovacím VPS `sjv-monitoring`. `endpoint_id = 1`, `active_esp_mqtt = 1` |
+| PostgreSQL registrace `esp32-test` | databázová registrace ověřena 28. 12. 2026. `device_id = 1`, `ingest_source_id = 1`. Přijímač tím není kompletně provozně ověřen |
+| Collector a `esp32-test` | resolver a topic guard přímo ověřeny 28. 12. 2026 v kontejneru `sjv-collector`. Později téhož dne byly v logu collectoru izolované zprávy z `esp32-test`. Úspěšné uložení platných produkčních telegramů zůstalo neověřené |
+| Ingress brána R45 | ve zdrojovém checkoutu **IMPLEMENTOVÁNO**. Testy této etapy nebyly spuštěné. Na testovacím VPS collector stále běžel z nasazení 28. 12. 2026 bez této brány |
+| Záloha 27. 12. 2026 | lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` |
 
 ## Historická evidence 2026-12-27
 
