@@ -42,7 +42,7 @@ from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
-HEAD = "0036_sontex_hca_storage"
+HEAD = "0039_install_initial_lock_all"
 ISOLATED_HOST_PREFIX = "sjv-alembic-pg-"
 ISOLATED_DATABASES = frozenset(
     {

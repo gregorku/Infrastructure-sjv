@@ -34,6 +34,7 @@ from sjv_registry.ops import (
     _normalize_dedup_window,
     _replay_registered_meter,
     _require_numeric,
+    _require_optional_numeric,
     _wrap_aes,
 )
 
@@ -237,6 +238,18 @@ class NumericValidationTest(unittest.TestCase):
     def test_zero_and_decimal_values_are_kept(self):
         self.assertEqual(_require_numeric(0, "invalid_initial_value"), 0)
         self.assertEqual(_require_numeric(12.5, "invalid_final_value"), _require_numeric("12.5", "invalid_final_value"))
+
+    def test_first_installation_allows_undocumented_initial_value(self):
+        self.assertIsNone(_require_optional_numeric(None, "invalid_initial_value"))
+        self.assertEqual(_require_optional_numeric(0, "invalid_initial_value"), 0)
+        self.assertEqual(
+            _code(_require_optional_numeric, float("nan"), "invalid_initial_value"),
+            "invalid_initial_value",
+        )
+
+    def test_replacement_still_rejects_null_numeric_values(self):
+        self.assertEqual(_code(_require_numeric, None, "invalid_final_value"), "invalid_final_value")
+        self.assertEqual(_code(_require_numeric, None, "invalid_initial_value"), "invalid_initial_value")
 
     def test_register_audit_fields_are_canonical(self):
         self.assertIsNone(_normalize_dedup_window(None))

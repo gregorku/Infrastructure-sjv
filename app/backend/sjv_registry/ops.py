@@ -80,6 +80,12 @@ def _require_numeric(value, code):
     return number
 
 
+def _require_optional_numeric(value, code):
+    if value is None:
+        return None
+    return _require_numeric(value, code)
+
+
 def _map_db_error(exc):
     sqlstate = getattr(exc, "sqlstate", None)
     if sqlstate == "23505":
@@ -505,9 +511,16 @@ def install_meter(
     seal_number=None,
     created_by=None,
 ):
-    """Open a new installation. History of earlier installations stays."""
+    """Open a new installation. History of earlier installations stays.
+
+    ``initial_value`` may be None only on the first historical installation of
+    a meter, when the original mounted reading is undocumented. None is stored
+    as NULL and is not replaced by zero. Any later installation requires a
+    finite number. A provided value is still validated as a finite number.
+    Replacement keeps requiring a numeric initial_value.
+    """
     installed_at = _require_aware(installed_at, "invalid_installed_at")
-    initial_value = _require_numeric(initial_value, "invalid_initial_value")
+    initial_value = _require_optional_numeric(initial_value, "invalid_initial_value")
     reason = require_reason(reason)
     require_request_id(request_id)
     require_actor(actor_kind, actor_id)
@@ -523,6 +536,18 @@ def install_meter(
             meters = _lock_meters(conn, (meter_id,))
             if meters[meter_id]["status"] != "active":
                 raise RegistryError("meter_not_active")
+            if initial_value is None:
+                prior = conn.execute(
+                    """
+                    SELECT 1
+                      FROM meter_installations
+                     WHERE meter_id = %s
+                     LIMIT 1
+                    """,
+                    (meter_id,),
+                ).fetchone()
+                if prior is not None:
+                    raise RegistryError("invalid_initial_value")
             open_id = _open_installation_id(conn, meter_id)
             if open_id is not None:
                 _lock_installation(conn, open_id)
@@ -667,7 +692,12 @@ def replace_meter(
     seal_number=None,
     note=None,
 ):
-    """Close the old installation and open the new one in one transaction."""
+    """Close the old installation and open the new one in one transaction.
+
+    Replacement still requires a numeric ``final_value`` of the old meter and
+    a numeric ``initial_value`` of the new meter. NULL is rejected here and by
+    the existing replacement integrity trigger.
+    """
     if old_meter_id == new_meter_id:
         raise RegistryError("replacement_same_meter")
     performed_at = _require_aware(performed_at, "invalid_performed_at")

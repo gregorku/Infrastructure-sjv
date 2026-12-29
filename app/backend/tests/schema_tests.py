@@ -141,7 +141,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0036_sontex_hca_storage",):
+        if version != ("0039_install_initial_lock_all",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 

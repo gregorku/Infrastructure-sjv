@@ -1828,8 +1828,8 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0036_sontex_hca_storage" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0036_sontex_hca_storage (got '${version}')." >&2
+    if [[ "${version}" != "0039_install_initial_lock_all" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0039_install_initial_lock_all (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(

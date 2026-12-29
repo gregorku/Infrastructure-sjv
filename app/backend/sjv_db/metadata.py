@@ -207,7 +207,7 @@ meter_installations = Table(
     Column("location", Text),
     Column("installed_at", TZ, nullable=False),
     Column("removed_at", TZ),
-    Column("initial_value", Numeric(18, 6), nullable=False),
+    Column("initial_value", Numeric(18, 6)),
     Column("final_value", Numeric(18, 6)),
     Column("reason", Text, nullable=False),
     Column("seal_number", Text),

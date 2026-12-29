@@ -26,7 +26,7 @@ from sjv_registry import (
 from sjv_registry.identity import normalize_wmbus_id
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0036_sontex_hca_storage"
+HEAD = "0039_install_initial_lock_all"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"
 KEK = bytes(range(32))
@@ -650,6 +650,325 @@ def main():
                     if isinstance(field, str):
                         assert_no_secret(field)
             print("PASS replacement as sjv_api; AES not transferred; shared request_id")
+
+            historical_at = datetime(2018, 1, 1, 0, 0, tzinfo=PRAGUE)
+            meter_null = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3D4",
+                nameplate_serial=f"SN-NULL-{base['suffix']}",
+                medium="heat_cost_allocator",
+                request_id=f"reg-null-{base['suffix']}",
+                reason="register-null",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            req_null = f"inst-null-{base['suffix']}"
+            inst_null = install_meter(
+                conn,
+                meter_id=meter_null,
+                apartment_id=base["apartment_id"],
+                installed_at=historical_at,
+                initial_value=None,
+                reason="historical-undocumented",
+                request_id=req_null,
+                actor_kind="user",
+                actor_id=base["user_id"],
+                created_by=base["user_id"],
+            )
+            stored_null = conn.execute(
+                """
+                SELECT initial_value, installed_at
+                  FROM meter_installations
+                 WHERE id = %s
+                """,
+                (inst_null,),
+            ).fetchone()
+            if stored_null is None or stored_null[0] is not None:
+                fail("undocumented first installation stored a non-NULL initial_value")
+            if stored_null[1] != historical_at:
+                fail("undocumented first installation changed installed_at")
+            audit_null = conn.execute(
+                """
+                SELECT after
+                  FROM audit_logs
+                 WHERE action = 'meter.install' AND request_id = %s
+                """,
+                (req_null,),
+            ).fetchone()
+            if audit_null is None or audit_null[0].get("initial_value") is not None:
+                fail("install audit did not keep NULL initial_value")
+            print("PASS first installation with undocumented initial_value")
+
+            meter_zero = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3D5",
+                nameplate_serial=f"SN-ZERO-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-zero-{base['suffix']}",
+                reason="register-zero",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            req_zero = f"inst-zero-{base['suffix']}"
+            inst_zero = install_meter(
+                conn,
+                meter_id=meter_zero,
+                apartment_id=base["apartment_b"],
+                installed_at=datetime(2023, 1, 1, 0, 0, tzinfo=PRAGUE),
+                initial_value=0,
+                reason="historical-zero",
+                request_id=req_zero,
+                actor_kind="user",
+                actor_id=base["user_id"],
+                created_by=base["user_id"],
+            )
+            stored_zero = conn.execute(
+                "SELECT initial_value FROM meter_installations WHERE id = %s",
+                (inst_zero,),
+            ).fetchone()
+            if stored_zero is None or stored_zero[0] != Decimal("0"):
+                fail("first installation with initial_value=0 did not store zero")
+            print("PASS first installation with initial_value=0")
+
+            remove_meter(
+                conn,
+                meter_id=meter_zero,
+                removed_at=datetime(2026, 6, 1, 0, 0, tzinfo=PRAGUE),
+                final_value=4,
+                reason="remove-zero",
+                request_id=f"rm-zero-{base['suffix']}",
+                actor_kind="user",
+                actor_id=base["user_id"],
+            )
+            expect_registry(
+                "invalid_initial_value",
+                install_meter,
+                conn,
+                meter_id=meter_zero,
+                apartment_id=base["apartment_b"],
+                installed_at=datetime(2026, 7, 1, 0, 0, tzinfo=PRAGUE),
+                initial_value=None,
+                reason="reinstall-null",
+                request_id=f"reinst-null-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            print("PASS second installation with NULL initial_value rejected")
+
+            meter_conc = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3DC",
+                nameplate_serial=f"SN-CONCINST-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-concinst-{base['suffix']}",
+                reason="register-concinst",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            conc_results = []
+            conc_errors = []
+            conc_barrier = threading.Barrier(2)
+
+            def concurrent_first_install(request_suffix):
+                try:
+                    with psycopg.connect(URL) as other:
+                        other.execute("SET ROLE sjv_api")
+                        conc_barrier.wait(timeout=10)
+                        conc_results.append(
+                            install_meter(
+                                other,
+                                meter_id=meter_conc,
+                                apartment_id=base["apartment_id"],
+                                installed_at=datetime(2018, 1, 1, 0, 0, tzinfo=PRAGUE),
+                                initial_value=None,
+                                reason="concurrent-first-null",
+                                request_id=f"inst-conc-{request_suffix}-{base['suffix']}",
+                                created_by=base["user_id"],
+                            )
+                        )
+                except Exception as exc:
+                    conc_errors.append(exc)
+
+            conc_threads = [
+                threading.Thread(target=concurrent_first_install, args=(index,))
+                for index in range(2)
+            ]
+            for thread in conc_threads:
+                thread.start()
+            for thread in conc_threads:
+                thread.join(timeout=20)
+            conc_rows = conn.execute(
+                """
+                SELECT count(*), count(*) FILTER (WHERE initial_value IS NULL)
+                  FROM meter_installations
+                 WHERE meter_id = %s
+                """,
+                (meter_conc,),
+            ).fetchone()
+            if len(conc_results) != 1 or len(conc_errors) != 1:
+                fail(
+                    "concurrent first NULL installations were not serialized: "
+                    f"ok={len(conc_results)} err={len(conc_errors)}"
+                )
+            if conc_rows != (1, 1):
+                fail(f"concurrent first NULL installations left unexpected rows: {conc_rows}")
+            print("PASS concurrent first NULL installations cannot both succeed")
+
+            meter_old_null_final = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3D6",
+                nameplate_serial=f"SN-OLDF-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-oldf-{base['suffix']}",
+                reason="register-oldf",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            meter_new_null_final = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3D7",
+                nameplate_serial=f"SN-NEWF-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-newf-{base['suffix']}",
+                reason="register-newf",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            install_meter(
+                conn,
+                meter_id=meter_old_null_final,
+                apartment_id=base["apartment_id"],
+                installed_at=datetime(2026, 2, 1, 0, 0, tzinfo=PRAGUE),
+                initial_value=5,
+                reason="install-oldf",
+                request_id=f"inst-oldf-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            expect_registry(
+                "invalid_final_value",
+                replace_meter,
+                conn,
+                old_meter_id=meter_old_null_final,
+                new_meter_id=meter_new_null_final,
+                performed_at=datetime(2026, 8, 1, 12, 0, tzinfo=PRAGUE),
+                performed_by="Servis XY",
+                reason="vymena-null-final",
+                final_value=None,
+                initial_value=0,
+                request_id=f"rep-null-final-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            print("PASS replacement with NULL final_value rejected")
+
+            meter_old_null_initial = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3D8",
+                nameplate_serial=f"SN-OLDI-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-oldi-{base['suffix']}",
+                reason="register-oldi",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            meter_new_null_initial = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3D9",
+                nameplate_serial=f"SN-NEWI-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-newi-{base['suffix']}",
+                reason="register-newi",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            install_meter(
+                conn,
+                meter_id=meter_old_null_initial,
+                apartment_id=base["apartment_b"],
+                installed_at=datetime(2026, 2, 1, 0, 0, tzinfo=PRAGUE),
+                initial_value=7,
+                reason="install-oldi",
+                request_id=f"inst-oldi-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            expect_registry(
+                "invalid_initial_value",
+                replace_meter,
+                conn,
+                old_meter_id=meter_old_null_initial,
+                new_meter_id=meter_new_null_initial,
+                performed_at=datetime(2026, 8, 1, 12, 0, tzinfo=PRAGUE),
+                performed_by="Servis XY",
+                reason="vymena-null-initial",
+                final_value=9,
+                initial_value=None,
+                request_id=f"rep-null-initial-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            print("PASS replacement with NULL initial_value rejected")
+
+            meter_old_ok = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3DA",
+                nameplate_serial=f"SN-OLDOK-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-oldok-{base['suffix']}",
+                reason="register-oldok",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            meter_new_ok = register_meter(
+                conn,
+                manufacturer_code="KAM",
+                wmbus_id="C1C2C3DB",
+                nameplate_serial=f"SN-NEWOK-{base['suffix']}",
+                medium="cold_water",
+                request_id=f"reg-newok-{base['suffix']}",
+                reason="register-newok",
+                wmbus_version=0x1A,
+                wmbus_type=0x07,
+            )
+            inst_old_ok = install_meter(
+                conn,
+                meter_id=meter_old_ok,
+                apartment_id=base["apartment_id"],
+                installed_at=datetime(2026, 3, 1, 0, 0, tzinfo=PRAGUE),
+                initial_value=1,
+                reason="install-oldok",
+                request_id=f"inst-oldok-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            replaced_ok = replace_meter(
+                conn,
+                old_meter_id=meter_old_ok,
+                new_meter_id=meter_new_ok,
+                performed_at=datetime(2026, 9, 1, 12, 0, tzinfo=PRAGUE),
+                performed_by="Servis XY",
+                reason="vymena-numeric",
+                final_value=11,
+                initial_value=0,
+                request_id=f"rep-numeric-{base['suffix']}",
+                created_by=base["user_id"],
+            )
+            closed_ok = conn.execute(
+                "SELECT removed_at, final_value FROM meter_installations WHERE id = %s",
+                (inst_old_ok,),
+            ).fetchone()
+            opened_ok = conn.execute(
+                "SELECT initial_value FROM meter_installations WHERE id = %s",
+                (replaced_ok["new_installation_id"],),
+            ).fetchone()
+            if closed_ok is None or closed_ok[0] is None or closed_ok[1] != Decimal("11"):
+                fail("numeric replacement did not close the old installation")
+            if opened_ok is None or opened_ok[0] != Decimal("0"):
+                fail("numeric replacement did not store the new initial_value")
+            print("PASS replacement with documented numeric values")
 
             expect_sqlstate(conn, "sjv_api", "SELECT aes_key_enc FROM meters", "42501")
             expect_sqlstate(conn, "sjv_api", "SELECT aes_key_fingerprint FROM meters", "42501")

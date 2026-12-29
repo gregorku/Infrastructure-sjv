@@ -10,7 +10,7 @@ import uuid
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0036_sontex_hca_storage"
+HEAD = "0039_install_initial_lock_all"
 FUNCTIONS = (
     "sjv_lock_building_entrances",
     "sjv_apartments_identity_protect",

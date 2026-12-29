@@ -1,11 +1,13 @@
 """Isolated checks for R31 buildings/apartments/installations/replacements/registry."""
 
 import os
+import threading
+import time
 
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0036_sontex_hca_storage"
+HEAD = "0039_install_initial_lock_all"
 
 
 def fail(message):
@@ -472,6 +474,442 @@ def main():
             (meter_new, ver_id),
         )
         print("PASS meter_verifications.meter_id immutable")
+
+        nullable = conn.execute(
+            """
+            SELECT is_nullable
+              FROM information_schema.columns
+             WHERE table_schema = 'public'
+               AND table_name = 'meter_installations'
+               AND column_name = 'initial_value'
+            """
+        ).fetchone()
+        if nullable != ("YES",):
+            fail(f"meter_installations.initial_value is not nullable: {nullable}")
+        print("PASS meter_installations.initial_value is nullable")
+
+        meter_null = insert_meter(conn, "ee00000000000001", wmbus_id="55667788")
+        conn.execute(
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES (
+                %s, %s, timestamptz '2018-01-01 00:00:00+01', NULL, 'historical', %s
+            )
+            """,
+            (meter_null, base["apartment_id"], base["user_id"]),
+        )
+        conn.commit()
+        stored_null = conn.execute(
+            """
+            SELECT initial_value, installed_at
+              FROM meter_installations
+             WHERE meter_id = %s
+            """,
+            (meter_null,),
+        ).fetchone()
+        if stored_null is None or stored_null[0] is not None:
+            fail("SQL first installation did not keep NULL initial_value")
+        print("PASS SQL first installation accepts NULL initial_value")
+
+        meter_zero = insert_meter(conn, "ee00000000000002", wmbus_id="55667789")
+        conn.execute(
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES (
+                %s, %s, timestamptz '2023-01-01 00:00:00+01', 0, 'historical-zero', %s
+            )
+            """,
+            (meter_zero, base["apartment_id"], base["user_id"]),
+        )
+        conn.commit()
+        stored_zero = conn.execute(
+            "SELECT initial_value FROM meter_installations WHERE meter_id = %s",
+            (meter_zero,),
+        ).fetchone()
+        if stored_zero is None or stored_zero[0] != 0:
+            fail("SQL first installation did not keep initial_value=0")
+        print("PASS SQL first installation accepts initial_value=0")
+
+        conn.execute(
+            """
+            UPDATE meter_installations
+               SET removed_at = timestamptz '2026-01-15 00:00:00+01',
+                   final_value = 3
+             WHERE meter_id = %s
+            """,
+            (meter_null,),
+        )
+        conn.commit()
+        expect_sqlstate(
+            conn,
+            None,
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES (
+                %s, %s, timestamptz '2026-02-01 00:00:00+01', NULL, 'second-null', %s
+            )
+            """,
+            "23514",
+            (meter_null, base["apartment_id"], base["user_id"]),
+        )
+        print("PASS SQL second installation with NULL initial_value rejected")
+
+        meter_conc = insert_meter(conn, "ee00000000000007", wmbus_id="5566778e")
+        conn.commit()
+        conc_ok = []
+        conc_err = []
+        conc_barrier = threading.Barrier(2)
+
+        def concurrent_sql_first_null():
+            try:
+                with psycopg.connect(URL) as other:
+                    conc_barrier.wait(timeout=10)
+                    other.execute(
+                        """
+                        INSERT INTO meter_installations (
+                            meter_id, apartment_id, installed_at, initial_value, reason, created_by
+                        )
+                        VALUES (
+                            %s, %s, timestamptz '2018-01-01 00:00:00+01', NULL, 'concurrent-null', %s
+                        )
+                        """,
+                        (meter_conc, base["apartment_id"], base["user_id"]),
+                    )
+                    other.commit()
+                    conc_ok.append(True)
+            except Exception as exc:
+                conc_err.append(exc)
+
+        conc_threads = [threading.Thread(target=concurrent_sql_first_null) for _ in range(2)]
+        for thread in conc_threads:
+            thread.start()
+        for thread in conc_threads:
+            thread.join(timeout=20)
+        conc_rows = conn.execute(
+            """
+            SELECT count(*), count(*) FILTER (WHERE initial_value IS NULL)
+              FROM meter_installations
+             WHERE meter_id = %s
+            """,
+            (meter_conc,),
+        ).fetchone()
+        if len(conc_ok) != 1 or len(conc_err) != 1:
+            fail(
+                "concurrent SQL first NULL installations were not serialized: "
+                f"ok={len(conc_ok)} err={len(conc_err)}"
+            )
+        if conc_rows != (1, 1):
+            fail(f"concurrent SQL first NULL installations left unexpected rows: {conc_rows}")
+        if conc_rows[1] > 1:
+            fail("concurrent SQL first NULL installations created more than one NULL row")
+        print("PASS concurrent SQL NULL installations cannot bypass the first-install rule")
+
+        apartment_b = conn.execute(
+            """
+            INSERT INTO apartments (building_id, unit_number, floor)
+            VALUES (%s, '2', 1)
+            RETURNING id
+            """,
+            (base["building_id"],),
+        ).fetchone()[0]
+        meter_mix = insert_meter(conn, "ee00000000000008", wmbus_id="5566778f")
+        conn.commit()
+        holder = psycopg.connect(URL)
+        holder.execute(
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES (
+                %s, %s, timestamptz '2024-01-01 00:00:00+01', 12, 'first-numeric', %s
+            )
+            """,
+            (meter_mix, base["apartment_id"], base["user_id"]),
+        )
+        mix_result = {}
+
+        def concurrent_sql_null_after_numeric():
+            try:
+                with psycopg.connect(URL) as racer:
+                    racer.execute(
+                        "SELECT set_config('application_name', 'sjv_null_after_numeric', false)"
+                    )
+                    racer.execute(
+                        """
+                        INSERT INTO meter_installations (
+                            meter_id, apartment_id, installed_at, initial_value, reason, created_by
+                        )
+                        VALUES (
+                            %s, %s, timestamptz '2024-01-01 00:00:00+01', NULL, 'first-null-race', %s
+                        )
+                        """,
+                        (meter_mix, apartment_b, base["user_id"]),
+                    )
+                    racer.commit()
+                    mix_result["ok"] = True
+            except psycopg.Error as exc:
+                mix_result["sqlstate"] = exc.sqlstate
+                mix_result["error"] = exc
+
+        mix_thread = threading.Thread(target=concurrent_sql_null_after_numeric)
+        mix_thread.start()
+        mix_blocked = False
+        mix_deadline = time.monotonic() + 10
+        while time.monotonic() < mix_deadline:
+            if "ok" in mix_result or "sqlstate" in mix_result:
+                break
+            waiting = conn.execute(
+                """
+                SELECT 1
+                  FROM pg_stat_activity
+                 WHERE application_name = 'sjv_null_after_numeric'
+                   AND wait_event_type = 'Lock'
+                """
+            ).fetchone()
+            if waiting is not None:
+                mix_blocked = True
+                break
+            time.sleep(0.05)
+        if mix_result.get("ok"):
+            holder.rollback()
+            holder.close()
+            mix_thread.join(timeout=5)
+            fail("NULL insert succeeded while the numeric first installation was still uncommitted")
+        if not mix_blocked:
+            holder.rollback()
+            holder.close()
+            mix_thread.join(timeout=5)
+            fail(
+                "NULL insert did not wait on the open numeric first installation: "
+                f"{mix_result}"
+            )
+        holder.commit()
+        holder.close()
+        mix_thread.join(timeout=10)
+        if mix_thread.is_alive():
+            fail("NULL insert after numeric first installation did not finish")
+        if mix_result.get("sqlstate") != "23514":
+            fail(
+                "NULL insert after committed numeric first installation raised "
+                f"{mix_result.get('sqlstate')}, expected 23514: {mix_result.get('error')}"
+            )
+        mix_rows = conn.execute(
+            """
+            SELECT count(*),
+                   count(*) FILTER (WHERE initial_value IS NULL),
+                   count(*) FILTER (WHERE initial_value = 12)
+              FROM meter_installations
+             WHERE meter_id = %s
+            """,
+            (meter_mix,),
+        ).fetchone()
+        if mix_rows != (1, 0, 1):
+            fail(f"numeric-then-NULL race left unexpected rows: {mix_rows}")
+        print("PASS concurrent SQL NULL insert waits and fails after numeric first installation")
+
+        meter_null_then_num = insert_meter(conn, "ee00000000000009", wmbus_id="55667790")
+        conn.execute(
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES (
+                %s, %s, timestamptz '2019-01-01 00:00:00+01', NULL, 'first-null', %s
+            )
+            """,
+            (meter_null_then_num, apartment_b, base["user_id"]),
+        )
+        conn.execute(
+            """
+            UPDATE meter_installations
+               SET removed_at = timestamptz '2025-01-01 00:00:00+01',
+                   final_value = 4
+             WHERE meter_id = %s
+            """,
+            (meter_null_then_num,),
+        )
+        conn.execute(
+            """
+            INSERT INTO meter_installations (
+                meter_id, apartment_id, installed_at, initial_value, reason, created_by
+            )
+            VALUES (
+                %s, %s, timestamptz '2025-02-01 00:00:00+01', 6, 'second-numeric', %s
+            )
+            """,
+            (meter_null_then_num, apartment_b, base["user_id"]),
+        )
+        conn.commit()
+        null_then_num_rows = conn.execute(
+            """
+            SELECT initial_value
+              FROM meter_installations
+             WHERE meter_id = %s
+             ORDER BY installed_at
+            """,
+            (meter_null_then_num,),
+        ).fetchall()
+        if null_then_num_rows != [(None,), (6,)]:
+            fail(f"NULL-then-numeric installations were not stored: {null_then_num_rows}")
+        print("PASS SQL first NULL installation then numeric installation is allowed")
+
+        meter_old_nf = insert_meter(conn, "ee00000000000003", wmbus_id="5566778a")
+        meter_new_nf = insert_meter(conn, "ee00000000000004", wmbus_id="5566778b")
+        conn.commit()
+        before_inst = conn.execute("SELECT count(*) FROM meter_installations").fetchone()[0]
+        before_ev = conn.execute("SELECT count(*) FROM meter_replacement_events").fetchone()[0]
+        try:
+            inst_old_nf = conn.execute(
+                """
+                INSERT INTO meter_installations (
+                    meter_id, apartment_id, installed_at, initial_value, reason, created_by
+                )
+                VALUES (
+                    %s, %s, timestamptz '2026-02-01 00:00:00+01', 4, 'tmp-nf', %s
+                )
+                RETURNING id
+                """,
+                (meter_old_nf, base["apartment_id"], base["user_id"]),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                UPDATE meter_installations
+                   SET removed_at = timestamptz '2026-04-01 00:00:00+01',
+                       final_value = NULL
+                 WHERE id = %s
+                """,
+                (inst_old_nf,),
+            )
+            inst_new_nf = conn.execute(
+                """
+                INSERT INTO meter_installations (
+                    meter_id, apartment_id, installed_at, initial_value, reason, created_by
+                )
+                VALUES (
+                    %s, %s, timestamptz '2026-04-01 00:00:00+01', 0, 'vymena-null-final', %s
+                )
+                RETURNING id
+                """,
+                (meter_new_nf, base["apartment_id"], base["user_id"]),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO meter_replacement_events (
+                    performed_at, performed_by, reason,
+                    old_installation_id, new_installation_id, created_by
+                )
+                VALUES (
+                    timestamptz '2026-04-01 00:00:00+01', 'X', 'vymena-null-final',
+                    %s, %s, %s
+                )
+                """,
+                (inst_old_nf, inst_new_nf, base["user_id"]),
+            )
+            conn.commit()
+        except psycopg.Error as exc:
+            conn.rollback()
+            if exc.sqlstate not in ("23514", "P0001"):
+                fail(f"NULL final_value replacement raised unexpected sqlstate {exc.sqlstate}: {exc}")
+        else:
+            fail("replacement with NULL final_value was committed")
+        after_inst = conn.execute("SELECT count(*) FROM meter_installations").fetchone()[0]
+        after_ev = conn.execute("SELECT count(*) FROM meter_replacement_events").fetchone()[0]
+        if after_inst != before_inst or after_ev != before_ev:
+            fail("NULL final_value replacement left partial rows")
+        print("PASS replacement integrity rejects NULL final_value")
+
+        meter_old_ni = insert_meter(conn, "ee00000000000005", wmbus_id="5566778c")
+        meter_new_ni = insert_meter(conn, "ee00000000000006", wmbus_id="5566778d")
+        conn.commit()
+        before_inst = conn.execute("SELECT count(*) FROM meter_installations").fetchone()[0]
+        before_ev = conn.execute("SELECT count(*) FROM meter_replacement_events").fetchone()[0]
+        try:
+            inst_old_ni = conn.execute(
+                """
+                INSERT INTO meter_installations (
+                    meter_id, apartment_id, installed_at, initial_value, reason, created_by
+                )
+                VALUES (
+                    %s, %s, timestamptz '2026-02-01 00:00:00+01', 4, 'tmp-ni', %s
+                )
+                RETURNING id
+                """,
+                (meter_old_ni, base["apartment_id"], base["user_id"]),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                UPDATE meter_installations
+                   SET removed_at = timestamptz '2026-05-01 00:00:00+01',
+                       final_value = 8
+                 WHERE id = %s
+                """,
+                (inst_old_ni,),
+            )
+            inst_new_ni = conn.execute(
+                """
+                INSERT INTO meter_installations (
+                    meter_id, apartment_id, installed_at, initial_value, reason, created_by
+                )
+                VALUES (
+                    %s, %s, timestamptz '2026-05-01 00:00:00+01', NULL, 'vymena-null-initial', %s
+                )
+                RETURNING id
+                """,
+                (meter_new_ni, base["apartment_id"], base["user_id"]),
+            ).fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO meter_replacement_events (
+                    performed_at, performed_by, reason,
+                    old_installation_id, new_installation_id, created_by
+                )
+                VALUES (
+                    timestamptz '2026-05-01 00:00:00+01', 'X', 'vymena-null-initial',
+                    %s, %s, %s
+                )
+                """,
+                (inst_old_ni, inst_new_ni, base["user_id"]),
+            )
+            conn.commit()
+        except psycopg.Error as exc:
+            conn.rollback()
+            if exc.sqlstate not in ("23514", "P0001"):
+                fail(f"NULL initial_value replacement raised unexpected sqlstate {exc.sqlstate}: {exc}")
+        else:
+            fail("replacement with NULL initial_value was committed")
+        after_inst = conn.execute("SELECT count(*) FROM meter_installations").fetchone()[0]
+        after_ev = conn.execute("SELECT count(*) FROM meter_replacement_events").fetchone()[0]
+        if after_inst != before_inst or after_ev != before_ev:
+            fail("NULL initial_value replacement left partial rows")
+        print("PASS replacement integrity rejects NULL initial_value")
+
+        trigger_src = conn.execute(
+            "SELECT pg_get_functiondef('public.sjv_meter_replacement_integrity()'::regprocedure)"
+        ).fetchone()[0]
+        if "old installation final_value must not be NULL" not in trigger_src:
+            fail("replacement trigger lost the NULL final_value check")
+        if "new installation initial_value must not be NULL" not in trigger_src:
+            fail("replacement trigger lost the NULL initial_value check")
+        print("PASS replacement integrity trigger still rejects NULL")
+
+        guard_src = conn.execute(
+            "SELECT pg_get_functiondef('public.sjv_meter_installation_initial_value_guard()'::regprocedure)"
+        ).fetchone()[0]
+        if "FOR UPDATE OF m" not in guard_src:
+            fail("initial_value guard does not lock the meter row")
+        lock_at = guard_src.find("FOR UPDATE OF m")
+        numeric_skip_at = guard_src.find("IF NEW.initial_value IS NOT NULL")
+        if lock_at < 0 or numeric_skip_at < 0 or lock_at > numeric_skip_at:
+            fail("initial_value guard does not lock the meter before skipping a numeric value")
+        if "NULL initial_value is allowed only on the first installation of a meter" not in guard_src:
+            fail("initial_value guard lost the first-installation check")
+        print("PASS initial_value guard locks the meter and allows NULL only once")
 
         print("PASS r31_meter_registry_tests")
 
