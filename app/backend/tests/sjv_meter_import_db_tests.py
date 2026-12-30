@@ -94,6 +94,7 @@ def become(conn, role):
     expected = "sjv_bootstrap" if role is None else role
     if current != expected:
         fail(f"expected current_user {expected}, got {current}")
+    conn.commit()
 
 
 def seed(conn):
