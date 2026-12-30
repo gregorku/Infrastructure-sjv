@@ -80,8 +80,10 @@ def expect_registry(code, function, *args, **kwargs):
 
 
 def expect_lookup(code, function, *args, **kwargs):
+    conn = args[0]
     try:
-        function(*args, **kwargs)
+        with conn.transaction():
+            function(*args, **kwargs)
     except MeterAesLookupError as exc:
         if AES_KEY.hex() in str(exc) or KEK.hex() in str(exc):
             fail("lookup error leaked key material")
