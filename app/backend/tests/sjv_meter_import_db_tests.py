@@ -24,7 +24,7 @@ from sjv_meter_import.manifest import load_manifest
 from sjv_registry import RegistryError, register_meter
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0040_meter_aes_key_history"
+HEAD = "0041_meter_installation_display"
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))
 
@@ -169,8 +169,14 @@ def record(base, **overrides):
         "installed_at": "2027-01-01T00:00:00+01:00",
         "initial_value": None,
         "reason": "import-first-install",
+        "display_name": "studená voda",
+        "display_order": 1,
     }
     payload.update(overrides)
+    if "display_order" not in overrides:
+        payload["display_order"] = int(str(payload["wmbus_id"])[-4:], 16) % 32000 + 1
+    if "display_name" not in overrides:
+        payload["display_name"] = f"pozice {payload['wmbus_id']}"
     return payload
 
 
@@ -224,6 +230,11 @@ def main():
                     fail("dry-run did not stay read-only")
                 if after != before:
                     fail("dry-run wrote registry rows")
+                public = dry["records"][0]
+                if public.get("display_name") != dry_records[0]["display_name"]:
+                    fail("dry-run omitted display_name")
+                if public.get("display_order") != dry_records[0]["display_order"]:
+                    fail("dry-run omitted display_order")
                 print("PASS dry-run writes nothing")
 
                 bad_apartment = load_manifest(
@@ -258,6 +269,38 @@ def main():
                     fail("invalid apartment_id wrote registry rows")
                 print("PASS invalid apartment_id rejected")
 
+                duplicate_order_before = counts(conn)
+                duplicate_order_records = load_manifest(
+                    write_manifest(
+                        directory,
+                        [
+                            record(
+                                base,
+                                wmbus_id="00aa0011",
+                                nameplate_serial=f"IMP-{base['suffix']}-11",
+                                display_order=7,
+                            ),
+                            record(
+                                base,
+                                wmbus_id="00aa0012",
+                                nameplate_serial=f"IMP-{base['suffix']}-12",
+                                display_order=7,
+                            ),
+                        ],
+                    )
+                )
+                expect_import(
+                    "duplicate_display_order",
+                    run_import,
+                    conn,
+                    duplicate_order_records,
+                    write=True,
+                    login_required=False,
+                )
+                if counts(conn) != duplicate_order_before:
+                    fail("duplicate manifest display_order wrote registry rows")
+                print("PASS two manifest items with the same apartment order are rejected before write")
+
                 applied = run_import(
                     conn,
                     dry_records,
@@ -277,6 +320,20 @@ def main():
                 ).fetchone()
                 if stored_null is None or stored_null[0] is not None:
                     fail("NULL initial_value was not stored for the first installation")
+                stored_display = conn.execute(
+                    """
+                    SELECT display_name, display_order
+                      FROM meter_installations
+                     WHERE id = %s
+                    """,
+                    (applied["completed"][0]["installation_id"],),
+                ).fetchone()
+                if stored_display != (
+                    dry_records[0]["display_name"],
+                    dry_records[0]["display_order"],
+                ):
+                    fail("import did not store display_name and display_order")
+                print("PASS first import stores display_name and display_order")
                 print("PASS NULL initial_value allowed for first installation")
 
                 zero_records = load_manifest(
@@ -309,18 +366,97 @@ def main():
                     fail("initial_value 0 was not stored as zero")
                 print("PASS initial_value=0 kept as zero")
 
-                open_records = load_manifest(
-                    write_manifest(directory, [record(base)])
-                )
-                expect_import(
-                    "installation_already_open",
-                    run_import,
+                repeat_same_before = counts(conn)
+                repeated_same = run_import(
                     conn,
-                    open_records,
+                    dry_records,
                     write=True,
                     login_required=False,
                 )
-                print("PASS existing open installation is a conflict")
+                if (
+                    not repeated_same.get("ok")
+                    or repeated_same.get("writes") != 0
+                    or [item.get("index") for item in repeated_same.get("completed", [])]
+                    != [1]
+                ):
+                    fail("repeated import of the same manifest was not idempotent")
+                if counts(conn) != repeat_same_before:
+                    fail("repeated import of the same manifest wrote registry rows")
+                repeated_display = conn.execute(
+                    """
+                    SELECT display_name, display_order
+                      FROM meter_installations
+                     WHERE id = %s
+                    """,
+                    (applied["completed"][0]["installation_id"],),
+                ).fetchone()
+                if repeated_display != (
+                    dry_records[0]["display_name"],
+                    dry_records[0]["display_order"],
+                ):
+                    fail("idempotent import changed display_name or display_order")
+                print("PASS repeated import of the same manifest is idempotent")
+
+                own_order_before = counts(conn)
+                own_order = run_import(
+                    conn,
+                    dry_records,
+                    write=False,
+                    login_required=False,
+                )
+                if not own_order.get("ok") or own_order.get("writes") != 0:
+                    fail("already installed meter was rejected for its own occupied order")
+                if counts(conn) != own_order_before:
+                    fail("own-order dry-run wrote registry rows")
+                print("PASS already installed meter is not rejected for its own occupied order")
+
+                occupied_before = counts(conn)
+                occupied_records = load_manifest(
+                    write_manifest(
+                        directory,
+                        [
+                            record(
+                                base,
+                                wmbus_id="00aa0013",
+                                nameplate_serial=f"IMP-{base['suffix']}-13",
+                                display_order=dry_records[0]["display_order"],
+                            )
+                        ],
+                    )
+                )
+                expect_import(
+                    "duplicate_display_order",
+                    run_import,
+                    conn,
+                    occupied_records,
+                    write=True,
+                    login_required=False,
+                )
+                if counts(conn) != occupied_before:
+                    fail("occupied display_order collision wrote registry rows")
+                print("PASS another open record with the same apartment order is rejected")
+
+                mismatch_records = load_manifest(
+                    write_manifest(
+                        directory,
+                        [
+                            record(
+                                base,
+                                display_name="jiny nazev",
+                                display_order=dry_records[0]["display_order"],
+                            )
+                        ],
+                    )
+                )
+                expect_import(
+                    "installation_display_mismatch",
+                    run_import,
+                    conn,
+                    mismatch_records,
+                    write=True,
+                    login_required=False,
+                )
+                print("PASS conflicting installation display is rejected")
 
                 aes_path = pathlib.Path(directory) / "aes-keys.json"
                 aes_path.write_text(
@@ -470,7 +606,23 @@ def main():
                 ).fetchone()[0]
                 if recovered_count != 1:
                     fail("recover-install did not create exactly one installation")
+                recovered_display = conn.execute(
+                    """
+                    SELECT i.display_name, i.display_order
+                      FROM meter_installations AS i
+                      JOIN meters AS m ON m.id = i.meter_id
+                     WHERE m.wmbus_id = %s
+                       AND i.removed_at IS NULL
+                    """,
+                    ("00aa0004",),
+                ).fetchone()
+                if recovered_display != (
+                    leftover_records[0]["display_name"],
+                    leftover_records[0]["display_order"],
+                ):
+                    fail("recover-install did not keep display_name and display_order")
                 print("PASS recover-install creates exactly one installation")
+                print("PASS recover-install keeps display_name and display_order")
                 recover_again_before = conn.execute(
                     "SELECT count(*) FROM meter_installations"
                 ).fetchone()[0]
@@ -559,6 +711,8 @@ def main():
                     request_id=f"inst-otherapt-{base['suffix']}",
                     actor_kind="system",
                     actor_id=None,
+                    display_name="jiny byt",
+                    display_order=1,
                 )
                 other_records = load_manifest(
                     write_manifest(
@@ -889,9 +1043,7 @@ def main():
                 repeat_before = conn.execute(
                     "SELECT count(*) FROM meter_installations"
                 ).fetchone()[0]
-                expect_import(
-                    "installation_already_open",
-                    run_import,
+                repeated_end = run_import(
                     conn,
                     dry_records,
                     write=True,
@@ -900,6 +1052,8 @@ def main():
                 repeat_after = conn.execute(
                     "SELECT count(*) FROM meter_installations"
                 ).fetchone()[0]
+                if not repeated_end.get("ok") or repeated_end.get("writes") != 0:
+                    fail("repeated import was not an idempotent success")
                 if repeat_after != repeat_before:
                     fail("repeated import created a second installation")
                 print("PASS repeated import does not create a second installation")

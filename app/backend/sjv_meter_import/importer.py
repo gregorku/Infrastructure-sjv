@@ -82,7 +82,7 @@ def _meter_by_nameplate(conn, serial):
 def _installations(conn, meter_id):
     rows = conn.execute(
         """
-        SELECT id, apartment_id, removed_at, initial_value
+        SELECT id, apartment_id, removed_at, initial_value, display_name, display_order
           FROM meter_installations
          WHERE meter_id = %s
          ORDER BY installed_at, id
@@ -95,6 +95,8 @@ def _installations(conn, meter_id):
             "apartment_id": row[1],
             "removed_at": row[2],
             "initial_value": row[3],
+            "display_name": row[4],
+            "display_order": row[5],
             "open": row[2] is None,
         }
         for row in rows
@@ -167,6 +169,19 @@ def _identity_state(conn, record):
                 ),
                 "meter_id": meter_id,
             }
+        if (
+            opened["display_name"] != record["display_name"]
+            or opened["display_order"] != record["display_order"]
+        ):
+            return {
+                "kind": "conflict",
+                "code": "installation_display_mismatch",
+                "detail": (
+                    f"record {record['index']} open installation display "
+                    "does not match the manifest"
+                ),
+                "meter_id": meter_id,
+            }
         return {
             "kind": "installed",
             "meter_id": meter_id,
@@ -199,6 +214,62 @@ def _aes_problems(records, keys):
     for record in records:
         present = aes_key_for(record, keys) is not None
         record["aes_key_present"] = present
+    return problems
+
+
+def _self_occupied_order(state, holders):
+    """True only when this matching installed meter is the sole open holder."""
+
+    if state.get("kind") != "installed":
+        return False
+    meter_id = state.get("meter_id")
+    return meter_id is not None and holders == [meter_id]
+
+
+def _display_problems(conn, records):
+    problems = []
+    seen = {}
+    for record in records:
+        key = (record["apartment_id"], record["display_order"])
+        previous = seen.get(key)
+        if previous is not None:
+            problems.append(
+                "duplicate_display_order: "
+                f"records {previous} and {record['index']} share apartment "
+                f"{record['apartment_id']} display_order {record['display_order']}"
+            )
+        else:
+            seen[key] = record["index"]
+    apartment_ids = sorted({record["apartment_id"] for record in records})
+    if apartment_ids:
+        rows = conn.execute(
+            """
+            SELECT apartment_id, display_order, meter_id
+              FROM meter_installations
+             WHERE removed_at IS NULL
+               AND display_order IS NOT NULL
+               AND apartment_id = ANY(%s)
+            """,
+            (apartment_ids,),
+        ).fetchall()
+        occupied = {}
+        for row in rows:
+            occupied.setdefault((row[0], row[1]), []).append(row[2])
+        for record in records:
+            key = (record["apartment_id"], record["display_order"])
+            holders = occupied.get(key, [])
+            if not holders:
+                continue
+            # Occupancy is decided from stored identity and the open
+            # installation, not from a preflight_state field that may be absent.
+            state = _identity_state(conn, record)
+            if _self_occupied_order(state, holders):
+                continue
+            problems.append(
+                "duplicate_display_order: "
+                f"record {record['index']} apartment {record['apartment_id']} "
+                f"display_order {record['display_order']} is already open"
+            )
     return problems
 
 
@@ -241,12 +312,10 @@ def preflight(conn, records, keys, *, recover=False):
             )
             continue
         if state["kind"] == "installed":
-            problems.append(
-                "installation_already_open: "
-                f"record {record['index']} already has an open installation"
-            )
+            # Matching identity, apartment and display is an idempotent replay.
             continue
         problems.append(f"{state['code']}: {state['detail']}")
+    problems.extend(_display_problems(conn, records))
     if problems:
         code = problems[0].split(":", 1)[0]
         raise ImportError(code, "; ".join(problems))
@@ -292,6 +361,8 @@ def _install_kwargs(record, meter_id):
         "actor_id": ACTOR_ID,
         "location": record["location"],
         "seal_number": record["seal_number"],
+        "display_name": record["display_name"],
+        "display_order": record["display_order"],
     }
 
 
@@ -306,6 +377,8 @@ def _public_record(record):
         "apartment_id": record["apartment_id"],
         "installed_at": record["installed_at"].isoformat(),
         "initial_value": None if initial is None else str(initial),
+        "display_name": record["display_name"],
+        "display_order": record["display_order"],
         "status": IMPORT_STATUS,
         "aes_key_present": bool(record.get("aes_key_present")),
         "register_request_id": record["register_request_id"],
@@ -317,6 +390,12 @@ def _public_record(record):
 def _pending(records, completed):
     done = {item["index"] for item in completed}
     return [record["index"] for record in records if record["index"] not in done]
+
+
+def _completed_writes(completed, *, recover=False):
+    if recover:
+        return len([item for item in completed if item.get("recovered")])
+    return len([item for item in completed if not item.get("idempotent")])
 
 
 def _exception_code(exc):
@@ -376,11 +455,7 @@ def _stop_write(result, records, completed, *, error, failed, recovery=None, rec
     result["recovery"] = recovery
     result["completed"] = completed
     result["pending"] = _pending(records, completed)
-    result["writes"] = (
-        len([item for item in completed if item.get("recovered")])
-        if recover
-        else len(completed)
-    )
+    result["writes"] = _completed_writes(completed, recover=recover)
     return result
 
 
@@ -475,9 +550,7 @@ def run_import(
                 }
                 result["completed"] = completed
                 result["pending"] = _pending(records, completed)
-                result["writes"] = len(
-                    [item for item in completed if item.get("recovered")]
-                )
+                result["writes"] = _completed_writes(completed, recover=True)
                 return result
             meter_id = state["meter_id"]
             try:
@@ -506,16 +579,24 @@ def run_import(
             )
             continue
 
+        if state["kind"] == "installed":
+            completed.append(
+                {
+                    "index": record["index"],
+                    "meter_id": state["meter_id"],
+                    "installation_id": state["installation_id"],
+                    "wmbus_id": record["wmbus_id"],
+                    "idempotent": True,
+                }
+            )
+            continue
+
         if state["kind"] != "absent":
             result["ok"] = False
             result["error"] = (
                 "registered_without_installation"
                 if state["kind"] == "registered_without_installation"
-                else (
-                    "installation_already_open"
-                    if state["kind"] == "installed"
-                    else state.get("code", "identity_conflict")
-                )
+                else state.get("code", "identity_conflict")
             )
             result["failed"] = {
                 "record": record["index"],
@@ -526,7 +607,7 @@ def run_import(
                 result["recovery"] = _recovery_payload(record, state["meter_id"])
             result["completed"] = completed
             result["pending"] = _pending(records, completed)
-            result["writes"] = len(completed)
+            result["writes"] = _completed_writes(completed)
             return result
 
         aes_key = aes_key_for(record, key_map)
@@ -560,11 +641,7 @@ def run_import(
         )
     result["completed"] = completed
     result["pending"] = []
-    result["writes"] = (
-        len([item for item in completed if item.get("recovered")])
-        if recover
-        else len(completed)
-    )
+    result["writes"] = _completed_writes(completed, recover=recover)
     result["phase"] = "complete"
     return result
 

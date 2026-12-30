@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import logging
@@ -46,6 +47,8 @@ def _manifest_record(**overrides):
         "installed_at": "2027-01-01T00:00:00+01:00",
         "initial_value": None,
         "reason": "example-first-install",
+        "display_name": "studená voda",
+        "display_order": 1,
     }
     record.update(overrides)
     return record
@@ -146,11 +149,11 @@ class ManifestValidationTest(unittest.TestCase):
             path = pathlib.Path(directory) / "manifest.csv"
             path.write_text(
                 "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
-                "installed_at,initial_value,reason\n"
+                "installed_at,initial_value,reason,display_name,display_order\n"
                 "AAA,00000001,EXAMPLE-0001,cold_water,1,"
-                "2027-01-01T00:00:00+01:00,null,example-first-install\n"
+                "2027-01-01T00:00:00+01:00,null,example-first-install,studená voda,1\n"
                 "AAA,00000002,EXAMPLE-0002,hot_water,1,"
-                "2027-01-01T00:00:00+01:00,0,example-zero-reading\n",
+                "2027-01-01T00:00:00+01:00,0,example-zero-reading,teplá voda,2\n",
                 encoding="utf-8",
             )
             records = load_manifest(path)
@@ -213,7 +216,8 @@ class ManifestValidationTest(unittest.TestCase):
                 '{"meters":[{"manufacturer_code":"AAA","wmbus_id":"00000001",'
                 '"nameplate_serial":"EXAMPLE-0001","medium":"cold_water",'
                 '"apartment_id":1,"installed_at":"2027-01-01T00:00:00+01:00",'
-                '"initial_value":NaN,"reason":"example-first-install"}]}',
+                '"initial_value":NaN,"reason":"example-first-install",'
+                '"display_name":"studená voda","display_order":1}]}',
                 encoding="utf-8",
             )
             with self.assertRaises(ImportError) as raised:
@@ -224,7 +228,8 @@ class ManifestValidationTest(unittest.TestCase):
                 '{"meters":[{"manufacturer_code":"AAA","wmbus_id":"00000001",'
                 '"nameplate_serial":"EXAMPLE-0001","medium":"cold_water",'
                 '"apartment_id":1,"installed_at":"2027-01-01T00:00:00+01:00",'
-                '"initial_value":Infinity,"reason":"example-first-install"}]}',
+                '"initial_value":Infinity,"reason":"example-first-install",'
+                '"display_name":"studená voda","display_order":1}]}',
                 encoding="utf-8",
             )
             with self.assertRaises(ImportError) as raised:
@@ -241,18 +246,18 @@ class ManifestValidationTest(unittest.TestCase):
             path = pathlib.Path(directory) / "manifest.csv"
             path.write_text(
                 "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
-                "installed_at,initial_value,reason\n"
+                "installed_at,initial_value,reason,display_name,display_order\n"
                 "AAA,00000001,EXAMPLE-0001,cold_water,1,"
-                "2027-01-01T00:00:00+01:00,1.5,example-first-install\n",
+                "2027-01-01T00:00:00+01:00,1.5,example-first-install,studená voda,1\n",
                 encoding="utf-8",
             )
             self.assertEqual(str(load_manifest(path)[0]["initial_value"]), "1.5")
             bad = pathlib.Path(directory) / "bad.csv"
             bad.write_text(
                 "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
-                "installed_at,initial_value,reason\n"
+                "installed_at,initial_value,reason,display_name,display_order\n"
                 "AAA,00000001,EXAMPLE-0001,cold_water,1,"
-                "2027-01-01T00:00:00+01:00,NaN,example-first-install\n",
+                "2027-01-01T00:00:00+01:00,NaN,example-first-install,studená voda,1\n",
                 encoding="utf-8",
             )
             with self.assertRaises(ImportError) as raised:
@@ -290,6 +295,75 @@ class ManifestValidationTest(unittest.TestCase):
             self.assertTrue(set(record).issubset(ALLOWED_FIELDS))
             self.assertNotEqual(record.get("status"), "retired")
         load_manifest(example)
+
+    def test_empty_display_name_and_nonpositive_order_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            empty_name = _write(
+                pathlib.Path(directory) / "empty-name.json",
+                {"meters": [_manifest_record(display_name="  ")]},
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(empty_name)
+            self.assertEqual(raised.exception.code, "invalid_display_name")
+            zero_order = _write(
+                pathlib.Path(directory) / "zero-order.json",
+                {"meters": [_manifest_record(display_order=0)]},
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(zero_order)
+            self.assertEqual(raised.exception.code, "invalid_display_order")
+            negative = _write(
+                pathlib.Path(directory) / "negative-order.json",
+                {"meters": [_manifest_record(display_order=-1)]},
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(negative)
+            self.assertEqual(raised.exception.code, "invalid_display_order")
+
+    def test_prepared_97_meter_manifest_keeps_mapped_names_and_order(self):
+        fixtures = pathlib.Path(__file__).resolve().parent / "fixtures"
+        mapping = list(
+            csv.DictReader(
+                (fixtures / "sjv-meter-apartment-name-order-map-97.csv").open(
+                    encoding="utf-8"
+                )
+            )
+        )
+        records = load_manifest(fixtures / "sjv-meter-import-manifest-97.csv")
+        self.assertEqual(len(mapping), 97)
+        self.assertEqual(len(records), 97)
+        self.assertEqual(sum(1 for row in mapping if row["manufacturer_code"] == "SON"), 62)
+        self.assertEqual(sum(1 for row in mapping if row["manufacturer_code"] == "APA"), 35)
+        self.assertEqual(
+            {int(row["apartment_id"]) for row in mapping},
+            set(range(1, 20)),
+        )
+        uncaptured = [
+            record
+            for record in records
+            if record.get("note") and "not_observed_in_24h_capture" in record["note"]
+        ]
+        self.assertEqual(len(uncaptured), 3)
+        for mapped, record in zip(mapping, records):
+            self.assertEqual(record["wmbus_id"], mapped["wmbus_id"].lower())
+            self.assertEqual(record["nameplate_serial"], mapped["nameplate_serial"])
+            self.assertEqual(record["apartment_id"], int(mapped["apartment_id"]))
+            self.assertEqual(record["display_name"], mapped["meter_name"])
+            self.assertEqual(record["display_order"], int(mapped["meter_order"]))
+            if mapped["manufacturer_code"] == "SON":
+                self.assertEqual(record["medium"], "heat_cost_allocator")
+                self.assertIsNone(record["initial_value"])
+                self.assertEqual(
+                    record["installed_at"].isoformat(),
+                    "2018-01-01T00:00:00+01:00",
+                )
+            else:
+                self.assertIn(record["medium"], {"cold_water", "hot_water"})
+                self.assertEqual(str(record["initial_value"]), "0")
+                self.assertEqual(
+                    record["installed_at"].isoformat(),
+                    "2023-01-01T00:00:00+01:00",
+                )
 
 
 class AesFileTest(unittest.TestCase):

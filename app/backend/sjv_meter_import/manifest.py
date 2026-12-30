@@ -12,6 +12,8 @@ from sjv_meter_import.errors import ImportError
 from sjv_registry.errors import RegistryError
 from sjv_registry.identity import (
     MEDIA,
+    normalize_display_name,
+    normalize_display_order,
     normalize_manufacturer_code,
     normalize_medium,
     normalize_nameplate_serial,
@@ -31,6 +33,8 @@ REQUIRED_FIELDS = (
     "installed_at",
     "initial_value",
     "reason",
+    "display_name",
+    "display_order",
 )
 OPTIONAL_FIELDS = (
     "wmbus_version",
@@ -86,7 +90,11 @@ def _require_present(record, field, index):
     value = record[field]
     if value is None and field != "initial_value":
         _fail("missing_field", f"record {index} has empty {field}")
-    if isinstance(value, str) and value.strip() == "" and field != "initial_value":
+    if (
+        isinstance(value, str)
+        and value.strip() == ""
+        and field not in {"initial_value", "display_name"}
+    ):
         _fail("missing_field", f"record {index} has empty {field}")
     return value
 
@@ -165,6 +173,28 @@ def _optional_uint8(record, field, index):
         _fail(f"invalid_{field}", f"record {index} {field} is invalid")
 
 
+def _parse_display_name(value, index):
+    try:
+        return normalize_display_name(value)
+    except RegistryError:
+        _fail("invalid_display_name", f"record {index} display_name is invalid")
+
+
+def _parse_display_order(value, index):
+    if isinstance(value, bool) or value is None:
+        _fail("invalid_display_order", f"record {index} display_order is invalid")
+    if isinstance(value, int):
+        order = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        order = int(value.strip())
+    else:
+        _fail("invalid_display_order", f"record {index} display_order is invalid")
+    try:
+        return normalize_display_order(order)
+    except RegistryError:
+        _fail("invalid_display_order", f"record {index} display_order is invalid")
+
+
 def _optional_text(record, field, index):
     if field not in record:
         return None
@@ -223,6 +253,8 @@ def _normalize_record(record, index, *, source):
             else _parse_csv_initial_value(raw["initial_value"], index)
         ),
         "reason": reason.strip(),
+        "display_name": _parse_display_name(raw["display_name"], index),
+        "display_order": _parse_display_order(raw["display_order"], index),
         "wmbus_version": _optional_uint8(record, "wmbus_version", index),
         "wmbus_type": _optional_uint8(record, "wmbus_type", index),
         "driver": _optional_text(record, "driver", index),

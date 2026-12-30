@@ -64,6 +64,23 @@ def normalize_optional_text(value, code):
     return text or None
 
 
+def normalize_display_name(value):
+    if not isinstance(value, str):
+        raise RegistryError("invalid_display_name")
+    text = value.strip()
+    if text == "":
+        raise RegistryError("invalid_display_name")
+    return text
+
+
+def normalize_display_order(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RegistryError("invalid_display_order")
+    if value <= 0 or value > 32767:
+        raise RegistryError("invalid_display_order")
+    return value
+
+
 def normalize_uint8(value, code):
     if value is None:
         return None

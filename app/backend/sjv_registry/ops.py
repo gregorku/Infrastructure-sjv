@@ -37,6 +37,8 @@ from sjv_registry.audit import (
 )
 from sjv_registry.errors import RegistryError
 from sjv_registry.identity import (
+    normalize_display_name,
+    normalize_display_order,
     normalize_manufacturer_code,
     normalize_medium,
     normalize_nameplate_serial,
@@ -46,6 +48,8 @@ from sjv_registry.identity import (
     normalize_wmbus_id,
     resolve_meter_key,
 )
+
+_UNSET = object()
 
 NAMEPLATE_STREAM = "nameplate"
 REGISTER_LOCK_NAMESPACE = 83422029
@@ -113,6 +117,8 @@ def _map_db_error(exc):
             return RegistryError("request_id_conflict")
         if "already has an AES key" in str(exc):
             return RegistryError("aes_key_already_present")
+        if "open_apartment_display_order" in constraint:
+            return RegistryError("duplicate_display_order")
         return RegistryError("duplicate_identity")
     if sqlstate == "23P01":
         constraint = getattr(getattr(exc, "diag", None), "constraint_name", "") or ""
@@ -242,7 +248,8 @@ def _lock_installation(conn, installation_id):
     row = conn.execute(
         """
         SELECT id, meter_id, apartment_id, installed_at, removed_at,
-               initial_value, final_value, reason, seal_number, location
+               initial_value, final_value, reason, seal_number, location,
+               display_name, display_order
           FROM meter_installations
          WHERE id = %s
          FOR UPDATE
@@ -262,6 +269,8 @@ def _lock_installation(conn, installation_id):
         "reason": row[7],
         "seal_number": row[8],
         "location": row[9],
+        "display_name": row[10],
+        "display_order": row[11],
     }
 
 
@@ -648,6 +657,8 @@ def install_meter(
     location=None,
     seal_number=None,
     created_by=None,
+    display_name=None,
+    display_order=None,
 ):
     """Open a new installation. History of earlier installations stays.
 
@@ -656,6 +667,8 @@ def install_meter(
     as NULL and is not replaced by zero. Any later installation requires a
     finite number. A provided value is still validated as a finite number.
     Replacement keeps requiring a numeric initial_value.
+    ``display_name`` and ``display_order`` name the measuring position.
+    They are distinct from ``location``, which stays the physical place.
     """
     installed_at = _require_aware(installed_at, "invalid_installed_at")
     initial_value = _require_optional_numeric(initial_value, "invalid_initial_value")
@@ -664,6 +677,8 @@ def install_meter(
     require_actor(actor_kind, actor_id)
     location = normalize_optional_text(location, "invalid_location")
     seal_number = normalize_optional_text(seal_number, "invalid_seal_number")
+    display_name = normalize_display_name(display_name)
+    display_order = normalize_display_order(display_order)
     try:
         with conn.transaction():
             apartment_ids = [apartment_id]
@@ -693,16 +708,18 @@ def install_meter(
             installation_id = conn.execute(
                 """
                 INSERT INTO meter_installations (
-                    meter_id, apartment_id, location, installed_at,
-                    initial_value, reason, seal_number, created_by
+                    meter_id, apartment_id, location, display_name, display_order,
+                    installed_at, initial_value, reason, seal_number, created_by
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
                     meter_id,
                     apartment_id,
                     location,
+                    display_name,
+                    display_order,
                     installed_at,
                     initial_value,
                     reason,
@@ -726,6 +743,8 @@ def install_meter(
                     "initial_value": initial_value,
                     "reason": reason,
                     "location": location,
+                    "display_name": display_name,
+                    "display_order": display_order,
                     "seal_number": seal_number,
                 },
                 reason=reason,
@@ -793,6 +812,8 @@ def remove_meter(
                     "installed_at": installation["installed_at"],
                     "removed_at": None,
                     "final_value": installation["final_value"],
+                    "display_name": installation["display_name"],
+                    "display_order": installation["display_order"],
                     "status": meters[meter_id]["status"],
                 },
                 after={
@@ -801,6 +822,8 @@ def remove_meter(
                     "apartment_id": installation["apartment_id"],
                     "removed_at": removed_at,
                     "final_value": final_value,
+                    "display_name": installation["display_name"],
+                    "display_order": installation["display_order"],
                 },
                 reason=reason,
                 request_id=request_id,
@@ -829,12 +852,19 @@ def replace_meter(
     location=None,
     seal_number=None,
     note=None,
+    display_name=_UNSET,
+    display_order=_UNSET,
 ):
     """Close the old installation and open the new one in one transaction.
 
     Replacement still requires a numeric ``final_value`` of the old meter and
     a numeric ``initial_value`` of the new meter. NULL is rejected here and by
-    the existing replacement integrity trigger.
+    the existing replacement integrity trigger. The closed installation keeps
+    its original display name and order. The new installation inherits those
+    values unless the caller supplies an explicit replacement. A historical
+    installation with a missing display name or order cannot silently create
+    a new installation with incomplete designation; both values must then be
+    supplied explicitly.
     """
     if old_meter_id == new_meter_id:
         raise RegistryError("replacement_same_meter")
@@ -852,6 +882,10 @@ def replace_meter(
     location = normalize_optional_text(location, "invalid_location")
     seal_number = normalize_optional_text(seal_number, "invalid_seal_number")
     note = normalize_optional_text(note, "invalid_note")
+    if display_name is not _UNSET:
+        display_name = normalize_display_name(display_name)
+    if display_order is not _UNSET:
+        display_order = normalize_display_order(display_order)
     try:
         with conn.transaction():
             old_preview = _open_installation_preview(conn, old_meter_id)
@@ -878,6 +912,20 @@ def replace_meter(
             if new_open_id is not None:
                 _lock_installation(conn, new_open_id)
                 raise RegistryError("installation_already_open")
+            new_display_name = (
+                installation["display_name"]
+                if display_name is _UNSET
+                else display_name
+            )
+            new_display_order = (
+                installation["display_order"]
+                if display_order is _UNSET
+                else display_order
+            )
+            if new_display_name is None:
+                raise RegistryError("invalid_display_name")
+            if new_display_order is None:
+                raise RegistryError("invalid_display_order")
             conn.execute(
                 """
                 UPDATE meter_installations
@@ -890,16 +938,18 @@ def replace_meter(
             new_installation_id = conn.execute(
                 """
                 INSERT INTO meter_installations (
-                    meter_id, apartment_id, location, installed_at,
-                    initial_value, reason, seal_number, created_by
+                    meter_id, apartment_id, location, display_name, display_order,
+                    installed_at, initial_value, reason, seal_number, created_by
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING id
                 """,
                 (
                     new_meter_id,
                     apartment_id,
                     location,
+                    new_display_name,
+                    new_display_order,
                     performed_at,
                     initial_value,
                     reason,
@@ -939,12 +989,16 @@ def replace_meter(
                     "meter_id": old_meter_id,
                     "removed_at": None,
                     "final_value": installation["final_value"],
+                    "display_name": installation["display_name"],
+                    "display_order": installation["display_order"],
                 },
                 after={
                     "id": open_id,
                     "meter_id": old_meter_id,
                     "removed_at": performed_at,
                     "final_value": final_value,
+                    "display_name": installation["display_name"],
+                    "display_order": installation["display_order"],
                 },
                 reason=reason,
                 request_id=request_id,
@@ -964,6 +1018,9 @@ def replace_meter(
                     "installed_at": performed_at,
                     "initial_value": initial_value,
                     "reason": reason,
+                    "location": location,
+                    "display_name": new_display_name,
+                    "display_order": new_display_order,
                     "seal_number": seal_number,
                 },
                 reason=reason,
@@ -986,6 +1043,10 @@ def replace_meter(
                     "new_installation_id": new_installation_id,
                     "old_meter_id": old_meter_id,
                     "new_meter_id": new_meter_id,
+                    "old_display_name": installation["display_name"],
+                    "old_display_order": installation["display_order"],
+                    "new_display_name": new_display_name,
+                    "new_display_order": new_display_order,
                 },
                 reason=reason,
                 request_id=request_id,

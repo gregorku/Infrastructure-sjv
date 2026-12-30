@@ -22,6 +22,8 @@ from sjv_registry.identity import (
     MEDIA,
     STATUSES,
     derive_meter_key,
+    normalize_display_name,
+    normalize_display_order,
     normalize_manufacturer_code,
     normalize_medium,
     normalize_nameplate_serial,
@@ -159,6 +161,13 @@ class IdentityTest(unittest.TestCase):
         self.assertEqual(_code(normalize_wmbus_id, "123"), "invalid_wmbus_id")
         self.assertEqual(_code(normalize_wmbus_id, "zzzzzzzz"), "invalid_wmbus_id")
         self.assertEqual(_code(normalize_nameplate_serial, "   "), "invalid_nameplate_serial")
+        self.assertEqual(_code(normalize_display_name, "   "), "invalid_display_name")
+        self.assertEqual(_code(normalize_display_name, None), "invalid_display_name")
+        self.assertEqual(_code(normalize_display_order, 0), "invalid_display_order")
+        self.assertEqual(_code(normalize_display_order, -1), "invalid_display_order")
+        self.assertEqual(_code(normalize_display_order, True), "invalid_display_order")
+        self.assertEqual(normalize_display_name(" topení 1 "), "topení 1")
+        self.assertEqual(normalize_display_order(1), 1)
 
     def test_meter_key_is_m_field_plus_a_field(self):
         key = derive_meter_key("KAM", "01020304", 0x1A, 0x07)

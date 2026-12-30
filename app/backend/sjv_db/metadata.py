@@ -27,6 +27,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    conv,
     text,
 )
 from sqlalchemy.dialects.postgresql import CHAR, CITEXT, ExcludeConstraint, INET, JSONB, TSTZRANGE
@@ -255,6 +256,8 @@ meter_installations = Table(
     Column("meter_id", BigInteger, ForeignKey("meters.id"), nullable=False),
     Column("apartment_id", BigInteger, ForeignKey("apartments.id"), nullable=False),
     Column("location", Text),
+    Column("display_name", Text),
+    Column("display_order", SmallInteger),
     Column("installed_at", TZ, nullable=False),
     Column("removed_at", TZ),
     Column("initial_value", Numeric(18, 6)),
@@ -265,6 +268,21 @@ meter_installations = Table(
     CheckConstraint(
         "removed_at IS NULL OR removed_at > installed_at",
         name="removed_after_installed",
+    ),
+    CheckConstraint(
+        "display_name IS NULL OR display_name ~ '[^[:space:]]'",
+        name=conv("ck_meter_installations_display_name"),
+    ),
+    CheckConstraint(
+        "display_order IS NULL OR display_order > 0",
+        name=conv("ck_meter_installations_display_order"),
+    ),
+    Index(
+        "uq_meter_installations_open_apartment_display_order",
+        "apartment_id",
+        "display_order",
+        unique=True,
+        postgresql_where=text("removed_at IS NULL AND display_order IS NOT NULL"),
     ),
     ExcludeConstraint(
         ("meter_id", "="),

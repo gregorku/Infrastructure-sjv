@@ -1,3 +1,3 @@
-manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,installed_at,initial_value,reason
-AAA,00000001,EXAMPLE-0001,cold_water,1,2027-01-01T00:00:00+01:00,null,example-first-install
-AAA,00000002,EXAMPLE-0002,heat_cost_allocator,1,2027-01-01T00:00:00+01:00,0,example-zero-reading
+manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,installed_at,initial_value,reason,display_name,display_order
+AAA,00000001,EXAMPLE-0001,cold_water,1,2027-01-01T00:00:00+01:00,null,example-first-install,studená voda,1
+AAA,00000002,EXAMPLE-0002,heat_cost_allocator,1,2027-01-01T00:00:00+01:00,0,example-zero-reading,topení 1,2

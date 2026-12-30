@@ -19,7 +19,9 @@
           "apartment_id",
           "installed_at",
           "initial_value",
-          "reason"
+          "reason",
+          "display_name",
+          "display_order"
         ],
         "properties": {
           "manufacturer_code": {
@@ -55,6 +57,16 @@
           "reason": {
             "type": "string",
             "minLength": 1
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Administrative name of the measuring position. Distinct from location."
+          },
+          "display_order": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 32767
           },
           "wmbus_version": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },
           "wmbus_type": { "type": ["integer", "null"], "minimum": 0, "maximum": 255 },

@@ -18,7 +18,6 @@ import psycopg
 
 from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
 from sjv_keys.meter_key import decrypt_meter_key, load_kek
-from sjv_meter_import.errors import ImportError as MeterImportError
 from sjv_meter_import.importer import run_import
 from sjv_meter_import.keys import load_aes_keys
 from sjv_meter_import.manifest import load_manifest
@@ -30,7 +29,7 @@ from sjv_registry import (
 )
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0040_meter_aes_key_history"
+HEAD = "0041_meter_installation_display"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"
 KEK = bytes(range(32))
@@ -1116,7 +1115,9 @@ def main():
                           "apartment_id": %s,
                           "installed_at": "2026-02-01T00:00:00+01:00",
                           "initial_value": "0",
-                          "reason": "import-aes-hist"
+                          "reason": "import-aes-hist",
+                          "display_name": "studená voda",
+                          "display_order": 1
                         }
                       ]
                     }
@@ -1149,22 +1150,19 @@ def main():
                 )
                 os.chmod(aes_path, 0o600)
                 keys_other = load_aes_keys(aes_path)
-                try:
-                    run_import(
-                        conn,
-                        records,
-                        keys=keys_other,
-                        write=True,
-                        kek_path=kek,
-                        login_required=False,
-                    )
-                except MeterImportError as exc:
-                    if AES_KEY.hex() in str(exc) or AES_KEY_OTHER.hex() in str(exc) or KEK.hex() in str(exc):
-                        fail("repeated import error leaked key material")
-                    if exc.code != "installation_already_open":
-                        fail(f"expected installation_already_open, got {exc.code}")
-                else:
-                    fail("repeated import did not raise installation_already_open")
+                repeated_import = run_import(
+                    conn,
+                    records,
+                    keys=keys_other,
+                    write=True,
+                    kek_path=kek,
+                    login_required=False,
+                )
+                logged_repeat = str(repeated_import)
+                if AES_KEY.hex() in logged_repeat or AES_KEY_OTHER.hex() in logged_repeat or KEK.hex() in logged_repeat:
+                    fail("repeated import result leaked key material")
+                if not repeated_import.get("ok") or repeated_import.get("writes") != 0:
+                    fail("repeated import of an already installed meter was not idempotent")
                 wrapped_after = inspect_open_key(conn, imported_id)[1]
                 if wrapped_after != wrapped_before:
                     fail("repeated import changed the stored AES key")

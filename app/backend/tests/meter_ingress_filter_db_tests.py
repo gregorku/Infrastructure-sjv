@@ -15,7 +15,7 @@ from sjv_ingest.wmbus_crc import may_create_raw_telegram
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0040_meter_aes_key_history"
+HEAD = "0041_meter_installation_display"
 
 
 def fail(message):

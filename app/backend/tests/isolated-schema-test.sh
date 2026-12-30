@@ -1885,8 +1885,8 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0040_meter_aes_key_history" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0040_meter_aes_key_history (got '${version}')." >&2
+    if [[ "${version}" != "0041_meter_installation_display" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0041_meter_installation_display (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(
