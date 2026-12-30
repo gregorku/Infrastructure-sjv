@@ -67,7 +67,7 @@ fi
 
 is_local_docker_endpoint() {
     case "$1" in
-        ""|unix://*|fd://*)
+        unix://*|fd://*)
             return 0
             ;;
         *)
