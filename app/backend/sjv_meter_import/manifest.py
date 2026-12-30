@@ -358,5 +358,7 @@ def load_manifest(path):
             raise ImportError("duplicate_wmbus_id", "; ".join(errors))
         if "duplicate_nameplate_serial" in codes:
             raise ImportError("duplicate_nameplate_serial", "; ".join(errors))
+        if "aes_key_in_manifest" in codes:
+            raise ImportError("aes_key_in_manifest", "; ".join(errors))
         raise ImportError("invalid_manifest", "; ".join(errors))
     return records
