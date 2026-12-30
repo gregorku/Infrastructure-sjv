@@ -89,10 +89,16 @@ Pole HCA:
 | `current_consumption_hca` | aktuální roční čítač, storage 0 |
 | `consumption_at_set_date_hca` | HCA při posledním Set day, storage 1 |
 | `base_date`, `base_hca` | základ kompaktního profilu, storage 48 |
-| `history_01_hca` … `history_17_hca` | 17 měsíčních hodnot, storage 49 až 65 |
-| `history_01_date` … `history_17_date` | data těchto měsíčních slotů |
+| `history_01_hca` … `history_17_hca` | 17 hodnot historického profilu, storage 49 až 65 |
+| `history_01_date` … `history_17_date` | data těchto slotů profilu |
 
-Nulové historické hodnoty zůstávají platné. Driver je nenahrazuje chybějící hodnotou. Měsíční historie je oddělená od aktuálního ročního čítače.
+`current_consumption_hca`, `consumption_at_set_date_hca` a registry 48–65 zůstávají oddělené údaje. Storage 48 je základ profilu (`base_date`, `base_hca`). Registry 48–65 jsou historický profil, nikoliv měsíční spotřeba, denní odečet ani kumulativní nebo intervalový odečet. Profil nesmí plnit `meter_installations.initial_value` a nesmí se zapisovat jako kumulativní nebo intervalové odečty.
+
+Nulové historické hodnoty zůstávají platné údaje. Driver je nenahrazuje chybějící hodnotou. Historický profil je oddělený od aktuálního ročního čítače i od hodnoty při Set day.
+
+První historická instalace Sontex 868 má datum `2018-01-01` a `initial_value = NULL`. NULL znamená nedoložený stav při montáži a nesmí být nahrazen nulou. Profil 48–65 tento údaj instalace nenahrazuje.
+
+Migrace 0036 je ve zdrojovém kódu a poskytuje HCA úložiště (`meter_hca_telegram_frames`, `meter_hca_telegram_snapshots`, `meter_hca_monthly_history`). Dne 30. 12. 2026 byla izolovaně ověřena v běhu až do 0039. Izolované ověření není produkční nasazení ani důkaz, že tyto objekty existují na živé DB. Sama nezavádí runtime writer pro ukládání dekódovaných Sontex telegramů. Runtime decode worker zůstává **NEIMPLEMENTOVÁNO**.
 
 Výstup určený pro SJV je JSON. wmbusmeters 3.1.1 skládá JSON ze všech neskrytých polí a `default_fields` při tom nepoužívá. Historie, data historie, aktuální HCA, HCA při Set day a teploty proto v JSON jsou i bez výběru polí. `--format=fields` a lidsky čitelný výstup berou `default_fields`, pokud není `--selectfields`. Původní výchozí výběr historii vynechával. `default_fields` teď obsahuje `name`, `id`, aktuální HCA, `set_date`, HCA při Set day, `base_date`, `base_hca`, všech 17 historických HCA včetně nul, jejich data a `timestamp`. Teploty a dopočtená pole Set day zůstávají v JSON. Ve výchozím `fields` výběru teploty nejsou, stejně jako v upstream výchozím výběru.
 
@@ -131,7 +137,9 @@ Tato část zůstává dřívějším laboratorním výsledkem. Není ověření
 - Uživatel uvádí roční reset HCA k 1. lednu. Provozní potvrzení čeká na telegram po **1. 1. 2027**.
 - Význam `Set day = 01.01. každý rok` sám o sobě reset čítače nedokazuje.
 - `current_consumption_hca` je roční čítač, ne nepřetržitý monotónní total.
-- Historické hodnoty se uchovávají samostatně.
+- `consumption_at_set_date_hca` zůstává samostatná hodnota při Set day.
+- Registry 48–65 se uchovávají samostatně jako historický profil. Profil není měsíční spotřeba a nesmí se použít jako `initial_value` ani jako kumulativní nebo intervalový odečet.
+- Nulové historické hodnoty zůstávají platné údaje.
 
 ## AES
 
@@ -211,4 +219,5 @@ Sestavení image a jeho ověření službu nespouštějí. `compose/70-wmbusmete
 - Zbývajících 23 obsahových bajtů není uzavřených.
 - Roční reset HCA není potvrzený telegramem po 1. 1. 2027.
 - Decode worker není implementovaný.
+- Migrace 0036 je ve zdrojovém kódu a izolovaně ověřená 30. 12. 2026. Poskytuje HCA úložiště, runtime writer dekódovaných Sontex telegramů však stále chybí. Izolované ověření není nasazení na živou databázi.
 - `decoder_version` u odečtů zatím nevzniká, protože worker není.
