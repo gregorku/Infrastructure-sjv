@@ -254,6 +254,8 @@ def preflight(conn, records, keys, *, recover=False):
 
 
 def _register_kwargs(record, aes_key, kek_path):
+    # Import date and installed_at are not AES validity starts.
+    # A missing documented start stores the first key as undocumented.
     payload = {
         "manufacturer_code": record["manufacturer_code"],
         "wmbus_id": record["wmbus_id"],

@@ -26,7 +26,7 @@ from sjv_registry import (
 from sjv_registry.identity import normalize_wmbus_id
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"
 KEK = bytes(range(32))
@@ -153,6 +153,8 @@ def assert_no_secret(text):
         fail("plaintext AES or KEK found in stored text")
     if "aes_key_enc" in lowered:
         fail("audit text mentions aes_key_enc")
+    if "replay_mac" in lowered or "aes_replay_mac" in lowered:
+        fail("audit text mentions a replay MAC")
 
 
 def register_payload(base, **overrides):
@@ -185,9 +187,12 @@ def inspect_aes(conn, meter_id):
     become(conn, None)
     row = conn.execute(
         """
-        SELECT aes_key_enc, aes_key_fingerprint
-          FROM meters
-         WHERE id = %s
+        SELECT k.aes_key_enc, m.aes_key_fingerprint
+          FROM meters AS m
+          LEFT JOIN meter_aes_keys AS k
+            ON k.meter_id = m.id
+           AND k.valid_to IS NULL
+         WHERE m.id = %s
         """,
         (meter_id,),
     ).fetchone()
@@ -280,7 +285,7 @@ def main():
                 fail("registered meter_key is not 6 bytes")
             aes_row = inspect_aes(conn, meter_a)
             if aes_row[0] is None or aes_row[0] == AES_KEY or AES_KEY in aes_row[0]:
-                fail("plaintext AES stored in meters.aes_key_enc")
+                fail("plaintext AES stored in meter_aes_keys.aes_key_enc")
             if aes_row[1] is not None:
                 fail("aes_key_fingerprint was written")
             if decrypt_meter_key(load_kek(kek_path), aes_row[0]) != AES_KEY:
@@ -446,11 +451,18 @@ def main():
                 aes_key=AES_KEY,
             )
             meter_aes = register_meter(conn, **aes_idem)
+            same_aes = dict(aes_idem)
+            replayed = register_meter(conn, **same_aes)
+            if replayed != meter_aes:
+                fail("identical AES replay returned a different meter_id")
             replay_aes = dict(aes_idem)
             replay_aes["aes_key"] = AES_KEY_OTHER
-            replayed = register_meter(conn, **replay_aes)
-            if replayed != meter_aes:
-                fail("AES-present replay returned a different meter_id")
+            expect_registry(
+                "request_id_conflict",
+                register_meter,
+                conn,
+                **replay_aes,
+            )
             wrapped_before = inspect_aes(conn, meter_aes)[0]
             if decrypt_meter_key(load_kek(kek_path), wrapped_before) != AES_KEY:
                 fail("replay overwrote the stored AES key")
@@ -462,7 +474,7 @@ def main():
                 conn,
                 **missing_aes,
             )
-            print("PASS AES presence conflict; stored AES is not compared or replaced")
+            print("PASS AES replay conflict on a different key; stored AES is unchanged")
 
             concurrent_payload = register_payload(
                 base,
@@ -999,7 +1011,7 @@ def main():
                 fail("numeric replacement did not store the new initial_value")
             print("PASS replacement with documented numeric values")
 
-            expect_sqlstate(conn, "sjv_api", "SELECT aes_key_enc FROM meters", "42501")
+            expect_sqlstate(conn, "sjv_api", "SELECT aes_key_enc FROM meter_aes_keys", "42501")
             expect_sqlstate(conn, "sjv_api", "SELECT aes_key_fingerprint FROM meters", "42501")
             expect_sqlstate(conn, "sjv_api", "SELECT * FROM meters", "42501")
             expect_sqlstate(
@@ -1020,7 +1032,7 @@ def main():
             expect_denied(conn, "sjv_api", "DELETE FROM audit_logs")
             print("PASS sjv_api cannot read AES, change meters or rewrite audit")
 
-            expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meters", "42501")
+            expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meter_aes_keys", "42501")
             expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_fingerprint FROM meters", "42501")
             expect_sqlstate(
                 conn,
@@ -1073,7 +1085,7 @@ def main():
             print("PASS sjv_collector cannot change registry or read AES")
 
             become(conn, None)
-            expect_sqlstate(conn, "sjv_readonly", "SELECT aes_key_enc FROM meters", "42501")
+            expect_sqlstate(conn, "sjv_readonly", "SELECT aes_key_enc FROM meter_aes_keys", "42501")
             expect_sqlstate(conn, "sjv_readonly", "SELECT aes_key_fingerprint FROM meters", "42501")
             expect_sqlstate(conn, "sjv_readonly", "SELECT * FROM meters", "42501")
             visible = None

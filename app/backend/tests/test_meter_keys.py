@@ -18,6 +18,7 @@ from sjv_keys.meter_key import (
     decrypt_meter_key,
     encrypt_meter_key,
     load_kek,
+    meter_aes_replay_mac,
 )
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -83,6 +84,18 @@ class MeterKeyWrappingTest(unittest.TestCase):
         foreign = _library_blob(KEK, METER_KEY, NONCE, b"\x00")
         self.assertEqual(foreign[0], FORMAT_VERSION)
         self.assertEqual(_code(decrypt_meter_key, KEK, foreign), "authentication_failed")
+
+    def test_replay_mac_is_keyed_and_stable(self):
+        first = meter_aes_replay_mac(KEK, METER_KEY)
+        second = meter_aes_replay_mac(KEK, METER_KEY)
+        other_key = meter_aes_replay_mac(KEK, b"SJVMETERKEY54321")
+        other_kek = meter_aes_replay_mac(OTHER_KEK, METER_KEY)
+        self.assertEqual(len(first), 32)
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, other_key)
+        self.assertNotEqual(first, other_kek)
+        self.assertNotEqual(first, METER_KEY)
+        self.assertEqual(_code(meter_aes_replay_mac, KEK, b"short"), "invalid_meter_key")
 
     def test_key_length_is_rejected(self):
         self.assertEqual(_code(encrypt_meter_key, b"", METER_KEY, NONCE), "invalid_kek")

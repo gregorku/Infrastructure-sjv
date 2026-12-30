@@ -41,7 +41,7 @@ from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 ISOLATED_DB_PREFIX = "sjv-mqtt-pg-"
 ISOLATED_MQTT_PREFIX = "sjv-mqtt-broker-"
 FORBIDDEN_HOSTS = frozenset(

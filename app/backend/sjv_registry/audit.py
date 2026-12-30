@@ -18,6 +18,8 @@ _SECRET_KEYS = frozenset(
         "kek",
         "meter_aes",
         "plaintext",
+        "replay_mac",
+        "aes_replay_mac",
     }
 )
 

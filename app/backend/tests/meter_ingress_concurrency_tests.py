@@ -15,7 +15,7 @@ from sjv_ingest.meter_ingress_filter import (
 )
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 OLD_ID = "aa110001"
 NEW_ID = "bb220002"
 MANUF = "TST"

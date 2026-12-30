@@ -4,12 +4,17 @@ Lock order follows the existing schema:
 apartments.id ascending, then meters.id ascending, then installation rows.
 Ingress already locks meters before open installations. Apartment child
 inserts take the apartment row first (revision 0032).
-AES is wrapped with sjv_keys before INSERT. This module never reads
-meters.aes_key_enc and never writes aes_key_fingerprint.
+AES is wrapped with sjv_keys before the first meter_aes_keys insert.
+This module never reads encrypted envelopes and never writes
+aes_key_fingerprint. Replay of the same request_id compares a keyed
+MAC of the AES key, not the stored envelope. A historical AES
+registration whose identity cannot be verified after migration 0040
+is request_id_conflict. The stored envelope is not decrypted for replay.
 """
 
 from __future__ import annotations
 
+import hmac
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -18,9 +23,11 @@ import psycopg
 from sjv_keys.meter_key import (
     APP_KEK_PATH,
     METER_KEY_LENGTHS,
+    REPLAY_MAC_LENGTH,
     MeterKeyError,
     encrypt_meter_key,
     load_kek,
+    meter_aes_replay_mac,
 )
 from sjv_registry.audit import (
     require_actor,
@@ -55,6 +62,8 @@ _REGISTER_COMPARE_KEYS = (
     "unit",
     "status",
     "aes_key_present",
+    "aes_validity_certainty",
+    "aes_valid_from",
     "nameplate_serial",
     "note",
     "dedup_window",
@@ -98,28 +107,86 @@ def _map_db_error(exc):
             return RegistryError("duplicate_nameplate_serial")
         if "meter_register_request_id" in constraint:
             return RegistryError("request_id_conflict")
+        if "meter_aes_keys_open" in constraint:
+            return RegistryError("aes_key_already_present")
+        if "meter_aes" in constraint:
+            return RegistryError("request_id_conflict")
+        if "already has an AES key" in str(exc):
+            return RegistryError("aes_key_already_present")
         return RegistryError("duplicate_identity")
     if sqlstate == "23P01":
+        constraint = getattr(getattr(exc, "diag", None), "constraint_name", "") or ""
+        if "meter_aes" in constraint:
+            return RegistryError("overlapping_aes_key_interval")
         return RegistryError("overlapping_installation")
     if sqlstate == "42501":
         return RegistryError("permission_denied")
     if sqlstate == "P0002":
         return RegistryError("meter_not_found")
     if sqlstate in ("23514", "23503", "P0001"):
+        message = str(exc)
+        if "undocumented" in message:
+            return RegistryError("undocumented_validity")
+        if "valid_from must be after" in message:
+            return RegistryError("invalid_aes_key_sequence")
         return RegistryError("constraint_violation")
     return RegistryError("database_error")
 
 
+_ZERO_KEYS = frozenset({bytes(length) for length in METER_KEY_LENGTHS})
+
+
 def _wrap_aes(aes_key, kek_path):
+    wrapped, _replay_mac = _wrap_aes_and_mac(aes_key, kek_path)
+    return wrapped
+
+
+def _wrap_aes_and_mac(aes_key, kek_path):
     if aes_key is None:
-        return None
+        return None, None
     if not isinstance(aes_key, (bytes, bytearray)) or len(aes_key) not in METER_KEY_LENGTHS:
+        raise RegistryError("invalid_aes_key")
+    key = bytes(aes_key)
+    if key in _ZERO_KEYS:
         raise RegistryError("invalid_aes_key")
     try:
         kek = load_kek(kek_path)
-        return encrypt_meter_key(kek, bytes(aes_key))
+        return encrypt_meter_key(kek, key), meter_aes_replay_mac(kek, key)
     except MeterKeyError as exc:
         raise RegistryError(exc.code) from None
+
+
+def _aes_replay_mac(aes_key, kek_path):
+    if aes_key is None:
+        return None
+    try:
+        kek = load_kek(kek_path)
+        return meter_aes_replay_mac(kek, bytes(aes_key))
+    except MeterKeyError as exc:
+        raise RegistryError(exc.code) from None
+
+
+def _assert_replayed_aes_identity(conn, key_id, aes_key, kek_path):
+    if isinstance(key_id, bool) or not isinstance(key_id, int) or key_id <= 0:
+        raise RegistryError("request_id_conflict")
+    try:
+        stored = conn.execute(
+            "SELECT public.sjv_meter_aes_key_replay_mac(%s)",
+            (key_id,),
+        ).fetchone()
+    except psycopg.Error as exc:
+        raise _map_db_error(exc) from None
+    if stored is None or stored[0] is None:
+        raise RegistryError("request_id_conflict")
+    stored_mac = bytes(stored[0])
+    presented = _aes_replay_mac(aes_key, kek_path)
+    if (
+        presented is None
+        or len(stored_mac) != REPLAY_MAC_LENGTH
+        or len(presented) != REPLAY_MAC_LENGTH
+        or not hmac.compare_digest(stored_mac, presented)
+    ):
+        raise RegistryError("request_id_conflict")
 
 
 def _lock_apartments(conn, apartment_ids):
@@ -269,10 +336,13 @@ def _require_aes_key(aes_key):
         return None
     if not isinstance(aes_key, (bytes, bytearray)) or len(aes_key) not in METER_KEY_LENGTHS:
         raise RegistryError("invalid_aes_key")
-    return bytes(aes_key)
+    key = bytes(aes_key)
+    if key in _ZERO_KEYS:
+        raise RegistryError("invalid_aes_key")
+    return key
 
 
-def _meter_audit_after(meter_id, payload, aes_present):
+def _meter_audit_after(meter_id, payload, aes_present, aes_certainty, aes_valid_from):
     return {
         "id": meter_id,
         "manufacturer_code": payload["manufacturer_code"],
@@ -287,6 +357,8 @@ def _meter_audit_after(meter_id, payload, aes_present):
         "unit": payload["unit"],
         "status": payload["status"],
         "aes_key_present": aes_present,
+        "aes_validity_certainty": aes_certainty,
+        "aes_valid_from": None if aes_valid_from is None else aes_valid_from.isoformat(),
         "nameplate_serial": payload["nameplate_serial"],
         "note": payload["note"],
         "dedup_window": payload["dedup_window"],
@@ -300,14 +372,18 @@ def _usable_meter_id(value):
     return value
 
 
-def _replay_registered_meter(conn, stored, payload, reason, actor_kind, actor_id, aes_present):
+def _replay_registered_meter(
+    conn, stored, payload, reason, actor_kind, actor_id, aes_present, aes_certainty, aes_valid_from
+):
     after, stored_reason, stored_kind, stored_actor = stored
     if not isinstance(after, dict):
         raise RegistryError("request_id_conflict")
     meter_id = _usable_meter_id(after.get("id"))
     if meter_id is None:
         raise RegistryError("request_id_conflict")
-    expected = _meter_audit_after(meter_id, payload, aes_present)
+    expected = _meter_audit_after(
+        meter_id, payload, aes_present, aes_certainty, aes_valid_from
+    )
     for key in _REGISTER_COMPARE_KEYS:
         if key not in after or after[key] != expected[key]:
             raise RegistryError("request_id_conflict")
@@ -338,6 +414,7 @@ def register_meter(
     primary_register=None,
     unit=None,
     aes_key=None,
+    aes_valid_from=None,
     kek_path=APP_KEK_PATH,
     dedup_window=None,
     max_flow_per_hour=None,
@@ -375,6 +452,13 @@ def register_meter(
     actor_kind, actor_id = require_actor(actor_kind, actor_id)
     aes_key = _require_aes_key(aes_key)
     aes_present = aes_key is not None
+    if aes_valid_from is not None:
+        aes_valid_from = _require_aware(aes_valid_from, "invalid_aes_valid_from")
+    if aes_key is None and aes_valid_from is not None:
+        raise RegistryError("invalid_aes_valid_from")
+    aes_certainty = None
+    if aes_present:
+        aes_certainty = "documented" if aes_valid_from is not None else "undocumented"
     stored_dedup = (
         None
         if payload["dedup_window"] is None
@@ -406,7 +490,7 @@ def register_meter(
                 (request_id,),
             ).fetchone()
             if existing is not None:
-                return _replay_registered_meter(
+                meter_id = _replay_registered_meter(
                     conn,
                     existing,
                     payload,
@@ -414,19 +498,44 @@ def register_meter(
                     actor_kind,
                     actor_id,
                     aes_present,
+                    aes_certainty,
+                    aes_valid_from,
                 )
-            wrapped = _wrap_aes(aes_key, kek_path)
+                if aes_present:
+                    # Pre-0040 register audits have no meter.aes.insert row and
+                    # migrated keys have replay_mac NULL. Identity cannot be
+                    # proven without decrypting the historical envelope.
+                    inserted = conn.execute(
+                        """
+                        SELECT after
+                          FROM audit_logs
+                         WHERE action = 'meter.aes.insert'
+                           AND request_id = %s
+                        """,
+                        (request_id,),
+                    ).fetchone()
+                    after = None if inserted is None else inserted[0]
+                    if (
+                        not isinstance(after, dict)
+                        or after.get("meter_id") != meter_id
+                    ):
+                        raise RegistryError("request_id_conflict")
+                    _assert_replayed_aes_identity(
+                        conn, after.get("id"), aes_key, kek_path
+                    )
+                return meter_id
+            wrapped, replay_mac = _wrap_aes_and_mac(aes_key, kek_path)
             meter_id = conn.execute(
                 """
                 INSERT INTO meters (
                     manufacturer_code, wmbus_id, wmbus_version, wmbus_type,
                     meter_key, driver, model, medium, primary_register, unit,
-                    aes_key_enc, dedup_window, max_flow_per_hour, status, note
+                    dedup_window, max_flow_per_hour, status, note
                 )
                 VALUES (
                     %s, %s, %s, %s,
                     %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s
+                    %s, %s, %s, %s
                 )
                 RETURNING id
                 """,
@@ -441,13 +550,27 @@ def register_meter(
                     payload["medium"],
                     payload["primary_register"],
                     payload["unit"],
-                    wrapped,
                     stored_dedup,
                     stored_flow,
                     payload["status"],
                     payload["note"],
                 ),
             ).fetchone()[0]
+            key_id = None
+            if wrapped is not None:
+                key_id = conn.execute(
+                    """
+                    SELECT public.sjv_meter_aes_key_insert(%s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        meter_id,
+                        wrapped,
+                        aes_valid_from,
+                        aes_certainty,
+                        "register",
+                        replay_mac,
+                    ),
+                ).fetchone()[0]
             stream_id = _nameplate_stream_id(conn)
             external_id = conn.execute(
                 """
@@ -459,7 +582,9 @@ def register_meter(
                 """,
                 (meter_id, stream_id, payload["nameplate_serial"]),
             ).fetchone()[0]
-            after = _meter_audit_after(meter_id, payload, aes_present)
+            after = _meter_audit_after(
+                meter_id, payload, aes_present, aes_certainty, aes_valid_from
+            )
             write_audit(
                 conn,
                 actor_kind=actor_kind,
@@ -472,6 +597,27 @@ def register_meter(
                 reason=reason,
                 request_id=request_id,
             )
+            if key_id is not None:
+                write_audit(
+                    conn,
+                    actor_kind=actor_kind,
+                    actor_id=actor_id,
+                    action="meter.aes.insert",
+                    entity_type="meter_aes_keys",
+                    entity_id=key_id,
+                    before=None,
+                    after={
+                        "id": key_id,
+                        "meter_id": meter_id,
+                        "aes_key_present": True,
+                        "valid_from": None if aes_valid_from is None else aes_valid_from.isoformat(),
+                        "valid_to": None,
+                        "validity_certainty": aes_certainty,
+                        "validity_origin": "register",
+                    },
+                    reason=reason,
+                    request_id=request_id,
+                )
             write_audit(
                 conn,
                 actor_kind=actor_kind,

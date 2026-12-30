@@ -1287,6 +1287,17 @@ Tento zápis není nové rozhodnutí. Zaznamenává implementační a provozní 
 
 Úspěšné uložení platných produkčních telegramů, chování ESP firmware při PUBACK bez Application ACK a stabilita collectoru při vyšším zatížení zůstávají neověřené. Ověření nepovolených dat před pracovní frontou collectoru je ve zdrojovém checkoutu implementované a zůstává izolovaně i provozně neověřené.
 
+## Doplnění 30. 12. 2026: verzovaná historie AES klíčů měřidel
+
+Tento zápis není nové schválené R-číslo. Zaznamenává implementační stav varianty B ve zdrojovém kódu. Živá databáze se tímto zápisem nemění.
+
+- Autorita AES klíčů je tabulka `meter_aes_keys`. Sloupec `meters.aes_key_enc` po migraci 0040 není druhý zdroj pravdy.
+- Platnost doloženého klíče je polouzavřený interval `[valid_from, valid_to)`.
+- Nedoložený počátek se nesmí nahradit datem instalace, importu ani migrace. Takový klíč se uloží, ale automatický lookup ho pro telegram nepoužije.
+- Rotace je samostatná operace s explicitním začátkem platnosti. Opakovaný import klíč nemění.
+- Decode worker zůstává neimplementovaný. Lookup rozhraní samo telegramy nedekóduje.
+- KEK zůstává `/docker-data/infrastructure-sjv/secrets/app-kek`. Záloha KEK je nutná spolu se zálohou databáze. Tento zápis KEK nevytváří.
+
 ## Otevřené body
 
 Hodnoty, které nejsou známé, se nedoplňují odhadem.

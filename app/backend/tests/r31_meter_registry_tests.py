@@ -7,7 +7,7 @@ import time
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 
 
 def fail(message):
@@ -72,15 +72,26 @@ def seed_base(conn):
 def insert_meter(conn, key_hex, medium="cold_water", wmbus_id=None, aes=None, model=None):
     conn.execute(
         """
-        INSERT INTO meters (meter_key, medium, status, wmbus_id, aes_key_enc, model)
-        VALUES (decode(%s, 'hex'), %s, 'active', %s, %s, %s)
+        INSERT INTO meters (meter_key, medium, status, wmbus_id, model)
+        VALUES (decode(%s, 'hex'), %s, 'active', %s, %s)
         """,
-        (key_hex, medium, wmbus_id, aes, model),
+        (key_hex, medium, wmbus_id, model),
     )
-    return conn.execute(
+    meter_id = conn.execute(
         "SELECT id FROM meters WHERE meter_key = decode(%s, 'hex')",
         (key_hex,),
     ).fetchone()[0]
+    if aes is not None:
+        conn.execute(
+            """
+            INSERT INTO meter_aes_keys (
+                meter_id, aes_key_enc, validity_certainty, validity_origin
+            )
+            VALUES (%s, %s, 'undocumented', 'migrated')
+            """,
+            (meter_id, aes),
+        )
+    return meter_id
 
 
 def insert_reading(conn, meter_id, stream_id, source_key, value=10.0):
@@ -230,9 +241,9 @@ def main():
         reading_old = insert_reading(conn, heat, base["radio_id"], "r31:heat-1", 100.0)
         conn.commit()
         if conn.execute(
-            "SELECT aes_key_enc FROM meters WHERE id = %s", (heat,)
-        ).fetchone()[0] is not None:
-            fail("heat meter should have NULL aes_key_enc")
+            "SELECT count(*) FROM meter_aes_keys WHERE meter_id = %s", (heat,)
+        ).fetchone()[0] != 0:
+            fail("heat meter should have no AES key version")
         print("PASS heat meter without AES and reading stored")
 
         # Installations overlap rejected
@@ -276,8 +287,13 @@ def main():
         # Give old meter a fake aes blob distinct from NULL
         fake_aes = bytes([1]) + bytes(12) + bytes(16) + bytes(16)
         conn.execute(
-            "UPDATE meters SET aes_key_enc = %s WHERE id = %s",
-            (fake_aes, meter_a),
+            """
+            INSERT INTO meter_aes_keys (
+                meter_id, aes_key_enc, validity_certainty, validity_origin
+            )
+            VALUES (%s, %s, 'undocumented', 'migrated')
+            """,
+            (meter_a, fake_aes),
         )
         old_inst = conn.execute(
             "SELECT id FROM meter_installations WHERE meter_id = %s AND removed_at IS NULL",
@@ -339,11 +355,15 @@ def main():
         ).fetchone()[0] != 1:
             fail("old reading missing or remapped")
         old_aes = conn.execute(
-            "SELECT aes_key_enc FROM meters WHERE id = %s", (meter_a,)
-        ).fetchone()[0]
+            "SELECT aes_key_enc FROM meter_aes_keys WHERE meter_id = %s AND valid_to IS NULL",
+            (meter_a,),
+        ).fetchone()
         new_aes = conn.execute(
-            "SELECT aes_key_enc FROM meters WHERE id = %s", (meter_new,)
-        ).fetchone()[0]
+            "SELECT aes_key_enc FROM meter_aes_keys WHERE meter_id = %s AND valid_to IS NULL",
+            (meter_new,),
+        ).fetchone()
+        old_aes = None if old_aes is None else old_aes[0]
+        new_aes = None if new_aes is None else new_aes[0]
         if old_aes != fake_aes:
             fail("old meter AES changed")
         if new_aes is not None:

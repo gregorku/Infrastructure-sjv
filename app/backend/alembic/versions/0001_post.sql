@@ -220,4 +220,21 @@ GRANT SELECT (
     id, endpoint_id, kind, storage, created_at, revoked_at
 ) ON endpoint_credentials TO sjv_readonly;
 
+-- Current metadata no longer includes meters.aes_key_enc. Fresh 0001 must
+-- still create the transitional column so later grants through 0039 succeed.
+-- Revision 0040 copies any envelopes and drops the column.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+          FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'meters'
+           AND column_name = 'aes_key_enc'
+    ) THEN
+        ALTER TABLE public.meters ADD COLUMN aes_key_enc bytea;
+    END IF;
+END
+$$;
+
 RESET ROLE;

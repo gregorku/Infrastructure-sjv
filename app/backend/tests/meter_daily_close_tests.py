@@ -7,7 +7,7 @@ import time
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 
 
 def fail(message):

@@ -1297,7 +1297,8 @@ grant_isolated_database() {
 create_empty_owned_database() {
     local database="$1"
     assert_safe_db_name "${database}"
-    if [[ "${database}" != "sjv_repeat" && "${database}" != "sjv_tpl" ]]; then
+    if [[ "${database}" != "sjv_repeat" && "${database}" != "sjv_tpl" \
+        && "${database}" != "sjv_t_aes_mig" && "${database}" != "sjv_t_aes_mig_r" ]]; then
         printf '%s\n' "Refusing to create unexpected empty database '${database}'." >&2
         exit 1
     fi
@@ -1337,7 +1338,7 @@ assert_template_idle() {
 
 is_allowed_integration_database() {
     case "$1" in
-        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_meter_import|sjv_t_entrances|sjv_t_hca|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_meter_import_r|sjv_t_entrances_r|sjv_t_hca_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
+        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_aes_keys|sjv_t_meter_import|sjv_t_entrances|sjv_t_hca|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_aes_keys_r|sjv_t_meter_import_r|sjv_t_entrances_r|sjv_t_hca_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
             return 0
             ;;
         *)
@@ -1804,6 +1805,62 @@ migrate_schema() {
     printf '%s\n' "PASS migration verification on database ${database}"
 }
 
+migrate_aes_history_upgrade() {
+    local database="$1"
+    if [[ "${database}" != "sjv_t_aes_mig" && "${database}" != "sjv_t_aes_mig_r" ]]; then
+        printf '%s\n' "Refusing AES upgrade verification on '${database}'." >&2
+        exit 1
+    fi
+    local urlfile="${TEST_ROOT}/url-${database}"
+    write_url "${database}" "${urlfile}"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0039-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0039_install_initial_lock_all
+    local upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0039-${database}.log"
+        exit "${upgrade_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/aes-mig-seed-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/meter_aes_key_history_upgrade_seed.py
+    local seed_status=$?
+    set -e
+    show_log "${TEST_ROOT}/aes-mig-seed-${database}.log"
+    if [[ "${seed_status}" -ne 0 ]]; then
+        exit "${seed_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0040-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0040_meter_aes_key_history
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0040-${database}.log"
+        exit "${upgrade_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/aes-mig-verify-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/meter_aes_key_history_upgrade_verify.py
+    local verify_status=$?
+    set -e
+    show_log "${TEST_ROOT}/aes-mig-verify-${database}.log"
+    if [[ "${verify_status}" -ne 0 ]]; then
+        exit "${verify_status}"
+    fi
+    remove_url_file "${urlfile}"
+    printf '%s\n' "PASS AES history upgrade path on database ${database}"
+}
+
 prepare_template_database() {
     local urlfile="${TEST_ROOT}/url-sjv_tpl"
     local upgrade_log="${TEST_ROOT}/upgrade-sjv_tpl.log"
@@ -1828,8 +1885,8 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0039_install_initial_lock_all" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0039_install_initial_lock_all (got '${version}')." >&2
+    if [[ "${version}" != "0040_meter_aes_key_history" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0040_meter_aes_key_history (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(
@@ -1981,6 +2038,8 @@ run_integration_branch() {
         python tests/r31_meter_registry_tests.py
     run_integration_suite "sjv_t_registry${suffix}" "sjv-registry-db" "" \
         python tests/sjv_registry_db_tests.py
+    run_integration_suite "sjv_t_aes_keys${suffix}" "meter-aes-key-history" "" \
+        python tests/meter_aes_key_history_tests.py
     run_integration_suite "sjv_t_meter_import${suffix}" "sjv-meter-import-db" "" \
         python tests/sjv_meter_import_db_tests.py
     run_integration_suite "sjv_t_entrances${suffix}" "building-entrances" "" \
@@ -2008,7 +2067,13 @@ migrate_schema sjv
 prepare_template_database
 run_integration_branch ""
 
+create_empty_owned_database "sjv_t_aes_mig"
+migrate_aes_history_upgrade "sjv_t_aes_mig"
+
 create_empty_owned_database "sjv_repeat"
 migrate_schema sjv_repeat
 run_integration_branch "_r"
+
+create_empty_owned_database "sjv_t_aes_mig_r"
+migrate_aes_history_upgrade "sjv_t_aes_mig_r"
 printf '%s\n' "Isolated ingest migration passed on two empty databases (sjv, sjv_repeat)."

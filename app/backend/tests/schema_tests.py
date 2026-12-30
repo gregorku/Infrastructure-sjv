@@ -141,7 +141,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0039_install_initial_lock_all",):
+        if version != ("0040_meter_aes_key_history",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
@@ -571,7 +571,7 @@ def main():
         print("PASS sjv_provision is denied collector, endpoint and registry writes")
         expect_sqlstate(conn, "sjv_collector", "CREATE TABLE collector_forbidden (id integer)", "42501")
         expect_sqlstate(conn, "sjv_collector", "SELECT secret_enc FROM endpoint_credentials", "42501")
-        expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meters", "42501")
+        expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meter_aes_keys", "42501")
         expect_sqlstate(conn, "sjv_collector", "DELETE FROM ingest_payloads", "42501")
         expect_sqlstate(conn, "sjv_collector", "DELETE FROM ingest_payload_items", "42501")
         expect_sqlstate(

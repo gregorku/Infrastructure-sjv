@@ -171,7 +171,6 @@ meters = Table(
     Column("medium", Text),
     Column("primary_register", Text),
     Column("unit", Text),
-    Column("aes_key_enc", LargeBinary),
     Column("aes_key_fingerprint", Text),
     Column("dedup_window", Interval),
     Column("max_flow_per_hour", Numeric),
@@ -185,6 +184,57 @@ meters = Table(
         "wmbus_id",
         unique=True,
         postgresql_where=text("wmbus_id IS NOT NULL"),
+    ),
+)
+
+meter_aes_keys = Table(
+    "meter_aes_keys",
+    metadata,
+    _id(),
+    Column("meter_id", BigInteger, ForeignKey("meters.id"), nullable=False),
+    Column("aes_key_enc", LargeBinary, nullable=False),
+    Column("valid_from", TZ),
+    Column("valid_to", TZ),
+    Column("created_at", TZ, nullable=False, server_default=text("now()")),
+    Column("validity_certainty", Text, nullable=False),
+    Column("validity_origin", Text, nullable=False),
+    Column("previous_key_id", BigInteger, ForeignKey("meter_aes_keys.id")),
+    Column("replay_mac", LargeBinary),
+    _enum("validity_certainty", ("documented", "undocumented")),
+    _enum("validity_origin", ("register", "rotate", "migrated", "documented")),
+    CheckConstraint(
+        "octet_length(aes_key_enc) IN (45, 61) AND get_byte(aes_key_enc, 0) = 1",
+        name="envelope",
+    ),
+    CheckConstraint(
+        "replay_mac IS NULL OR octet_length(replay_mac) = 32",
+        name="replay_mac",
+    ),
+    CheckConstraint(
+        "("
+        "validity_certainty = 'documented' AND valid_from IS NOT NULL"
+        ") OR ("
+        "validity_certainty = 'undocumented' AND valid_from IS NULL AND valid_to IS NULL"
+        ")",
+        name="validity_shape",
+    ),
+    CheckConstraint(
+        "valid_to IS NULL OR (valid_from IS NOT NULL AND valid_from < valid_to)",
+        name="valid_range",
+    ),
+    Index(
+        "uq_meter_aes_keys_open",
+        "meter_id",
+        unique=True,
+        postgresql_where=text("valid_to IS NULL"),
+    ),
+    Index("ix_meter_aes_keys_meter_valid_from", "meter_id", "valid_from"),
+    ExcludeConstraint(
+        ("meter_id", "="),
+        (text("tstzrange(valid_from, valid_to, '[)')"), "&&"),
+        using="gist",
+        name="ex_meter_aes_keys_documented_overlap",
+        where=text("validity_certainty = 'documented'"),
     ),
 )
 

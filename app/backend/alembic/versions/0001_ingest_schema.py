@@ -73,6 +73,8 @@ def upgrade() -> None:
             "meter_hca_telegram_frames",
             "meter_hca_telegram_snapshots",
             "meter_hca_monthly_history",
+            # Versioned meter AES keys — revision 0040
+            "meter_aes_keys",
         ):
             continue
         generator.traverse_single(table)

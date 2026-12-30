@@ -259,7 +259,7 @@ docker_postgres_exec() {
             db="$(docker_postgres_client_db)"
             docker exec -u postgres -e LC_ALL=C "${POSTGRES_CONTAINER}" \
                 psql -d "${db}" -U "${user}" -v ON_ERROR_STOP=1 -Atqc \
-                "SELECT CASE WHEN to_regclass('public.meters') IS NULL THEN 'absent' WHEN EXISTS (SELECT 1 FROM meters WHERE aes_key_enc IS NOT NULL) THEN 'present' ELSE 'none' END"
+                "SELECT CASE WHEN to_regclass('public.meter_aes_keys') IS NOT NULL THEN CASE WHEN EXISTS (SELECT 1 FROM meter_aes_keys) THEN 'present' ELSE 'none' END WHEN to_regclass('public.meters') IS NULL THEN 'absent' WHEN EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'meters' AND column_name = 'aes_key_enc') AND EXISTS (SELECT 1 FROM meters WHERE aes_key_enc IS NOT NULL) THEN 'present' ELSE 'none' END"
             ;;
         *)
             fail "Refusing postgres command."

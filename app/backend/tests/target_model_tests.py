@@ -5,7 +5,7 @@ import os
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 
 
 def fail(message):
@@ -43,7 +43,7 @@ def main():
         expect_denied(
             conn,
             "sjv_readonly",
-            "SELECT aes_key_enc FROM meters LIMIT 1",
+            "SELECT aes_key_enc FROM meter_aes_keys LIMIT 1",
         )
         expect_denied(
             conn,

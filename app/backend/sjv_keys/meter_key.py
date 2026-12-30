@@ -2,12 +2,17 @@
 
 The stored blob stays version 1: one version byte, a 12-byte nonce, the
 ciphertext and a 16-byte AES-256-GCM tag. The version byte is the AAD.
-The fingerprint column is not filled. A bare hash of the meter key would
-let a reader test guessed keys, and no separate fingerprint secret exists.
+The meters.aes_key_fingerprint column stays empty. A bare hash of the
+meter key would let a reader test guessed keys. Replay identity uses a
+keyed MAC derived from the existing application KEK, not a new secret.
+A later KEK change must recalculate those MACs together with rewrapped
+envelopes. KEK rotation is not implemented here.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import secrets
 import stat
@@ -21,10 +26,12 @@ KEK_LENGTH = 32
 NONCE_LENGTH = 12
 TAG_LENGTH = 16
 METER_KEY_LENGTHS = (16, 32)
+REPLAY_MAC_LENGTH = 32
 _HEADER_LENGTH = 1 + NONCE_LENGTH
 _STORED_LENGTHS = frozenset(
     _HEADER_LENGTH + length + TAG_LENGTH for length in METER_KEY_LENGTHS
 )
+_REPLAY_MAC_LABEL = b"sjv-meter-aes-replay-mac-v1"
 
 
 class MeterKeyError(Exception):
@@ -36,7 +43,7 @@ class MeterKeyError(Exception):
 
 
 def encrypt_meter_key(kek, meter_key, nonce=None):
-    """Return the versioned blob for meters.aes_key_enc."""
+    """Return the versioned blob stored in meter_aes_keys.aes_key_enc."""
     _require_kek(kek)
     _require_meter_key(meter_key)
     if nonce is None:
@@ -49,6 +56,20 @@ def encrypt_meter_key(kek, meter_key, nonce=None):
     except Exception:
         raise MeterKeyError("invalid_kek") from None
     return aad + bytes(nonce) + sealed
+
+
+def meter_aes_replay_mac(kek, meter_key):
+    """Return HMAC-SHA256 of the meter key under a KEK-derived MAC key.
+
+    The MAC is only for replay identity of register and rotate. It is not a
+    plaintext key, not an unkeyed hash, and not written to audit. Changing
+    the KEK requires recalculating every stored MAC in the same atomic
+    operation that rewraps envelopes.
+    """
+    _require_kek(kek)
+    _require_meter_key(meter_key)
+    mac_key = hmac.new(bytes(kek), _REPLAY_MAC_LABEL, hashlib.sha256).digest()
+    return hmac.new(mac_key, bytes(meter_key), hashlib.sha256).digest()
 
 
 def decrypt_meter_key(kek, blob):

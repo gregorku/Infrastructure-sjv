@@ -24,7 +24,7 @@ from sjv_meter_import.manifest import load_manifest
 from sjv_registry import RegistryError, register_meter
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0039_install_initial_lock_all"
+HEAD = "0040_meter_aes_key_history"
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))
 
@@ -367,6 +367,21 @@ def main():
                 logged = log_stream.getvalue() + json.dumps(aes_result)
                 if AES_KEY.hex() in logged or AES_KEY.decode() in logged:
                     fail("AES key reached a log or result")
+                become(conn, None)
+                imported_aes = conn.execute(
+                    """
+                    SELECT k.aes_key_enc, k.validity_certainty, k.valid_from
+                      FROM meter_aes_keys AS k
+                      JOIN meters AS m ON m.id = k.meter_id
+                     WHERE m.wmbus_id = '00aa0003'
+                       AND k.valid_to IS NULL
+                    """
+                ).fetchone()
+                if imported_aes is None or imported_aes[0] is None:
+                    fail("import did not store the AES envelope in meter_aes_keys")
+                if imported_aes[1] != "undocumented" or imported_aes[2] is not None:
+                    fail("import invented an AES validity start")
+                become(conn, "sjv_api")
                 print("PASS AES key stayed out of logs")
 
                 become(conn, None)

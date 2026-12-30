@@ -8,12 +8,13 @@ import os
 import pathlib
 import tempfile
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_frame
 from sjv_ingest.wmbus_frame import canonicalize_crc_valid_frame
+from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
 from sjv_keys.meter_key import decrypt_meter_key, load_kek
 from sjv_registry.audit import json_ready, require_request_id
 from sjv_registry.errors import RegistryError
@@ -33,6 +34,7 @@ from sjv_registry.ops import (
     _meter_audit_after,
     _normalize_dedup_window,
     _replay_registered_meter,
+    _require_aes_key,
     _require_numeric,
     _require_optional_numeric,
     _wrap_aes,
@@ -275,7 +277,7 @@ class NumericValidationTest(unittest.TestCase):
             "dedup_window": 60,
             "max_flow_per_hour": "12.5",
         }
-        after = _meter_audit_after(9, payload, False)
+        after = _meter_audit_after(9, payload, False, None, None)
         self.assertEqual(after["note"], "attic")
         self.assertEqual(after["dedup_window"], 60)
         self.assertEqual(after["max_flow_per_hour"], "12.5")
@@ -299,7 +301,7 @@ class NumericValidationTest(unittest.TestCase):
             "dedup_window": None,
             "max_flow_per_hour": None,
         }
-        after = _meter_audit_after(9, payload, False)
+        after = _meter_audit_after(9, payload, False, None, None)
         stored = (after, "register", "system", None)
 
         class _MeterConn:
@@ -312,7 +314,7 @@ class NumericValidationTest(unittest.TestCase):
 
         self.assertEqual(
             _replay_registered_meter(
-                _MeterConn(), stored, payload, "register", "system", None, False
+                _MeterConn(), stored, payload, "register", "system", None, False, None, None
             ),
             9,
         )
@@ -328,6 +330,8 @@ class NumericValidationTest(unittest.TestCase):
                 "system",
                 None,
                 False,
+                None,
+                None,
             ),
             "request_id_conflict",
         )
@@ -338,6 +342,7 @@ class AuditHygieneTest(unittest.TestCase):
         self.assertEqual(_code(json_ready, {"aes_key": "nope"}), "audit_contains_secret")
         self.assertEqual(_code(json_ready, {"aes_key_enc": b"blob"}), "audit_contains_secret")
         self.assertEqual(_code(json_ready, {"kek": "nope"}), "audit_contains_secret")
+        self.assertEqual(_code(json_ready, {"replay_mac": "nope"}), "audit_contains_secret")
         self.assertEqual(_code(json_ready, {"note": AES_KEY}), "audit_contains_secret")
 
     def test_safe_payload_is_kept(self):
@@ -404,6 +409,8 @@ class AesWrapTest(unittest.TestCase):
             path.write_bytes(KEK)
             os.chmod(path, 0o600)
             self.assertEqual(_code(_wrap_aes, b"short", path), "invalid_aes_key")
+            self.assertEqual(_code(_require_aes_key, bytes(16)), "invalid_aes_key")
+            self.assertEqual(_code(_wrap_aes, bytes(16), path), "invalid_aes_key")
             try:
                 _wrap_aes(AES_KEY, pathlib.Path(directory) / "missing-kek")
             except RegistryError as exc:
@@ -427,6 +434,31 @@ class AesWrapTest(unittest.TestCase):
         collector = _collector_dockerfile().read_text(encoding="utf-8")
         self.assertNotIn("sjv_keys", collector)
         self.assertNotIn("sjv_registry", collector)
+
+
+class MeterAesLookupGuardTest(unittest.TestCase):
+    def test_untrusted_inputs_refuse_lookup_before_sql(self):
+        class _Boom:
+            def execute(self, *args, **kwargs):
+                raise AssertionError("lookup must not query the database")
+
+        month = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+        cases = (
+            (0, month.date()),
+            (-1, month.date()),
+            (True, month.date()),
+            (1, None),
+            (1, month),
+        )
+        for raw_id, partition_month in cases:
+            with self.subTest(raw_id=raw_id, partition_month=partition_month):
+                try:
+                    lookup_meter_aes_key_enc(_Boom(), raw_id, partition_month)
+                except MeterAesLookupError as exc:
+                    self.assertEqual(exc.code, "telegram_not_found")
+                    self.assertNotIn(AES_KEY.hex(), str(exc))
+                else:
+                    self.fail("expected MeterAesLookupError")
 
 
 if __name__ == "__main__":
