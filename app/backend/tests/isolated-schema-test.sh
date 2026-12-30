@@ -1705,7 +1705,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py test_0014_historical_schema.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         if [[ "${name}" == "test_sjv_registry.py" ]]; then
@@ -1754,6 +1754,52 @@ migrate_schema() {
     show_log "${TEST_ROOT}/uint-upgrade-seed-${database}.log"
     if [[ "${seed_status}" -ne 0 ]]; then
         exit "${seed_status}"
+    fi
+    # Staged 0014 → 0041 so the historical meter_installations shape is
+    # checked before later revisions add display_name and display_order.
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0014-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0014_meter_installations
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0014-${database}.log"
+        exit "${upgrade_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/display-0014-verify-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/meter_installation_display_migration_verify.py
+    local display_0014_status=$?
+    set -e
+    show_log "${TEST_ROOT}/display-0014-verify-${database}.log"
+    if [[ "${display_0014_status}" -ne 0 ]]; then
+        exit "${display_0014_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0041-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0041_meter_installation_display
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0041-${database}.log"
+        exit "${upgrade_status}"
+    fi
+    set +e
+    run_in_test_image "${TEST_ROOT}/display-0041-verify-${database}.log" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/meter_installation_display_migration_verify.py
+    local display_0041_status=$?
+    set -e
+    show_log "${TEST_ROOT}/display-0041-verify-${database}.log"
+    if [[ "${display_0041_status}" -ne 0 ]]; then
+        exit "${display_0041_status}"
     fi
     set +e
     run_in_test_image "${TEST_ROOT}/upgrade-0007-${database}.log" \

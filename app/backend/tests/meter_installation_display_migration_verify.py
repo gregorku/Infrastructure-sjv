@@ -6,9 +6,8 @@ Intended isolated upgrade path:
 2. alembic upgrade 0041_meter_installation_display
    both columns, CHECK constraints and the open-order unique index exist
 
-This script inspects the currently applied revision. It does not migrate,
-does not use the live database of the project checkout by itself, and is
-not wired into isolated-schema-test.sh.
+This script inspects the currently applied revision. It does not migrate
+and uses the same SJV_DATABASE_URL that the isolated harness gives Alembic.
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import os
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 REV_0014 = "0014_meter_installations"
 REV_0041 = "0041_meter_installation_display"
 DISPLAY_COLUMNS = ("display_name", "display_order")
@@ -30,6 +28,13 @@ HEAD_INDEX = "uq_meter_installations_open_apartment_display_order"
 
 def fail(message):
     raise SystemExit(message)
+
+
+def database_url():
+    raw = os.environ.get("SJV_DATABASE_URL")
+    if raw is None or raw.strip() == "":
+        fail("SJV_DATABASE_URL is missing")
+    return raw.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
 def current_revision(conn):
@@ -114,7 +119,7 @@ def assert_0041_shape(conn):
 
 
 def main():
-    with psycopg.connect(URL) as conn:
+    with psycopg.connect(database_url()) as conn:
         revision = current_revision(conn)
         if revision == REV_0014:
             assert_0014_shape(conn)
