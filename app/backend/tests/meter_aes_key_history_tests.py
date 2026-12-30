@@ -18,6 +18,7 @@ import psycopg
 
 from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
 from sjv_keys.meter_key import decrypt_meter_key, load_kek
+from sjv_meter_import.errors import ImportError as MeterImportError
 from sjv_meter_import.importer import run_import
 from sjv_meter_import.keys import load_aes_keys
 from sjv_meter_import.manifest import load_manifest
@@ -656,6 +657,45 @@ def main():
             become(conn, "sjv_api")
             print("PASS overlapping documented intervals are rejected")
 
+            become(conn, None)
+            protected = conn.execute(
+                """
+                SELECT id, aes_key_enc
+                  FROM meter_aes_keys
+                 WHERE meter_id = %s AND valid_to IS NULL
+                """,
+                (meter_doc,),
+            ).fetchone()
+            if protected is None:
+                fail("open AES key is missing before trigger checks")
+            test_envelope = b"\x01" + b"\x11" * 44
+            expect_sqlstate(
+                conn,
+                None,
+                "DELETE FROM meter_aes_keys WHERE id = %s",
+                "23514",
+                (protected[0],),
+            )
+            expect_sqlstate(
+                conn,
+                None,
+                "UPDATE meter_aes_keys SET aes_key_enc = %s WHERE id = %s",
+                "23514",
+                (test_envelope, protected[0]),
+            )
+            remaining = conn.execute(
+                """
+                SELECT id, aes_key_enc
+                  FROM meter_aes_keys
+                 WHERE id = %s
+                """,
+                (protected[0],),
+            ).fetchone()
+            if remaining is None or remaining[1] != protected[1]:
+                fail("AES key trigger checks changed or removed the stored envelope")
+            become(conn, "sjv_api")
+            print("PASS AES key rows cannot be deleted or rewritten")
+
             expect_registry(
                 "invalid_aes_key_sequence",
                 rotate_meter_aes_key,
@@ -1118,8 +1158,13 @@ def main():
                         kek_path=kek,
                         login_required=False,
                     )
-                except Exception:
-                    pass
+                except MeterImportError as exc:
+                    if AES_KEY.hex() in str(exc) or AES_KEY_OTHER.hex() in str(exc) or KEK.hex() in str(exc):
+                        fail("repeated import error leaked key material")
+                    if exc.code != "installation_already_open":
+                        fail(f"expected installation_already_open, got {exc.code}")
+                else:
+                    fail("repeated import did not raise installation_already_open")
                 wrapped_after = inspect_open_key(conn, imported_id)[1]
                 if wrapped_after != wrapped_before:
                     fail("repeated import changed the stored AES key")
