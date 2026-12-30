@@ -10,6 +10,7 @@ import re
 import unittest
 
 from sjv_db.metadata import audit_logs
+from sjv_db.sql_script import sql_statements
 
 POST_0040 = (
     pathlib.Path(__file__).resolve().parent.parent
@@ -55,6 +56,44 @@ def _normalize_where(value: str) -> str:
     return " ".join(value.split())
 
 
+def _strip_sql_line_comments(sql: str) -> str:
+    """Drop `--` comments while keeping quoted SQL text."""
+    out: list[str] = []
+    i = 0
+    length = len(sql)
+    while i < length:
+        if sql[i] == "'":
+            out.append(sql[i])
+            i += 1
+            while i < length:
+                out.append(sql[i])
+                if sql[i] == "'":
+                    if i + 1 < length and sql[i + 1] == "'":
+                        out.append(sql[i + 1])
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            continue
+        if sql.startswith("--", i):
+            newline = sql.find("\n", i)
+            i = length if newline < 0 else newline
+            continue
+        out.append(sql[i])
+        i += 1
+    return "".join(out)
+
+
+def _executed_sql(source: str) -> str:
+    # sql_statements() already drops top-level `--` comments the same way
+    # Alembic executes 0040_post.sql. Remaining comments can still sit inside
+    # dollar-quoted bodies, so those are stripped before command checks.
+    return "\n".join(
+        _strip_sql_line_comments(statement) for statement in sql_statements(source)
+    )
+
+
 class AuditLogsAesIndexMetadataTest(unittest.TestCase):
     def test_metadata_defines_aes_request_id_indexes(self):
         indexes = {index.name: index for index in audit_logs.indexes}
@@ -83,8 +122,9 @@ class AuditLogsAesIndexMetadataTest(unittest.TestCase):
         self.assertIn("PERFORM pg_temp.sjv_0040_validate_aes_audit_index(", source)
         self.assertIn("'0040 preflight'", source)
         self.assertIn("'0040 verify'", source)
-        self.assertNotIn("CREATE UNIQUE INDEX IF NOT EXISTS", source)
-        self.assertNotIn("CREATE INDEX IF NOT EXISTS", source)
+        executed = _executed_sql(source)
+        self.assertNotIn("CREATE UNIQUE INDEX IF NOT EXISTS", executed)
+        self.assertNotIn("CREATE INDEX IF NOT EXISTS", executed)
         for name, action, _where in AES_INDEXES:
             self.assertIn(name, source)
             self.assertIn(f"'{action}'", source)
