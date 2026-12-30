@@ -1311,14 +1311,30 @@ create_empty_owned_database() {
     grant_isolated_database "${database}"
 }
 
-assert_template_idle() {
+template_session_count() {
     local sessions
-    require_owned_postgres
     sessions="$(
         docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 -tAc \
             "SELECT count(*) FROM pg_stat_activity WHERE datname = 'sjv_tpl' AND pid <> pg_backend_pid()"
     )"
-    sessions="$(printf '%s' "${sessions}" | tr -d '[:space:]')"
+    printf '%s' "${sessions}" | tr -d '[:space:]'
+}
+
+assert_template_idle() {
+    local sessions
+    local attempt
+    require_owned_postgres
+    # The last template check uses a short-lived psql client backend, and a
+    # just-migrated database can also start autovacuum. Both disappear on
+    # their own. Wait for that drain; never terminate sessions.
+    for attempt in $(seq 1 40); do
+        sessions="$(template_session_count)"
+        if [[ "${sessions}" == "0" ]]; then
+            return 0
+        fi
+        sleep 0.25
+    done
+    sessions="$(template_session_count)"
     if [[ "${sessions}" != "0" ]]; then
         printf '%s\n' "Template sjv_tpl session details:" >&2
         docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 -P pager=off \
