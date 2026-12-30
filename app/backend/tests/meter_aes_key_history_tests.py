@@ -870,17 +870,17 @@ def main():
                 try:
                     become(other, "sjv_api")
                     barrier.wait()
-                    results.append(
-                        rotate_meter_aes_key(
-                            other,
-                            meter_id=meter_doc,
-                            aes_key=AES_KEY,
-                            valid_from=T_AFTER,
-                            request_id=request_id,
-                            reason="rotate-conc",
-                            kek_path=kek,
-                        )
+                    key_id = rotate_meter_aes_key(
+                        other,
+                        meter_id=meter_doc,
+                        aes_key=AES_KEY,
+                        valid_from=T_AFTER,
+                        request_id=request_id,
+                        reason="rotate-conc",
+                        kek_path=kek,
                     )
+                    other.commit()
+                    results.append(key_id)
                 except RegistryError as exc:
                     errors.append(exc.code)
                 finally:
@@ -894,7 +894,7 @@ def main():
                 thread.start()
             for thread in threads:
                 thread.join()
-            if len(results) != 1 or len(errors) != 1:
+            if len(results) != 1 or errors != ["invalid_aes_key_sequence"]:
                 fail(f"concurrent rotation outcome unexpected: results={len(results)} errors={errors}")
             become(conn, None)
             open_count = conn.execute(
