@@ -319,6 +319,38 @@ class ManifestValidationTest(unittest.TestCase):
             with self.assertRaises(ImportError) as raised:
                 load_manifest(negative)
             self.assertEqual(raised.exception.code, "invalid_display_order")
+            combined_display = _write(
+                pathlib.Path(directory) / "combined-display.json",
+                {
+                    "meters": [
+                        _manifest_record(display_name="  "),
+                        _manifest_record(
+                            wmbus_id="00000002",
+                            nameplate_serial="EXAMPLE-0002",
+                            display_order=0,
+                        ),
+                    ]
+                },
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(combined_display)
+            self.assertEqual(raised.exception.code, "invalid_display_name")
+            self.assertIn("invalid_display_name", str(raised.exception))
+            self.assertIn("invalid_display_order", str(raised.exception))
+            combined_priority = _write(
+                pathlib.Path(directory) / "combined-priority.json",
+                {
+                    "meters": [
+                        _manifest_record(
+                            manufacturer_code="A1",
+                            display_name="  ",
+                        )
+                    ]
+                },
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(combined_priority)
+            self.assertEqual(raised.exception.code, "invalid_manufacturer_code")
 
     def test_prepared_97_meter_manifest_keeps_mapped_names_and_order(self):
         fixtures = pathlib.Path(__file__).resolve().parent / "fixtures"

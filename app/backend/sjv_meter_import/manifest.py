@@ -392,5 +392,9 @@ def load_manifest(path):
             raise ImportError("duplicate_nameplate_serial", "; ".join(errors))
         if "aes_key_in_manifest" in codes:
             raise ImportError("aes_key_in_manifest", "; ".join(errors))
+        if "invalid_display_name" in codes:
+            raise ImportError("invalid_display_name", "; ".join(errors))
+        if "invalid_display_order" in codes:
+            raise ImportError("invalid_display_order", "; ".join(errors))
         raise ImportError("invalid_manifest", "; ".join(errors))
     return records
