@@ -33,6 +33,57 @@ def fail(message):
     raise SystemExit(message)
 
 
+def _json_safe_scalar(value):
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return None
+
+
+def recover_install_diagnostic(result):
+    """Return only safe recover-install fields. Missing items become None."""
+
+    source = result if isinstance(result, dict) else {}
+    allowed_failed = (
+        "record",
+        "stage",
+        "state",
+        "meter_id",
+        "register_committed",
+        "install_committed",
+        "outcome_unknown",
+    )
+    allowed_recovery = (
+        "needed",
+        "state",
+        "record",
+        "meter_id",
+        "wmbus_id",
+        "nameplate_serial",
+        "instruction",
+    )
+    payload = {}
+    for key in ("ok", "mode", "phase", "error", "failed", "diagnostic", "recovery"):
+        if key not in source:
+            payload[key] = None
+            continue
+        value = source[key]
+        if key in {"failed", "recovery"}:
+            if value is None:
+                payload[key] = None
+            elif isinstance(value, dict):
+                allowed = allowed_failed if key == "failed" else allowed_recovery
+                payload[key] = {
+                    item: _json_safe_scalar(value[item])
+                    for item in allowed
+                    if item in value
+                }
+            else:
+                payload[key] = None
+            continue
+        payload[key] = _json_safe_scalar(value)
+    return payload
+
+
 def become(conn, role):
     if role is None:
         conn.execute("RESET ROLE")
@@ -378,7 +429,20 @@ def main():
                     login_required=False,
                 )
                 if not recovered.get("ok") or recovered.get("mode") != "recover-install":
-                    fail("recover-install did not complete the leftover meter")
+                    diagnostic = json.dumps(
+                        recover_install_diagnostic(recovered),
+                        ensure_ascii=True,
+                    )
+                    if (
+                        AES_KEY.hex() in diagnostic
+                        or AES_KEY.decode() in diagnostic
+                        or KEK.hex() in diagnostic
+                    ):
+                        fail("recover-install diagnostic leaked key material")
+                    fail(
+                        "recover-install did not complete the leftover meter: "
+                        + diagnostic
+                    )
                 recovered_count = conn.execute(
                     """
                     SELECT count(*)
