@@ -133,9 +133,6 @@ def _map_db_error(exc):
     return RegistryError("database_error")
 
 
-_ZERO_KEYS = frozenset({bytes(length) for length in METER_KEY_LENGTHS})
-
-
 def _wrap_aes(aes_key, kek_path):
     wrapped, _replay_mac = _wrap_aes_and_mac(aes_key, kek_path)
     return wrapped
@@ -147,8 +144,6 @@ def _wrap_aes_and_mac(aes_key, kek_path):
     if not isinstance(aes_key, (bytes, bytearray)) or len(aes_key) not in METER_KEY_LENGTHS:
         raise RegistryError("invalid_aes_key")
     key = bytes(aes_key)
-    if key in _ZERO_KEYS:
-        raise RegistryError("invalid_aes_key")
     try:
         kek = load_kek(kek_path)
         return encrypt_meter_key(kek, key), meter_aes_replay_mac(kek, key)
@@ -336,10 +331,7 @@ def _require_aes_key(aes_key):
         return None
     if not isinstance(aes_key, (bytes, bytearray)) or len(aes_key) not in METER_KEY_LENGTHS:
         raise RegistryError("invalid_aes_key")
-    key = bytes(aes_key)
-    if key in _ZERO_KEYS:
-        raise RegistryError("invalid_aes_key")
-    return key
+    return bytes(aes_key)
 
 
 def _meter_audit_after(meter_id, payload, aes_present, aes_certainty, aes_valid_from):

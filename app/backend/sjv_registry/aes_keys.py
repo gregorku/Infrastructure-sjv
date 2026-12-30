@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import psycopg
 
-from sjv_keys.meter_key import APP_KEK_PATH, METER_KEY_LENGTHS
+from sjv_keys.meter_key import APP_KEK_PATH
 from sjv_registry.audit import require_actor, require_reason, require_request_id, write_audit
 from sjv_registry.errors import RegistryError
 from sjv_registry.ops import (
@@ -18,7 +18,6 @@ from sjv_registry.ops import (
 
 ROTATE_LOCK_NAMESPACE = 83422030
 DOCUMENT_LOCK_NAMESPACE = 83422031
-_ZERO_KEYS = frozenset({bytes(length) for length in METER_KEY_LENGTHS})
 
 
 def _aes_audit_after(key_id, meter_id, valid_from, valid_to, certainty, origin):
@@ -76,7 +75,7 @@ def rotate_meter_aes_key(
     if isinstance(meter_id, bool) or not isinstance(meter_id, int) or meter_id <= 0:
         raise RegistryError("meter_not_found")
     aes_key = _require_aes_key(aes_key)
-    if aes_key is None or aes_key in _ZERO_KEYS:
+    if aes_key is None:
         raise RegistryError("invalid_aes_key")
     valid_from = _require_aware(valid_from, "invalid_aes_valid_from")
     request_id = require_request_id(request_id)

@@ -29,6 +29,7 @@ URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresq
 HEAD = "0040_meter_aes_key_history"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"
+AES_KEY_ZERO = bytes(16)
 KEK = bytes(range(32))
 PRAGUE = timezone(timedelta(hours=1))
 
@@ -475,6 +476,69 @@ def main():
                 **missing_aes,
             )
             print("PASS AES replay conflict on a different key; stored AES is unchanged")
+
+            zero_payload = register_payload(
+                base,
+                kek_path=kek,
+                request_id=f"reg-aes-zero-{base['suffix']}",
+                nameplate_serial=f"SN-AES-ZERO-{base['suffix']}",
+                wmbus_id="C1B2C3D0",
+                aes_key=AES_KEY_ZERO,
+            )
+            meter_zero_aes = register_meter(conn, **zero_payload)
+            become(conn, None)
+            meters_aes_column = conn.execute(
+                """
+                SELECT count(*)
+                  FROM information_schema.columns
+                 WHERE table_schema = 'public'
+                   AND table_name = 'meters'
+                   AND column_name = 'aes_key_enc'
+                """
+            ).fetchone()[0]
+            insert_audit = conn.execute(
+                """
+                SELECT count(*)
+                  FROM audit_logs
+                 WHERE action = 'meter.aes.insert'
+                   AND request_id = %s
+                """,
+                (zero_payload["request_id"],),
+            ).fetchone()[0]
+            become(conn, "sjv_api")
+            if meters_aes_column != 0:
+                fail("meters.aes_key_enc is still present")
+            if insert_audit != 1:
+                fail("zero AES registration did not write meter.aes.insert")
+            wrapped_zero = inspect_aes(conn, meter_zero_aes)[0]
+            if wrapped_zero is None or wrapped_zero == AES_KEY_ZERO:
+                fail("zero AES key was not stored as an envelope")
+            if decrypt_meter_key(load_kek(kek_path), wrapped_zero) != AES_KEY_ZERO:
+                fail("stored zero AES envelope did not round-trip")
+            replayed_zero = register_meter(conn, **dict(zero_payload))
+            if replayed_zero != meter_zero_aes:
+                fail("zero AES replay returned a different meter_id")
+            other_zero = dict(zero_payload)
+            other_zero["aes_key"] = AES_KEY
+            expect_registry(
+                "request_id_conflict",
+                register_meter,
+                conn,
+                **other_zero,
+            )
+            if decrypt_meter_key(load_kek(kek_path), inspect_aes(conn, meter_zero_aes)[0]) != AES_KEY_ZERO:
+                fail("conflicting replay changed the stored zero AES key")
+            expect_sqlstate(
+                conn,
+                "sjv_api",
+                """
+                INSERT INTO meter_aes_keys (meter_id, aes_key_enc, validity_certainty, validity_origin)
+                VALUES (%s, %s, 'undocumented', 'register')
+                """,
+                "42501",
+                (meter_zero_aes, wrapped_zero),
+            )
+            print("PASS zero AES128 key registers, decrypts and replays through 0040")
 
             concurrent_payload = register_payload(
                 base,

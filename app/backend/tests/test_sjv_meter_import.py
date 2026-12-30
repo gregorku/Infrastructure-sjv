@@ -325,7 +325,7 @@ class AesFileTest(unittest.TestCase):
                 load_aes_keys(path)
             self.assertEqual(raised.exception.code, "aes_keys_permissions")
 
-    def test_zero_key_requires_explicit_confirmation(self):
+    def test_zero_key_is_rejected_without_explicit_switch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = _write(
                 pathlib.Path(directory) / "aes-keys.json",
@@ -334,8 +334,21 @@ class AesFileTest(unittest.TestCase):
             with self.assertRaises(ImportError) as raised:
                 load_aes_keys(path)
             self.assertEqual(raised.exception.code, "zero_aes_key_unconfirmed")
-            loaded = load_aes_keys(path, allow_zero_aes_key=True)
-            self.assertEqual(loaded["00000001"], bytes(16))
+            self.assertNotIn(ZERO_HEX, str(raised.exception))
+
+    def test_zero_key_is_accepted_with_allow_zero_aes_key(self):
+        parser = build_parser()
+        args = parser.parse_args(
+            ["--manifest", "manifest.json", "--aes-keys", "aes-keys.json", "--allow-zero-aes-key"]
+        )
+        self.assertTrue(args.allow_zero_aes_key)
+        with tempfile.TemporaryDirectory() as directory:
+            path = _write(
+                pathlib.Path(directory) / "aes-keys.json",
+                {"keys": [{"wmbus_id": "00000001", "aes_key_hex": ZERO_HEX}]},
+            )
+            loaded = load_aes_keys(path, allow_zero_aes_key=args.allow_zero_aes_key)
+            self.assertTrue(loaded["00000001"] == bytes(16))
 
 
 class CliSafetyTest(unittest.TestCase):
@@ -345,6 +358,7 @@ class CliSafetyTest(unittest.TestCase):
         self.assertFalse(args.apply)
         self.assertFalse(args.dry_run)
         self.assertFalse(args.recover_install)
+        self.assertFalse(args.allow_zero_aes_key)
         recover = parser.parse_args(["--manifest", "manifest.json", "--recover-install"])
         self.assertTrue(recover.recover_install)
         self.assertFalse(recover.apply)

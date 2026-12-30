@@ -15,7 +15,7 @@ from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_frame
 from sjv_ingest.wmbus_frame import canonicalize_crc_valid_frame
 from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
-from sjv_keys.meter_key import decrypt_meter_key, load_kek
+from sjv_keys.meter_key import REPLAY_MAC_LENGTH, decrypt_meter_key, load_kek
 from sjv_registry.audit import json_ready, require_request_id
 from sjv_registry.errors import RegistryError
 from sjv_registry.identity import (
@@ -38,6 +38,7 @@ from sjv_registry.ops import (
     _require_numeric,
     _require_optional_numeric,
     _wrap_aes,
+    _wrap_aes_and_mac,
 )
 
 AES_KEY = b"SJVMETERKEY12345"
@@ -409,8 +410,9 @@ class AesWrapTest(unittest.TestCase):
             path.write_bytes(KEK)
             os.chmod(path, 0o600)
             self.assertEqual(_code(_wrap_aes, b"short", path), "invalid_aes_key")
-            self.assertEqual(_code(_require_aes_key, bytes(16)), "invalid_aes_key")
-            self.assertEqual(_code(_wrap_aes, bytes(16), path), "invalid_aes_key")
+            self.assertEqual(_code(_require_aes_key, b"short"), "invalid_aes_key")
+            self.assertEqual(_code(_require_aes_key, "00" * 16), "invalid_aes_key")
+            self.assertEqual(_code(_wrap_aes, bytes(15), path), "invalid_aes_key")
             try:
                 _wrap_aes(AES_KEY, pathlib.Path(directory) / "missing-kek")
             except RegistryError as exc:
@@ -421,6 +423,21 @@ class AesWrapTest(unittest.TestCase):
                 self.assertNotIn(KEK.hex(), text)
             else:
                 self.fail("expected RegistryError")
+
+    def test_zero_aes128_key_wraps_and_builds_replay_mac(self):
+        zero_key = bytes(16)
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "app-kek"
+            path.write_bytes(KEK)
+            os.chmod(path, 0o600)
+            wrapped, replay_mac = _wrap_aes_and_mac(zero_key, path)
+            self.assertIsNotNone(wrapped)
+            self.assertEqual(wrapped[0], 1)
+            self.assertEqual(len(wrapped), 45)
+            self.assertEqual(len(replay_mac), REPLAY_MAC_LENGTH)
+            self.assertTrue(wrapped != zero_key)
+            self.assertTrue(decrypt_meter_key(load_kek(path), wrapped) == zero_key)
+            self.assertTrue(_require_aes_key(zero_key) == zero_key)
 
     def test_registry_sources_do_not_embed_kek_or_decrypt_by_default(self):
         sources = "\n".join(
