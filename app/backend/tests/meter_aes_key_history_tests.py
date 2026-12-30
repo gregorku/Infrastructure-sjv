@@ -1116,7 +1116,7 @@ def main():
                           "medium": "cold_water",
                           "apartment_id": %s,
                           "installed_at": "2026-02-01T00:00:00+01:00",
-                          "initial_value": "0",
+                          "initial_value": 0,
                           "reason": "import-aes-hist",
                           "display_name": "studená voda",
                           "display_order": 1
