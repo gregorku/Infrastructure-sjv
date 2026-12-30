@@ -32,8 +32,10 @@ def fail(message):
 
 
 def expect_lookup(code, function, *args, **kwargs):
+    conn = args[0]
     try:
-        function(*args, **kwargs)
+        with conn.transaction():
+            function(*args, **kwargs)
     except MeterAesLookupError as exc:
         if exc.code != code:
             fail(f"expected lookup {code}, got {exc.code}")
