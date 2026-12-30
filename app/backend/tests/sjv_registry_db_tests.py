@@ -1359,7 +1359,9 @@ def main():
                 fail("explicit replacement change was not stored on the new installation")
             if (
                 change_audit is None
-                or change_audit[0].get("old_display_name") != "topení 1"
+                or change_audit[0] is not None
+                or not isinstance(change_audit[1], dict)
+                or change_audit[1].get("old_display_name") != "topení 1"
                 or change_audit[1].get("new_display_name") != "topení 2"
                 or change_audit[1].get("new_display_order") != 9
             ):
@@ -1554,7 +1556,9 @@ def main():
                 fail("replacement did not store the explicitly supplied display values")
             if (
                 hist_audit is None
-                or hist_audit[0].get("old_display_name") is not None
+                or hist_audit[0] is not None
+                or not isinstance(hist_audit[1], dict)
+                or hist_audit[1].get("old_display_name") is not None
                 or hist_audit[1].get("new_display_name") != "studená voda"
                 or hist_audit[1].get("new_display_order") != 4
             ):
