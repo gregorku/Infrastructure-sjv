@@ -1298,7 +1298,9 @@ create_empty_owned_database() {
     local database="$1"
     assert_safe_db_name "${database}"
     if [[ "${database}" != "sjv_repeat" && "${database}" != "sjv_tpl" \
-        && "${database}" != "sjv_t_aes_mig" && "${database}" != "sjv_t_aes_mig_r" ]]; then
+        && "${database}" != "sjv_t_aes_mig" && "${database}" != "sjv_t_aes_mig_r" \
+        && "${database}" != "sjv_t_aes_idx_ok" && "${database}" != "sjv_t_aes_idx_gap" \
+        && "${database}" != "sjv_t_aes_idx_bad" ]]; then
         printf '%s\n' "Refusing to create unexpected empty database '${database}'." >&2
         exit 1
     fi
@@ -1705,7 +1707,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py test_0014_historical_schema.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py test_0014_historical_schema.py test_audit_logs_aes_indexes.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         if [[ "${name}" == "test_sjv_registry.py" ]]; then
@@ -1905,6 +1907,134 @@ migrate_aes_history_upgrade() {
     fi
     remove_url_file "${urlfile}"
     printf '%s\n' "PASS AES history upgrade path on database ${database}"
+}
+
+run_aes_audit_index_command() {
+    local database="$1"
+    local command="$2"
+    local logfile="$3"
+    local urlfile="${TEST_ROOT}/url-${database}"
+    write_url "${database}" "${urlfile}"
+    set +e
+    run_in_test_image "${logfile}" \
+        --url-file "${urlfile}" \
+        -- \
+        python tests/meter_aes_audit_index_upgrade_verify.py "${command}"
+    local status=$?
+    set -e
+    show_log "${logfile}"
+    if [[ "${status}" -ne 0 ]]; then
+        remove_url_file "${urlfile}"
+        exit "${status}"
+    fi
+}
+
+verify_aes_audit_index_scenarios() {
+    local urlfile
+    local upgrade_status
+
+    create_empty_owned_database "sjv_t_aes_idx_ok"
+    urlfile="${TEST_ROOT}/url-sjv_t_aes_idx_ok"
+    write_url "sjv_t_aes_idx_ok" "${urlfile}"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0039-sjv_t_aes_idx_ok.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0039_install_initial_lock_all
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0039-sjv_t_aes_idx_ok.log"
+        exit "${upgrade_status}"
+    fi
+    run_aes_audit_index_command "sjv_t_aes_idx_ok" "prepare-exist" \
+        "${TEST_ROOT}/aes-idx-ok-prepare.log"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_ok.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0040_meter_aes_key_history
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_ok.log"
+        exit "${upgrade_status}"
+    fi
+    run_aes_audit_index_command "sjv_t_aes_idx_ok" "verify-present-ok" \
+        "${TEST_ROOT}/aes-idx-ok-verify.log"
+    remove_url_file "${urlfile}"
+    printf '%s\n' "PASS AES audit indexes kept when already present"
+
+    create_empty_owned_database "sjv_t_aes_idx_gap"
+    urlfile="${TEST_ROOT}/url-sjv_t_aes_idx_gap"
+    write_url "sjv_t_aes_idx_gap" "${urlfile}"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0039-sjv_t_aes_idx_gap.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0039_install_initial_lock_all
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0039-sjv_t_aes_idx_gap.log"
+        exit "${upgrade_status}"
+    fi
+    run_aes_audit_index_command "sjv_t_aes_idx_gap" "prepare-missing" \
+        "${TEST_ROOT}/aes-idx-gap-prepare.log"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_gap.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0040_meter_aes_key_history
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_gap.log"
+        exit "${upgrade_status}"
+    fi
+    run_aes_audit_index_command "sjv_t_aes_idx_gap" "verify-present-gap" \
+        "${TEST_ROOT}/aes-idx-gap-verify.log"
+    remove_url_file "${urlfile}"
+    printf '%s\n' "PASS AES audit indexes created when missing"
+
+    create_empty_owned_database "sjv_t_aes_idx_bad"
+    urlfile="${TEST_ROOT}/url-sjv_t_aes_idx_bad"
+    write_url "sjv_t_aes_idx_bad" "${urlfile}"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0039-sjv_t_aes_idx_bad.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0039_install_initial_lock_all
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -ne 0 ]]; then
+        show_log "${TEST_ROOT}/upgrade-0039-sjv_t_aes_idx_bad.log"
+        exit "${upgrade_status}"
+    fi
+    run_aes_audit_index_command "sjv_t_aes_idx_bad" "prepare-wrong" \
+        "${TEST_ROOT}/aes-idx-bad-prepare.log"
+    set +e
+    run_in_test_image "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_bad.log" \
+        --url-file "${urlfile}" \
+        -- \
+        alembic -c alembic.ini upgrade 0040_meter_aes_key_history
+    upgrade_status=$?
+    set -e
+    if [[ "${upgrade_status}" -eq 0 ]]; then
+        printf '%s\n' "0040 accepted AES audit indexes with a non-default operator class." >&2
+        show_log "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_bad.log"
+        exit 1
+    fi
+    if ! grep -q 'does not match the approved AES request_id definition' \
+        "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_bad.log"; then
+        printf '%s\n' "0040 failed for a reason other than the AES audit index definition." >&2
+        show_log "${TEST_ROOT}/upgrade-0040-sjv_t_aes_idx_bad.log"
+        exit 1
+    fi
+    run_aes_audit_index_command "sjv_t_aes_idx_bad" "verify-rejected" \
+        "${TEST_ROOT}/aes-idx-bad-verify.log"
+    remove_url_file "${urlfile}"
+    printf '%s\n' "PASS AES audit indexes rejected when the definition is wrong"
 }
 
 prepare_template_database() {
@@ -2115,6 +2245,7 @@ run_integration_branch ""
 
 create_empty_owned_database "sjv_t_aes_mig"
 migrate_aes_history_upgrade "sjv_t_aes_mig"
+verify_aes_audit_index_scenarios
 
 create_empty_owned_database "sjv_repeat"
 migrate_schema sjv_repeat

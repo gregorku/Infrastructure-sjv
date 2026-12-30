@@ -812,17 +812,872 @@ GRANT SELECT (
     decode_status
 ) ON TABLE public.raw_telegrams TO sjv_worker;
 
-CREATE UNIQUE INDEX uq_audit_logs_meter_aes_insert_request_id
-    ON public.audit_logs (request_id)
-    WHERE action = 'meter.aes.insert'
-      AND request_id IS NOT NULL;
-CREATE UNIQUE INDEX uq_audit_logs_meter_aes_rotate_request_id
-    ON public.audit_logs (request_id)
-    WHERE action = 'meter.aes.rotate'
-      AND request_id IS NOT NULL;
-CREATE UNIQUE INDEX uq_audit_logs_meter_aes_document_request_id
-    ON public.audit_logs (request_id)
-    WHERE action = 'meter.aes.document_validity'
-      AND request_id IS NOT NULL;
+-- Dual path for the AES unique indexes:
+--   historical 0039: indexes are absent, create them;
+--   fresh 0024 metadata: indexes already exist, accept them only on exact match.
+-- Do not use CREATE INDEX IF NOT EXISTS. A same-name object is never enough.
+-- The approved definition is the default B-tree unique index on request_id
+-- with indoption 0, the column collation, and the AES partial predicate.
+-- Predicate match uses canonical partial indexes, as in 0033. Reversed AND
+-- order is accepted. Any other definition fails closed.
+
+DO $canon_origin_gate$
+BEGIN
+    IF to_regclass('pg_temp.sjv_0040_pred_canon') IS NOT NULL
+       OR to_regclass('pg_temp.sjv_0040_pred_canon_fwd_meter_aes_insert') IS NOT NULL
+       OR to_regclass('pg_temp.sjv_0040_pred_canon_rev_meter_aes_insert') IS NOT NULL
+       OR to_regclass('pg_temp.sjv_0040_pred_canon_fwd_meter_aes_rotate') IS NOT NULL
+       OR to_regclass('pg_temp.sjv_0040_pred_canon_rev_meter_aes_rotate') IS NOT NULL
+       OR to_regclass('pg_temp.sjv_0040_pred_canon_fwd_meter_aes_document_validity') IS NOT NULL
+       OR to_regclass('pg_temp.sjv_0040_pred_canon_rev_meter_aes_document_validity') IS NOT NULL THEN
+        RAISE EXCEPTION
+            '0040 preflight: canonical helper objects already exist before validation';
+    END IF;
+END
+$canon_origin_gate$;
+
+CREATE FUNCTION pg_temp.sjv_0040_validate_aes_audit_index(
+    p_stage text,
+    p_index_name text,
+    p_action text
+)
+RETURNS void
+LANGUAGE plpgsql
+SET search_path = pg_catalog, public, pg_temp
+AS $validate$
+DECLARE
+    table_oid oid;
+    index_oid oid;
+    index_schema name;
+    index_relkind "char";
+    table_schema name;
+    table_name name;
+    indrelid oid;
+    indisunique boolean;
+    indisprimary boolean;
+    indisexclusion boolean;
+    indimmediate boolean;
+    indnullsnotdistinct boolean;
+    indisvalid boolean;
+    indisready boolean;
+    indislive boolean;
+    indnkeyatts smallint;
+    indnatts smallint;
+    indexprs pg_node_tree;
+    indpred pg_node_tree;
+    indkey int2vector;
+    indclass oidvector;
+    indcollation oidvector;
+    indoption int2vector;
+    amname name;
+    request_id_attnum smallint;
+    request_id_typid oid;
+    request_id_attcollation oid;
+    action_attnum smallint;
+    resolved_typid oid;
+    type_kind "char";
+    type_base oid;
+    btree_amoid oid;
+    default_opclass_count integer;
+    expected_opclass_oid oid;
+    expected_opcname name;
+    expected_opcintype oid;
+    expected_opcdefault boolean;
+    expected_opcfamily name;
+    expected_opclass_am name;
+    actual_opclass_oid oid;
+    actual_opcname name;
+    actual_opcintype oid;
+    actual_opcdefault boolean;
+    actual_opcfamily name;
+    actual_opclass_am name;
+    actual_indcollation oid;
+    actual_indoption smallint;
+    action_typid oid;
+    action_typmod integer;
+    action_attcollation oid;
+    request_id_typmod integer;
+    action_type text;
+    request_id_type text;
+    action_collation text;
+    request_id_collation text;
+    action_def text;
+    request_id_def text;
+    actual_pred text;
+    approved_pred_fwd text;
+    approved_pred_rev text;
+    canon_fwd_name text;
+    canon_rev_name text;
+    canon_oid oid;
+    failed text := '';
+BEGIN
+    IF p_index_name IS NULL OR p_action IS NULL THEN
+        RAISE EXCEPTION '%: AES audit index name or action is missing', p_stage;
+    END IF;
+    IF NOT (
+        (p_index_name = 'uq_audit_logs_meter_aes_insert_request_id'
+            AND p_action = 'meter.aes.insert')
+        OR (p_index_name = 'uq_audit_logs_meter_aes_rotate_request_id'
+            AND p_action = 'meter.aes.rotate')
+        OR (p_index_name = 'uq_audit_logs_meter_aes_document_request_id'
+            AND p_action = 'meter.aes.document_validity')
+    ) THEN
+        RAISE EXCEPTION
+            '%: unexpected AES audit index identity (name=%, action=%)',
+            p_stage,
+            p_index_name,
+            p_action;
+    END IF;
+
+    table_oid := to_regclass('public.audit_logs');
+    IF table_oid IS NULL THEN
+        RAISE EXCEPTION '%: public.audit_logs is missing', p_stage;
+    END IF;
+
+    SELECT
+        index_class.oid,
+        index_ns.nspname,
+        index_class.relkind
+      INTO index_oid, index_schema, index_relkind
+      FROM pg_class AS index_class
+      JOIN pg_namespace AS index_ns ON index_ns.oid = index_class.relnamespace
+     WHERE index_ns.nspname = 'public'
+       AND index_class.relname = p_index_name;
+
+    IF index_oid IS NULL THEN
+        RAISE EXCEPTION
+            '%: index public.% is missing',
+            p_stage,
+            p_index_name;
+    END IF;
+
+    SELECT
+        table_ns.nspname,
+        table_class.relname,
+        index_data.indrelid,
+        index_data.indisunique,
+        index_data.indisprimary,
+        index_data.indisexclusion,
+        index_data.indimmediate,
+        index_data.indnullsnotdistinct,
+        index_data.indisvalid,
+        index_data.indisready,
+        index_data.indislive,
+        index_data.indnkeyatts,
+        index_data.indnatts,
+        index_data.indexprs,
+        index_data.indpred,
+        index_data.indkey,
+        index_data.indclass,
+        index_data.indcollation,
+        index_data.indoption,
+        access_method.amname
+      INTO
+        table_schema,
+        table_name,
+        indrelid,
+        indisunique,
+        indisprimary,
+        indisexclusion,
+        indimmediate,
+        indnullsnotdistinct,
+        indisvalid,
+        indisready,
+        indislive,
+        indnkeyatts,
+        indnatts,
+        indexprs,
+        indpred,
+        indkey,
+        indclass,
+        indcollation,
+        indoption,
+        amname
+      FROM pg_class AS index_class
+      LEFT JOIN pg_index AS index_data ON index_data.indexrelid = index_class.oid
+      LEFT JOIN pg_class AS table_class ON table_class.oid = index_data.indrelid
+      LEFT JOIN pg_namespace AS table_ns ON table_ns.oid = table_class.relnamespace
+      LEFT JOIN pg_am AS access_method ON access_method.oid = index_class.relam
+     WHERE index_class.oid = index_oid;
+
+    SELECT
+        attribute_data.attnum,
+        attribute_data.atttypid,
+        attribute_data.attcollation
+      INTO request_id_attnum, request_id_typid, request_id_attcollation
+      FROM pg_attribute AS attribute_data
+     WHERE attribute_data.attrelid = table_oid
+       AND attribute_data.attname = 'request_id'
+       AND attribute_data.attnum > 0
+       AND NOT attribute_data.attisdropped;
+
+    SELECT attribute_data.attnum
+      INTO action_attnum
+      FROM pg_attribute AS attribute_data
+     WHERE attribute_data.attrelid = table_oid
+       AND attribute_data.attname = 'action'
+       AND attribute_data.attnum > 0
+       AND NOT attribute_data.attisdropped;
+
+    SELECT access_method.oid
+      INTO btree_amoid
+      FROM pg_am AS access_method
+     WHERE access_method.amname = 'btree';
+
+    resolved_typid := request_id_typid;
+    WHILE resolved_typid IS NOT NULL LOOP
+        SELECT type_data.typtype, type_data.typbasetype
+          INTO type_kind, type_base
+          FROM pg_type AS type_data
+         WHERE type_data.oid = resolved_typid;
+        IF NOT FOUND OR type_kind IS DISTINCT FROM 'd' THEN
+            EXIT;
+        END IF;
+        IF type_base IS NULL OR type_base = resolved_typid THEN
+            resolved_typid := NULL;
+            EXIT;
+        END IF;
+        resolved_typid := type_base;
+    END LOOP;
+
+    SELECT count(*)
+      INTO default_opclass_count
+      FROM pg_opclass AS opclass
+      JOIN pg_am AS access_method ON access_method.oid = opclass.opcmethod
+     WHERE access_method.amname = 'btree'
+       AND opclass.opcdefault
+       AND opclass.opcintype = resolved_typid;
+
+    IF default_opclass_count = 1 THEN
+        SELECT
+            opclass.oid,
+            opclass.opcname,
+            opclass.opcintype,
+            opclass.opcdefault,
+            opfamily.opfname,
+            access_method.amname
+          INTO
+            expected_opclass_oid,
+            expected_opcname,
+            expected_opcintype,
+            expected_opcdefault,
+            expected_opcfamily,
+            expected_opclass_am
+          FROM pg_opclass AS opclass
+          JOIN pg_am AS access_method ON access_method.oid = opclass.opcmethod
+          JOIN pg_opfamily AS opfamily ON opfamily.oid = opclass.opcfamily
+         WHERE access_method.amname = 'btree'
+           AND opclass.opcdefault
+           AND opclass.opcintype = resolved_typid;
+    END IF;
+
+    IF indclass IS NOT NULL THEN
+        actual_opclass_oid := indclass[0];
+        SELECT
+            opclass.opcname,
+            opclass.opcintype,
+            opclass.opcdefault,
+            opfamily.opfname,
+            access_method.amname
+          INTO
+            actual_opcname,
+            actual_opcintype,
+            actual_opcdefault,
+            actual_opcfamily,
+            actual_opclass_am
+          FROM pg_opclass AS opclass
+          JOIN pg_am AS access_method ON access_method.oid = opclass.opcmethod
+          JOIN pg_opfamily AS opfamily ON opfamily.oid = opclass.opcfamily
+         WHERE opclass.oid = actual_opclass_oid;
+    END IF;
+
+    IF indcollation IS NOT NULL THEN
+        actual_indcollation := indcollation[0];
+    END IF;
+    IF indoption IS NOT NULL THEN
+        actual_indoption := indoption[0];
+    END IF;
+
+    IF index_schema IS DISTINCT FROM 'public' THEN
+        failed := failed || ' schema';
+    END IF;
+    IF index_relkind IS DISTINCT FROM 'i' THEN
+        failed := failed || ' relkind';
+    END IF;
+    IF table_schema IS DISTINCT FROM 'public'
+       OR table_name IS DISTINCT FROM 'audit_logs'
+       OR indrelid IS DISTINCT FROM table_oid THEN
+        failed := failed || ' table';
+    END IF;
+    IF indisunique IS DISTINCT FROM true THEN
+        failed := failed || ' indisunique';
+    END IF;
+    IF indisprimary IS DISTINCT FROM false THEN
+        failed := failed || ' indisprimary';
+    END IF;
+    IF indisexclusion IS DISTINCT FROM false THEN
+        failed := failed || ' indisexclusion';
+    END IF;
+    IF indimmediate IS DISTINCT FROM true THEN
+        failed := failed || ' indimmediate';
+    END IF;
+    IF indnullsnotdistinct IS DISTINCT FROM false THEN
+        failed := failed || ' indnullsnotdistinct';
+    END IF;
+    IF amname IS DISTINCT FROM 'btree' THEN
+        failed := failed || ' amname';
+    END IF;
+    IF indnkeyatts IS DISTINCT FROM 1 THEN
+        failed := failed || ' indnkeyatts';
+    END IF;
+    IF indnatts IS DISTINCT FROM 1 THEN
+        failed := failed || ' indnatts';
+    END IF;
+    IF indisvalid IS DISTINCT FROM true THEN
+        failed := failed || ' indisvalid';
+    END IF;
+    IF indisready IS DISTINCT FROM true THEN
+        failed := failed || ' indisready';
+    END IF;
+    IF indislive IS DISTINCT FROM true THEN
+        failed := failed || ' indislive';
+    END IF;
+    IF indexprs IS NOT NULL THEN
+        failed := failed || ' indexprs';
+    END IF;
+    IF request_id_attnum IS NULL THEN
+        failed := failed || ' request_id_attnum';
+    END IF;
+    IF action_attnum IS NULL THEN
+        failed := failed || ' action_attnum';
+    END IF;
+    IF indkey IS NULL
+       OR request_id_attnum IS NULL
+       OR indkey[0] IS DISTINCT FROM request_id_attnum THEN
+        failed := failed || ' indkey';
+    END IF;
+    IF indpred IS NULL THEN
+        failed := failed || ' indpred';
+    END IF;
+    IF btree_amoid IS NULL THEN
+        failed := failed || ' btree_am';
+    END IF;
+    IF request_id_typid IS NULL OR resolved_typid IS NULL THEN
+        failed := failed || ' request_id_type';
+    END IF;
+    IF default_opclass_count IS DISTINCT FROM 1
+       OR expected_opclass_oid IS NULL
+       OR expected_opcdefault IS DISTINCT FROM true
+       OR expected_opclass_am IS DISTINCT FROM 'btree'
+       OR expected_opcintype IS DISTINCT FROM resolved_typid THEN
+        failed := failed || ' default_opclass';
+    END IF;
+    IF indclass IS NULL
+       OR actual_opclass_oid IS NULL
+       OR actual_opclass_oid IS DISTINCT FROM expected_opclass_oid
+       OR actual_opcname IS NULL
+       OR actual_opcdefault IS DISTINCT FROM true
+       OR actual_opclass_am IS DISTINCT FROM 'btree'
+       OR actual_opcintype IS DISTINCT FROM resolved_typid THEN
+        failed := failed || ' indclass';
+    END IF;
+    IF indcollation IS NULL
+       OR request_id_attcollation IS NULL
+       OR actual_indcollation IS DISTINCT FROM request_id_attcollation THEN
+        failed := failed || ' indcollation';
+    END IF;
+    IF indoption IS NULL
+       OR actual_indoption IS DISTINCT FROM 0 THEN
+        failed := failed || ' indoption';
+    END IF;
+
+    IF failed <> '' THEN
+        RAISE EXCEPTION
+            '%: index % does not match the approved AES request_id definition (failed:%; unique=%, primary=%, exclusion=%, immediate=%, nullsnotdistinct=%, am=%, nkeyatts=%, natts=%, valid=%, ready=%, live=%, indexprs_null=%, indkey0=%, request_id_attnum=%, expected_opclass=%, actual_opclass=%, expected_collation=%, actual_collation=%, expected_indoption=0, actual_indoption=%)',
+            p_stage,
+            p_index_name,
+            failed,
+            indisunique,
+            indisprimary,
+            indisexclusion,
+            indimmediate,
+            indnullsnotdistinct,
+            amname,
+            indnkeyatts,
+            indnatts,
+            indisvalid,
+            indisready,
+            indislive,
+            indexprs IS NULL,
+            CASE WHEN indkey IS NULL THEN NULL ELSE indkey[0] END,
+            request_id_attnum,
+            expected_opcname,
+            actual_opcname,
+            request_id_attcollation,
+            actual_indcollation,
+            actual_indoption;
+    END IF;
+
+    SELECT
+        attribute_data.atttypid,
+        attribute_data.atttypmod,
+        attribute_data.attcollation,
+        format_type(attribute_data.atttypid, attribute_data.atttypmod),
+        CASE
+            WHEN attribute_data.attcollation = 0 THEN NULL
+            ELSE quote_ident(collation_ns.nspname) || '.' || quote_ident(collation_data.collname)
+        END
+      INTO action_typid, action_typmod, action_attcollation, action_type, action_collation
+      FROM pg_attribute AS attribute_data
+      LEFT JOIN pg_collation AS collation_data
+        ON collation_data.oid = attribute_data.attcollation
+      LEFT JOIN pg_namespace AS collation_ns
+        ON collation_ns.oid = collation_data.collnamespace
+     WHERE attribute_data.attrelid = table_oid
+       AND attribute_data.attnum = action_attnum;
+
+    SELECT
+        attribute_data.atttypmod,
+        format_type(attribute_data.atttypid, attribute_data.atttypmod),
+        CASE
+            WHEN attribute_data.attcollation = 0 THEN NULL
+            ELSE quote_ident(collation_ns.nspname) || '.' || quote_ident(collation_data.collname)
+        END
+      INTO request_id_typmod, request_id_type, request_id_collation
+      FROM pg_attribute AS attribute_data
+      LEFT JOIN pg_collation AS collation_data
+        ON collation_data.oid = attribute_data.attcollation
+      LEFT JOIN pg_namespace AS collation_ns
+        ON collation_ns.oid = collation_data.collnamespace
+     WHERE attribute_data.attrelid = table_oid
+       AND attribute_data.attnum = request_id_attnum;
+
+    IF action_type IS NULL OR request_id_type IS NULL THEN
+        RAISE EXCEPTION
+            '%: public.audit_logs is missing action or request_id type information',
+            p_stage;
+    END IF;
+
+    action_def := action_type;
+    IF action_collation IS NOT NULL THEN
+        action_def := action_def || ' COLLATE ' || action_collation;
+    END IF;
+    request_id_def := request_id_type;
+    IF request_id_collation IS NOT NULL THEN
+        request_id_def := request_id_def || ' COLLATE ' || request_id_collation;
+    END IF;
+
+    canon_oid := to_regclass('pg_temp.sjv_0040_pred_canon');
+    IF canon_oid IS NULL THEN
+        EXECUTE format(
+            'CREATE TEMP TABLE sjv_0040_pred_canon (action %s, request_id %s) ON COMMIT DROP',
+            action_def,
+            request_id_def
+        );
+        canon_oid := to_regclass('pg_temp.sjv_0040_pred_canon');
+    END IF;
+    IF canon_oid IS NULL THEN
+        RAISE EXCEPTION '%: canonical predicate table could not be created', p_stage;
+    END IF;
+
+    DECLARE
+        canon_relkind "char";
+        canon_persistence "char";
+        canon_namespace oid;
+        canon_column_count integer;
+        canon_action_name name;
+        canon_action_typid oid;
+        canon_action_typmod integer;
+        canon_action_collation oid;
+        canon_request_name name;
+        canon_request_typid oid;
+        canon_request_typmod integer;
+        canon_request_collation oid;
+        canon_request_attnum smallint;
+        canon_index_name text;
+        canon_index_oid oid;
+        canon_index_relkind "char";
+        canon_index_namespace oid;
+        canon_indrelid oid;
+        canon_indisunique boolean;
+        canon_indisprimary boolean;
+        canon_indisexclusion boolean;
+        canon_indimmediate boolean;
+        canon_indnullsnotdistinct boolean;
+        canon_indisvalid boolean;
+        canon_indisready boolean;
+        canon_indislive boolean;
+        canon_indnkeyatts smallint;
+        canon_indnatts smallint;
+        canon_indexprs pg_node_tree;
+        canon_indpred pg_node_tree;
+        canon_indkey int2vector;
+        canon_indclass oidvector;
+        canon_indcollation oidvector;
+        canon_indoption int2vector;
+        canon_amname name;
+        canon_opclass_oid oid;
+        canon_opcdefault boolean;
+        canon_opcintype oid;
+        canon_opclass_am name;
+        canon_pred text;
+        canon_failed text;
+    BEGIN
+        SELECT
+            canon_class.relkind,
+            canon_class.relpersistence,
+            canon_class.relnamespace
+          INTO canon_relkind, canon_persistence, canon_namespace
+          FROM pg_class AS canon_class
+         WHERE canon_class.oid = canon_oid;
+
+        SELECT count(*)
+          INTO canon_column_count
+          FROM pg_attribute AS attribute_data
+         WHERE attribute_data.attrelid = canon_oid
+           AND attribute_data.attnum > 0
+           AND NOT attribute_data.attisdropped;
+
+        SELECT
+            attribute_data.attname,
+            attribute_data.atttypid,
+            attribute_data.atttypmod,
+            attribute_data.attcollation
+          INTO
+            canon_action_name,
+            canon_action_typid,
+            canon_action_typmod,
+            canon_action_collation
+          FROM pg_attribute AS attribute_data
+         WHERE attribute_data.attrelid = canon_oid
+           AND attribute_data.attnum = 1
+           AND NOT attribute_data.attisdropped;
+
+        SELECT
+            attribute_data.attnum,
+            attribute_data.attname,
+            attribute_data.atttypid,
+            attribute_data.atttypmod,
+            attribute_data.attcollation
+          INTO
+            canon_request_attnum,
+            canon_request_name,
+            canon_request_typid,
+            canon_request_typmod,
+            canon_request_collation
+          FROM pg_attribute AS attribute_data
+         WHERE attribute_data.attrelid = canon_oid
+           AND attribute_data.attnum = 2
+           AND NOT attribute_data.attisdropped;
+
+        IF canon_relkind IS DISTINCT FROM 'r'
+           OR canon_persistence IS DISTINCT FROM 't'
+           OR canon_namespace IS DISTINCT FROM pg_my_temp_schema()
+           OR canon_column_count IS DISTINCT FROM 2
+           OR canon_action_name IS DISTINCT FROM 'action'
+           OR canon_action_typid IS DISTINCT FROM action_typid
+           OR canon_action_typmod IS DISTINCT FROM action_typmod
+           OR canon_action_collation IS DISTINCT FROM action_attcollation
+           OR canon_request_name IS DISTINCT FROM 'request_id'
+           OR canon_request_typid IS DISTINCT FROM request_id_typid
+           OR canon_request_typmod IS DISTINCT FROM request_id_typmod
+           OR canon_request_collation IS DISTINCT FROM request_id_attcollation
+           OR canon_request_attnum IS DISTINCT FROM 2 THEN
+            RAISE EXCEPTION
+                '%: canonical table pg_temp.sjv_0040_pred_canon does not match the approved definition',
+                p_stage;
+        END IF;
+
+        canon_fwd_name := 'sjv_0040_pred_canon_fwd_' || replace(p_action, '.', '_');
+        canon_rev_name := 'sjv_0040_pred_canon_rev_' || replace(p_action, '.', '_');
+
+        IF to_regclass('pg_temp.' || canon_fwd_name) IS NULL THEN
+            EXECUTE format(
+                'CREATE UNIQUE INDEX %I
+                    ON pg_temp.sjv_0040_pred_canon (request_id)
+                    WHERE action = %L
+                      AND request_id IS NOT NULL',
+                canon_fwd_name,
+                p_action
+            );
+        END IF;
+        IF to_regclass('pg_temp.' || canon_rev_name) IS NULL THEN
+            EXECUTE format(
+                'CREATE UNIQUE INDEX %I
+                    ON pg_temp.sjv_0040_pred_canon (request_id)
+                    WHERE request_id IS NOT NULL
+                      AND action = %L',
+                canon_rev_name,
+                p_action
+            );
+        END IF;
+
+        FOREACH canon_index_name IN ARRAY ARRAY[canon_fwd_name, canon_rev_name]
+        LOOP
+            canon_index_oid := to_regclass('pg_temp.' || canon_index_name);
+            IF canon_index_oid IS NULL THEN
+                RAISE EXCEPTION
+                    '%: canonical index pg_temp.% is missing',
+                    p_stage,
+                    canon_index_name;
+            END IF;
+
+            SELECT
+                canon_class.relkind,
+                canon_class.relnamespace,
+                canon_index.indrelid,
+                canon_index.indisunique,
+                canon_index.indisprimary,
+                canon_index.indisexclusion,
+                canon_index.indimmediate,
+                canon_index.indnullsnotdistinct,
+                canon_index.indisvalid,
+                canon_index.indisready,
+                canon_index.indislive,
+                canon_index.indnkeyatts,
+                canon_index.indnatts,
+                canon_index.indexprs,
+                canon_index.indpred,
+                canon_index.indkey,
+                canon_index.indclass,
+                canon_index.indcollation,
+                canon_index.indoption,
+                access_method.amname
+              INTO
+                canon_index_relkind,
+                canon_index_namespace,
+                canon_indrelid,
+                canon_indisunique,
+                canon_indisprimary,
+                canon_indisexclusion,
+                canon_indimmediate,
+                canon_indnullsnotdistinct,
+                canon_indisvalid,
+                canon_indisready,
+                canon_indislive,
+                canon_indnkeyatts,
+                canon_indnatts,
+                canon_indexprs,
+                canon_indpred,
+                canon_indkey,
+                canon_indclass,
+                canon_indcollation,
+                canon_indoption,
+                canon_amname
+              FROM pg_class AS canon_class
+              LEFT JOIN pg_index AS canon_index
+                ON canon_index.indexrelid = canon_class.oid
+              LEFT JOIN pg_am AS access_method
+                ON access_method.oid = canon_class.relam
+             WHERE canon_class.oid = canon_index_oid;
+
+            canon_opclass_oid := NULL;
+            canon_opcdefault := NULL;
+            canon_opcintype := NULL;
+            canon_opclass_am := NULL;
+            IF canon_indclass IS NOT NULL THEN
+                canon_opclass_oid := canon_indclass[0];
+                SELECT
+                    opclass.opcdefault,
+                    opclass.opcintype,
+                    access_method.amname
+                  INTO
+                    canon_opcdefault,
+                    canon_opcintype,
+                    canon_opclass_am
+                  FROM pg_opclass AS opclass
+                  JOIN pg_am AS access_method
+                    ON access_method.oid = opclass.opcmethod
+                 WHERE opclass.oid = canon_opclass_oid;
+            END IF;
+
+            canon_pred := NULL;
+            IF canon_indpred IS NOT NULL THEN
+                canon_pred := pg_get_expr(canon_indpred, canon_oid, false);
+            END IF;
+
+            canon_failed := '';
+            IF canon_index_relkind IS DISTINCT FROM 'i' THEN
+                canon_failed := canon_failed || ' relkind';
+            END IF;
+            IF canon_index_namespace IS DISTINCT FROM pg_my_temp_schema() THEN
+                canon_failed := canon_failed || ' schema';
+            END IF;
+            IF canon_indrelid IS DISTINCT FROM canon_oid THEN
+                canon_failed := canon_failed || ' table';
+            END IF;
+            IF canon_indisunique IS DISTINCT FROM true THEN
+                canon_failed := canon_failed || ' indisunique';
+            END IF;
+            IF canon_indisprimary IS DISTINCT FROM false THEN
+                canon_failed := canon_failed || ' indisprimary';
+            END IF;
+            IF canon_indisexclusion IS DISTINCT FROM false THEN
+                canon_failed := canon_failed || ' indisexclusion';
+            END IF;
+            IF canon_indimmediate IS DISTINCT FROM true THEN
+                canon_failed := canon_failed || ' indimmediate';
+            END IF;
+            IF canon_indnullsnotdistinct IS DISTINCT FROM false THEN
+                canon_failed := canon_failed || ' indnullsnotdistinct';
+            END IF;
+            IF canon_amname IS DISTINCT FROM 'btree' THEN
+                canon_failed := canon_failed || ' amname';
+            END IF;
+            IF canon_indnkeyatts IS DISTINCT FROM 1
+               OR canon_indnatts IS DISTINCT FROM 1 THEN
+                canon_failed := canon_failed || ' attrs';
+            END IF;
+            IF canon_indisvalid IS DISTINCT FROM true
+               OR canon_indisready IS DISTINCT FROM true
+               OR canon_indislive IS DISTINCT FROM true THEN
+                canon_failed := canon_failed || ' state';
+            END IF;
+            IF canon_indexprs IS NOT NULL THEN
+                canon_failed := canon_failed || ' indexprs';
+            END IF;
+            IF canon_indkey IS NULL
+               OR canon_indkey[0] IS DISTINCT FROM canon_request_attnum THEN
+                canon_failed := canon_failed || ' indkey';
+            END IF;
+            IF canon_opclass_oid IS DISTINCT FROM expected_opclass_oid
+               OR canon_opcdefault IS DISTINCT FROM true
+               OR canon_opclass_am IS DISTINCT FROM 'btree'
+               OR canon_opcintype IS DISTINCT FROM resolved_typid THEN
+                canon_failed := canon_failed || ' indclass';
+            END IF;
+            IF canon_indcollation IS NULL
+               OR canon_indcollation[0] IS DISTINCT FROM canon_request_collation THEN
+                canon_failed := canon_failed || ' indcollation';
+            END IF;
+            IF canon_indoption IS NULL
+               OR canon_indoption[0] IS DISTINCT FROM 0 THEN
+                canon_failed := canon_failed || ' indoption';
+            END IF;
+            IF canon_indpred IS NULL OR canon_pred IS NULL THEN
+                canon_failed := canon_failed || ' indpred';
+            END IF;
+
+            IF canon_failed <> '' THEN
+                RAISE EXCEPTION
+                    '%: canonical index pg_temp.% does not match the approved definition (failed:%)',
+                    p_stage,
+                    canon_index_name,
+                    canon_failed;
+            END IF;
+
+            IF canon_index_name = canon_fwd_name THEN
+                approved_pred_fwd := canon_pred;
+            ELSE
+                approved_pred_rev := canon_pred;
+            END IF;
+        END LOOP;
+    END;
+
+    IF approved_pred_fwd IS NULL
+       OR approved_pred_rev IS NULL
+       OR approved_pred_fwd IS NOT DISTINCT FROM approved_pred_rev THEN
+        RAISE EXCEPTION
+            '%: canonical predicates are missing or not distinct (fwd=%, rev=%)',
+            p_stage,
+            approved_pred_fwd,
+            approved_pred_rev;
+    END IF;
+
+    actual_pred := pg_get_expr(indpred, table_oid, false);
+
+    IF actual_pred IS NULL
+       OR (
+            actual_pred IS DISTINCT FROM approved_pred_fwd
+            AND actual_pred IS DISTINCT FROM approved_pred_rev
+          ) THEN
+        RAISE EXCEPTION
+            '%: index % predicate does not match action = % AND request_id IS NOT NULL (actual=%, approved_fwd=%, approved_rev=%)',
+            p_stage,
+            p_index_name,
+            quote_literal(p_action),
+            actual_pred,
+            approved_pred_fwd,
+            approved_pred_rev;
+    END IF;
+END
+$validate$;
+
+DO $index_ensure$
+DECLARE
+    spec record;
+    index_oid oid;
+BEGIN
+    IF to_regclass('public.audit_logs') IS NULL THEN
+        RAISE EXCEPTION '0040 preflight: public.audit_logs is missing';
+    END IF;
+
+    FOR spec IN
+        SELECT *
+          FROM (
+            VALUES
+                ('uq_audit_logs_meter_aes_insert_request_id', 'meter.aes.insert'),
+                ('uq_audit_logs_meter_aes_rotate_request_id', 'meter.aes.rotate'),
+                ('uq_audit_logs_meter_aes_document_request_id', 'meter.aes.document_validity')
+          ) AS approved(index_name, action)
+    LOOP
+        SELECT index_class.oid
+          INTO index_oid
+          FROM pg_class AS index_class
+          JOIN pg_namespace AS index_ns ON index_ns.oid = index_class.relnamespace
+         WHERE index_ns.nspname = 'public'
+           AND index_class.relname = spec.index_name;
+
+        IF index_oid IS NOT NULL THEN
+            PERFORM pg_temp.sjv_0040_validate_aes_audit_index(
+                '0040 preflight',
+                spec.index_name,
+                spec.action
+            );
+        ELSIF spec.index_name = 'uq_audit_logs_meter_aes_insert_request_id' THEN
+            CREATE UNIQUE INDEX uq_audit_logs_meter_aes_insert_request_id
+                ON public.audit_logs (request_id)
+                WHERE action = 'meter.aes.insert'
+                  AND request_id IS NOT NULL;
+        ELSIF spec.index_name = 'uq_audit_logs_meter_aes_rotate_request_id' THEN
+            CREATE UNIQUE INDEX uq_audit_logs_meter_aes_rotate_request_id
+                ON public.audit_logs (request_id)
+                WHERE action = 'meter.aes.rotate'
+                  AND request_id IS NOT NULL;
+        ELSIF spec.index_name = 'uq_audit_logs_meter_aes_document_request_id' THEN
+            CREATE UNIQUE INDEX uq_audit_logs_meter_aes_document_request_id
+                ON public.audit_logs (request_id)
+                WHERE action = 'meter.aes.document_validity'
+                  AND request_id IS NOT NULL;
+        ELSE
+            RAISE EXCEPTION
+                '0040 preflight: unexpected AES audit index name %',
+                spec.index_name;
+        END IF;
+    END LOOP;
+END
+$index_ensure$;
+
+DO $index_verify$
+BEGIN
+    PERFORM pg_temp.sjv_0040_validate_aes_audit_index(
+        '0040 verify',
+        'uq_audit_logs_meter_aes_insert_request_id',
+        'meter.aes.insert'
+    );
+    PERFORM pg_temp.sjv_0040_validate_aes_audit_index(
+        '0040 verify',
+        'uq_audit_logs_meter_aes_rotate_request_id',
+        'meter.aes.rotate'
+    );
+    PERFORM pg_temp.sjv_0040_validate_aes_audit_index(
+        '0040 verify',
+        'uq_audit_logs_meter_aes_document_request_id',
+        'meter.aes.document_validity'
+    );
+END
+$index_verify$;
+
+DROP FUNCTION pg_temp.sjv_0040_validate_aes_audit_index(text, text, text);
 
 RESET ROLE;

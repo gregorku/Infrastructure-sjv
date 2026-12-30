@@ -1418,6 +1418,30 @@ audit_logs = Table(
             "action = 'meter.register' AND request_id IS NOT NULL"
         ),
     ),
+    Index(
+        "uq_audit_logs_meter_aes_insert_request_id",
+        "request_id",
+        unique=True,
+        postgresql_where=text(
+            "action = 'meter.aes.insert' AND request_id IS NOT NULL"
+        ),
+    ),
+    Index(
+        "uq_audit_logs_meter_aes_rotate_request_id",
+        "request_id",
+        unique=True,
+        postgresql_where=text(
+            "action = 'meter.aes.rotate' AND request_id IS NOT NULL"
+        ),
+    ),
+    Index(
+        "uq_audit_logs_meter_aes_document_request_id",
+        "request_id",
+        unique=True,
+        postgresql_where=text(
+            "action = 'meter.aes.document_validity' AND request_id IS NOT NULL"
+        ),
+    ),
 )
 
 # id is the SHA-256 of the session token; the token itself is never stored.
