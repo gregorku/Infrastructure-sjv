@@ -14,8 +14,8 @@ from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
 from sjv_ingest.evaluator import evaluate_item
 from sjv_ingest.service import accept
-from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from wmbus_crc_ref import format_b_frame_with_crc
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
 HEAD = "0041_meter_installation_display"
@@ -42,8 +42,7 @@ def format_b_frame(wmbus_hex, *, acc=0x11, payload=b"\x10\x20"):
         + payload
     )
     data = bytes([len(after_l) + 2]) + after_l
-    crc = crc16_en13757(data[1:])
-    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+    return format_b_frame_with_crc(data)
 
 
 def bootstrap(conn, sql, params=None):

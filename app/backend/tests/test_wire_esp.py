@@ -91,6 +91,14 @@ class WireEspParseTest(unittest.TestCase):
         self.assertIs(item.frame.crc_included, True)
         self.assertEqual(item.frame.rssi, -81)
 
+    def test_fmt_t1_is_preserved_on_the_wire_frame(self):
+        raw = _payload(_valid_body(items=[_item(fmt="T1")]))
+        parsed = parse_esp_telegrams_payload(raw, received_at=RECEIVED)
+        item = parsed.items[0]
+        self.assertEqual(item.frame.frame_format, "T1")
+        self.assertEqual(item.original, FRAME_BYTES)
+        self.assertEqual(item.frame.original, FRAME_BYTES)
+
     def test_hex_to_bytes_preserves_payload_for_accept_input(self):
         raw = _payload(_valid_body())
         parsed = parse_esp_telegrams_payload(raw, received_at=RECEIVED)

@@ -169,6 +169,22 @@ bajty uložené v payloadu. Při chybě VPS vytvoří výsledek `crc_error` (neb
 `invalid`, pokud chyba není CRC), podle [data-ingestion.md](data-ingestion.md).
 Nový formát CRC ani nové pole se nepřidávají.
 
+`fmt` z přijímače může nést rádiový režim. `T1` není linkový formát.
+Telegramy T1 používají linkový formát A. Server proto před CRC mapuje `T1`
+na interní A. Toto mapování je ověřené na LilyGO telegramu z 31. 12. 2026.
+Neznámý `fmt` se na A nepřevádí. Původní bajty rámce ani wire `fmt` se při
+tomto mapování nemění.
+
+CRC-16 je EN 13757-4 (polynom `0x3D65`, init `0x0000`, XOR `0xFFFF`,
+MSB-first). CRC bajty jdou vyšším bajtem napřed. Ověřený formát A: první
+blok 10 datových bajtů + 2 CRC, další bloky až 16 datových bajtů + 2 CRC,
+poslední blok může být kratší. Krátký formát B do 128 bajtů má jedno CRC.
+Dlouhý formát B není provozně podporován, dokud nebude nezávisle ověřen;
+takový rámec server odmítne fail-closed a nekanonizuje ho.
+Kanonizace ukládá `normalizer_version = wmbus-canonical-v2`. Verze v1
+zbavovala formát A CRC po 16 datových bajtech v každém bloku. Deduplikace
+porovnává `frame_hash`, denní keeper verzi neukládá.
+
 Z rámce se podle pravidel v [data-ingestion.md](data-ingestion.md#deduplikace-raw-telegramů)
 určí M-field a A-field ID. Canonical `meter_key` má přesně 6 bajtů:
 normalizované M-field (2 B little-endian po smazání bitu 15) + A-field ID

@@ -2,13 +2,19 @@
 
 Preserves original frame bytes for storage decisions elsewhere. This module
 only verifies and reports; it does not invent a new wire format.
-CRC-16 per EN 13757-4 (poly 0x3D65, init 0, xor 0xFFFF, refin/refout).
+CRC-16 per EN 13757-4: poly 0x3D65, init 0x0000, final XOR 0xFFFF,
+MSB-first with left shift. CRC bytes on the wire are big-endian.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+
+_POLY = 0x3D65
+_FORMAT_A_FIRST_DATA = 10
+_FORMAT_A_NEXT_DATA = 16
+_FORMAT_B_SINGLE_CRC_MAX = 128
 
 
 class CrcVerdict(str, Enum):
@@ -33,17 +39,37 @@ def crc16_en13757(data: bytes) -> int:
     """CRC-16 used by Wireless M-Bus (EN 13757-4)."""
     crc = 0x0000
     for byte in data:
-        crc ^= byte
+        crc ^= byte << 8
         for _ in range(8):
-            if crc & 0x0001:
-                crc = (crc >> 1) ^ 0x3D65
+            if crc & 0x8000:
+                crc = ((crc << 1) ^ _POLY) & 0xFFFF
             else:
-                crc >>= 1
+                crc = (crc << 1) & 0xFFFF
     return crc ^ 0xFFFF
 
 
-def _crc_bytes_le(value: int) -> bytes:
-    return bytes((value & 0xFF, (value >> 8) & 0xFF))
+def _crc_bytes_be(value: int) -> bytes:
+    return bytes(((value >> 8) & 0xFF, value & 0xFF))
+
+
+def _crc_matches(data: bytes, stored: bytes) -> bool:
+    return len(stored) == 2 and stored == _crc_bytes_be(crc16_en13757(data))
+
+
+def link_frame_format(frame_format: str | None) -> str | None:
+    """Map a wire ``fmt`` onto the link-layer CRC format.
+
+    ``T1`` is a radio mode whose telegrams use link format A. ``A`` and ``B``
+    pass through. Unknown values stay unsupported; they are not treated as A.
+    """
+    if not frame_format:
+        return None
+    fmt = frame_format.upper()
+    if fmt == "T1":
+        return "A"
+    if fmt in {"A", "B"}:
+        return fmt
+    return None
 
 
 def verify_wmbus_crc(
@@ -62,7 +88,7 @@ def verify_wmbus_crc(
     if crc_included is not True:
         return CrcCheckResult(CrcVerdict.SKIP_NO_CRC_MARK)
 
-    fmt = (frame_format or "").upper()
+    fmt = link_frame_format(frame_format)
     if fmt == "A":
         return _verify_format_a(frame)
     if fmt == "B":
@@ -71,38 +97,43 @@ def verify_wmbus_crc(
 
 
 def _verify_format_a(frame: bytes) -> CrcCheckResult:
-    """Format A: CRC-16 after each 16-byte block (last block may be shorter)."""
-    if len(frame) < 10:
+    """Format A: first block 10 data + 2 CRC, later blocks up to 16 data + 2 CRC."""
+    if len(frame) < _FORMAT_A_FIRST_DATA + 2:
         return CrcCheckResult(CrcVerdict.FRAME_TOO_SHORT)
     pos = 0
     length = len(frame)
+    first = True
     while pos < length:
         remaining = length - pos
         if remaining <= 2:
             return CrcCheckResult(CrcVerdict.FAIL)
-        block_data_len = min(16, remaining - 2)
-        if block_data_len <= 0:
+        max_data = _FORMAT_A_FIRST_DATA if first else _FORMAT_A_NEXT_DATA
+        if first and remaining < max_data + 2:
+            return CrcCheckResult(CrcVerdict.FAIL)
+        block_data_len = max_data if remaining > max_data + 2 else remaining - 2
+        if block_data_len <= 0 or (first and block_data_len != _FORMAT_A_FIRST_DATA):
             return CrcCheckResult(CrcVerdict.FAIL)
         data = frame[pos : pos + block_data_len]
         stored = frame[pos + block_data_len : pos + block_data_len + 2]
-        if len(stored) != 2:
-            return CrcCheckResult(CrcVerdict.FAIL)
-        if stored != _crc_bytes_le(crc16_en13757(data)):
+        if not _crc_matches(data, stored):
             return CrcCheckResult(CrcVerdict.FAIL)
         pos += block_data_len + 2
+        first = False
     return CrcCheckResult(CrcVerdict.OK)
 
 
 def _verify_format_b(frame: bytes) -> CrcCheckResult:
-    """Format B: one CRC-16 over bytes from C-field through last data byte."""
-    if len(frame) < 4:
+    """Short Format B: one CRC over the frame including the L-field.
+
+    Only frames up to 128 bytes are accepted. Longer Format B frames stay
+    fail-closed until the long-frame CRC split is independently verified.
+    """
+    length = len(frame)
+    if length < 12:
         return CrcCheckResult(CrcVerdict.FRAME_TOO_SHORT)
-    data, stored = frame[:-2], frame[-2:]
-    # Cover from C field (index 1) through end of data (exclude L at 0).
-    if len(data) < 2:
-        return CrcCheckResult(CrcVerdict.FRAME_TOO_SHORT)
-    calc = crc16_en13757(data[1:])
-    if stored != _crc_bytes_le(calc):
+    if length > _FORMAT_B_SINGLE_CRC_MAX:
+        return CrcCheckResult(CrcVerdict.FAIL)
+    if not _crc_matches(frame[:-2], frame[-2:]):
         return CrcCheckResult(CrcVerdict.FAIL)
     return CrcCheckResult(CrcVerdict.OK)
 

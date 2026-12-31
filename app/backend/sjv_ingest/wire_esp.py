@@ -200,6 +200,8 @@ def _parse_item(index: int, entry, envelope_tx: SourceTime) -> Item:
 
     frame_bytes = _optional_hex_frame(entry.get("frame"), f"items[{index}].frame")
     rssi = _optional_int(entry.get("rssi"), f"items[{index}].rssi")
+    # Keep the received ``fmt`` as sent. Radio mode ``T1`` is mapped to link
+    # format A only later, immediately before CRC validation.
     fmt = _optional_nonblank_str(entry.get("fmt"), f"items[{index}].fmt")
     crc = _optional_bool(entry.get("crc"), f"items[{index}].crc")
 

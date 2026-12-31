@@ -39,8 +39,8 @@ from sjv_ingest.recovery import recover_month
 from sjv_ingest.restore import load_envelope
 from sjv_ingest.auth_resolve import AuthResolveError, InactiveDeviceError, UnknownDeviceError
 from sjv_ingest.wire_esp import WireParseError
-from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from wmbus_crc_ref import format_b_frame_with_crc
 
 HEAD = "0041_meter_installation_display"
 ISOLATED_HOST_PREFIX = "sjv-alembic-pg-"
@@ -554,8 +554,7 @@ def format_b_frame(wmbus_hex, *, acc=0x11, payload=b"\x10\x20"):
         + payload
     )
     data = bytes([len(after_l) + 2]) + after_l
-    crc = crc16_en13757(data[1:])
-    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+    return format_b_frame_with_crc(data)
 
 
 def header_only_frame(wmbus_hex):

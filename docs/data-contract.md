@@ -60,7 +60,7 @@ Bajty a popisky rámce **bez** dekódování.
 | Pole | Typ | Význam |
 | --- | --- | --- |
 | `original` | `bytes \| None` | původní binární rámec |
-| `frame_format` | `str \| None` | označení formátu (wire: `fmt`) |
+| `frame_format` | `str \| None` | označení z wire `fmt`; může být rádiový režim `T1` i linkový formát `A`/`B`. `T1` se pro CRC mapuje na interní A |
 | `crc_included` | `bool \| None` | zda rámec obsahuje CRC (wire: `crc`) |
 | `rssi` | `int \| None` | rádiové RSSI |
 
@@ -166,7 +166,7 @@ Trusted identita a `proof_basis` se z JSON **neberou**.
 | `age_ms` | volitelné | uint64 | `age_ms` |
 | `frame` | volitelné | even-length ASCII hex → `bytes` **beze změny** (CRC se neořezává) | `Frame.original` a `Item.original` |
 | `rssi` | volitelné | `int` | `Frame.rssi` |
-| `fmt` | volitelné | neprázdný `str` | `Frame.frame_format` |
+| `fmt` | volitelné | neprázdný `str` | `Frame.frame_format`; parser hodnotu nemění. `T1` je rádiový režim, ne linkový formát. CRC a kanonizace mapují `T1` na interní formát A. `A` je ověřený linkový formát. Krátký `B` do 128 bajtů používá jedno CRC. Dlouhý formát B není provozně podporován, dokud nebude nezávisle ověřen. Neznámá hodnota se na A nepřevádí. |
 | `crc` | volitelné | `bool` | `Frame.crc_included` |
 
 Každá položka dostane `message_kind = raw_wmbus`, `msg_key_namespace = None`, `identifier_proven = False`, `proof_basis = None` (až trusted vrstva).
@@ -189,7 +189,7 @@ Cílový hardware dle [receiver-implementation.md](receiver-implementation.md) /
 | LTE (T-A7670E) záložní uplink ke **stejnému** MQTT/TLS | modul zprovozněn (report); failover kód v repo ne |
 | ESP **neobsahuje** AES klíče měřidel a telegramy **nedekóduje/nedešifruje** | závazné rozhodnutí |
 | Zachytit a předat **původní binární** wM-Bus telegram (kompletní délka/obsah) | wire `frame` hex→bytes v parseru; T3S3 publikace s CRC (report); server ingest runtime ne |
-| Formát rámce + informace o CRC | wire `fmt` / `crc`; T3S3 zachovává CRC (report) |
+| Formát rámce + informace o CRC | wire `fmt` / `crc`; T3S3 zachovává CRC (report). `fmt=T1` je rádiový režim; server ho pro CRC čte jako interní linkový formát A. Ověřený formát A: první blok 10 dat + 2 CRC, další až 16 dat + 2 CRC, CRC bajty big-endian. Krátký formát B do 128 bajtů má jedno CRC. Dlouhý formát B není provozně podporován, dokud nebude nezávisle ověřen. Kanonizace zapisuje `normalizer_version = wmbus-canonical-v2` |
 | Časové údaje příjmu (`rx`, `tx`, `age_ms`) | wire + trusted cesta; firmware fronta dle docs |
 | RSSI a dostupná rádiová metadata | wire `rssi`; závisí na přijímači |
 | Identita přijímacího zařízení | MQTT autentizace + `device_code` v topicu |

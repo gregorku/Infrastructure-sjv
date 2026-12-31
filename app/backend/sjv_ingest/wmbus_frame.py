@@ -9,11 +9,14 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
-from sjv_ingest.wmbus_crc import may_create_raw_telegram
+from sjv_ingest.wmbus_crc import link_frame_format, may_create_raw_telegram
 from sjv_ingest.wmbus_dll import extract_wmbus_dll_identity, meter_key_from_frame
 
-NORMALIZER_VERSION = "wmbus-canonical-v1"
+NORMALIZER_VERSION = "wmbus-canonical-v2"
 _LONG_HEADER_CI = frozenset({0x72, 0x5B, 0x7C})
+_FORMAT_A_FIRST_DATA = 10
+_FORMAT_A_NEXT_DATA = 16
+_FORMAT_B_SINGLE_CRC_MAX = 128
 
 
 @dataclass(frozen=True)
@@ -47,7 +50,9 @@ def canonicalize_crc_valid_frame(
     identity = extract_wmbus_dll_identity(frame)
     if identity is None:
         return None
-    fmt = frame_format.upper()
+    fmt = link_frame_format(frame_format)
+    if fmt is None:
+        return None
     canonical = _strip_crc(frame, fmt)
     if canonical is None or len(canonical) < 10:
         return None
@@ -74,26 +79,38 @@ def canonicalize_crc_valid_frame(
 
 def _strip_crc(frame: bytes, frame_format: str) -> bytes | None:
     if frame_format == "B":
-        if len(frame) < 4:
-            return None
-        body = bytearray(frame[:-2])
-        body[0] = len(body) - 1
-        return bytes(body)
+        return _strip_format_b(frame)
     if frame_format != "A":
         return None
     chunks: list[bytes] = []
     pos = 0
     length = len(frame)
+    first = True
     while pos < length:
         remaining = length - pos
         if remaining <= 2:
             return None
-        block_data_len = min(16, remaining - 2)
-        if block_data_len <= 0:
+        max_data = _FORMAT_A_FIRST_DATA if first else _FORMAT_A_NEXT_DATA
+        if first and remaining < max_data + 2:
+            return None
+        block_data_len = max_data if remaining > max_data + 2 else remaining - 2
+        if block_data_len <= 0 or (first and block_data_len != _FORMAT_A_FIRST_DATA):
             return None
         chunks.append(frame[pos : pos + block_data_len])
         pos += block_data_len + 2
+        first = False
     body = bytearray(b"".join(chunks))
+    if not body:
+        return None
+    body[0] = len(body) - 1
+    return bytes(body)
+
+
+def _strip_format_b(frame: bytes) -> bytes | None:
+    length = len(frame)
+    if length < 12 or length > _FORMAT_B_SINGLE_CRC_MAX:
+        return None
+    body = bytearray(frame[:-2])
     if not body:
         return None
     body[0] = len(body) - 1

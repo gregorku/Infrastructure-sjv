@@ -11,8 +11,8 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_frame
+from wmbus_crc_ref import format_b_frame_with_crc
 from sjv_ingest.wmbus_frame import canonicalize_crc_valid_frame
 from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
 from sjv_keys.meter_key import REPLAY_MAC_LENGTH, decrypt_meter_key, load_kek
@@ -135,8 +135,7 @@ def _format_b_frame(manufacturer_code, wmbus_id, *, soft=False):
     ident = bytes.fromhex(wmbus_id)[::-1]
     after_l = bytes([0x44]) + manufacturer + ident + bytes([0x01, 0x07, 0x78, 0x11])
     data = bytes([len(after_l) + 2]) + after_l
-    crc = crc16_en13757(data[1:])
-    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+    return format_b_frame_with_crc(data)
 
 
 def _code(function, *args, **kwargs):

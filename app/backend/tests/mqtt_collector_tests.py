@@ -38,8 +38,8 @@ from sjv_ingest.meter_ingress_filter import (
 )
 from sjv_ingest.mqtt_rejection import mqtt_delivery_sha256, previous_utc_month, utc_partition_month
 from sjv_ingest.wire_esp import WireParseError
-from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from wmbus_crc_ref import format_b_frame_with_crc
 
 HEAD = "0041_meter_installation_display"
 ISOLATED_DB_PREFIX = "sjv-mqtt-pg-"
@@ -153,8 +153,7 @@ def format_b_frame(wmbus_hex, payload=DEFAULT_B_PAYLOAD):
         + bytes(payload)
     )
     data = bytes([len(after_l) + 2]) + after_l
-    crc = crc16_en13757(data[1:])
-    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+    return format_b_frame_with_crc(data)
 
 
 def e3_unique_payload(seq):

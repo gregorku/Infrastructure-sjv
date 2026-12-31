@@ -507,11 +507,21 @@ Platí, i když konkrétní datagram, topic nebo JSON ACRIOS ještě nejsou zná
 
 ### Normalizace rámce (verzovaná, `normalizer_version`)
 
-1. Hex se převede na bajty. Podle `fmt` a `crc` se ověří a odstraní CRC bloky formátu A nebo B. Při chybném CRC dostane příjem stav `crc_error` a telegram nevznikne.
-2. Rámec se převede na kanonickou podobu bez CRC s přepočítaným L-polem.
+Aktuální verze je `wmbus-canonical-v2`. `raw_telegrams.normalizer_version` ji ukládá při zápisu. HCA zápis kopíruje stejnou hodnotu z telegramu. Deduplikace porovnává `(meter_key, access_number, frame_hash)` a verzi do klíče nedává. Denní keeper `raw_telegram_daily` ukládá kanonický rámec a `frame_hash` z aktuální kanonizace; sloupec verze nemá. `wmbus-canonical-v1` zbavoval formát A CRC po blocích 16 datových bajtů. `wmbus-canonical-v2` u formátu A odstraňuje CRC prvního bloku po 10 datech a dalších bloků až po 16 datech a mapuje `T1` na A. Databázová migrace k této změně verze není potřeba: sloupec je volný text.
+
+1. Hex se převede na bajty. Podle `fmt` a `crc` se ověří a odstraní CRC bloky. Při chybném CRC dostane příjem stav `crc_error` a telegram nevznikne. CRC-invalidní telegram nevytvoří `raw_telegrams` ani `decode_queue`. Application ACK posílá `invalid`.
+2. Rámec se převede na kanonickou podobu bez CRC s přepočítaným L-polem. Původní přijaté bajty zůstanou beze změny.
 3. Načte se M-field a A-field ID. Přijaté A-field ID jsou 4 bajty `frame[4:8]` v pořadí rámce. Kanonické `wmbus_id` je těch čtyř bajtů v opačném pořadí, zapsané jako 8 lowercase hex znaků. Příklad: `70 68 78 04` → `04786870`. Z kanonické identity vznikne `meter_key` o přesně 6 bajtech: normalizované M-field (2 B little-endian po smazání bitu 15 maskou `0x7FFF`) + kanonické A-field ID (4 B). Verze a typ z A-field zůstávají metadata a do `meter_key` nevstupují. Ingress, TX1 i TX2 používají totéž kanonické `wmbus_id`. Původní bajty telegramu se nemění. Načte se také CI pole. Z krátké nebo dlouhé hlavičky transportní vrstvy se vezme ACC a uloží se do sloupce `access_number`. Režim šifrování se uloží vedle něj.
 4. `frame_hash = sha256(kanonický rámec)`. Šifrovaný telegram se porovnává podle šifrovaného obsahu. Retransmise stejného telegramu je bitově shodná.
 5. Rámce s extended link layer nebo značkami opakovače se zpracují podle pravidel ověřených na skutečných telegramech. U neznámé struktury se použije hash celého rámce. To může zanechat duplicitní telegram, ale nikdy nesloučí dva různé.
+
+Rádiový režim a linkový formát se nesmějí zaměnit. `T1` je rádiový režim Wireless M-Bus. Přijímač ho posílá v wire poli `fmt`. Pro CRC a kanonizaci se `T1` před kontrolou CRC mapuje na interní linkový formát A. Toto mapování je ověřené na skutečném LilyGO telegramu T1 z 31. 12. 2026. `A` a `B` zůstávají označení linkového formátu. Neznámá hodnota `fmt` se na A nepřevádí a skončí fail-closed. Do databázového výčtu `frame_format` denního keeperu `T1` nevstupuje; keeper ukládá interní A nebo B. Wire parser původní `fmt` nemění.
+
+CRC-16 odpovídá EN 13757-4: polynom `0x3D65`, počáteční hodnota `0x0000`, závěrečný XOR `0xFFFF`, výpočet MSB-first s levým posunem. Dva CRC bajty v rámci jsou big-endian, tedy vyšší bajt první. Kontrolní vektor ASCII `123456789` dává `0xC2B7`. Stejný algoritmus platí pro formát A i B.
+
+Ověřená pravidla formátu A: první blok má 10 datových bajtů (L, C, M, A) a 2 CRC bajty. Další bloky mají až 16 datových bajtů a 2 CRC bajty. Poslední datový blok může být kratší. Chybějící CRC nebo neúplný blok znamená neplatný rámec. L-pole formátu A počítá následující uživatelské bajty bez CRC. Tato pravidla dokládá EN 13757-4 příloha C.1 a skutečný 127bajtový LilyGO telegram z 31. 12. 2026 s osmi platnými CRC bloky 10+16+16+16+16+16+16+5. Kanonizace formátu A odstraní CRC z každého bloku a nastaví L na délku výsledného rámce minus 1.
+
+Krátký formát B do 128 bajtů má ověřené CRC podle EN 13757-4 přílohy C.3: jedno CRC na konci rámce, pokrytí včetně L-pole, CRC bajty `7A C5` v publikovaném příkladu. Dlouhý formát B o délce 131–256 bajtů není provozně podporován, dokud nebude nezávisle ověřen. Takový rámec i délky 129 a 130 bajtů skončí fail-closed a nekanonizují se.
 
 ### Okno W
 

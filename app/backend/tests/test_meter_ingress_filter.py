@@ -22,8 +22,8 @@ from sjv_ingest.meter_ingress_filter import (
 )
 from sjv_ingest.contract import Envelope, Frame, Item
 from sjv_ingest.telegram_persist import persist_evaluated_telegram
-from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code, extract_wmbus_dll_identity
+from wmbus_crc_ref import format_b_frame_with_crc
 
 
 def _wire_id(canonical_hex8: str) -> bytes:
@@ -47,8 +47,7 @@ def _format_b_frame(manufacturer_code: str, canonical_hex8: str) -> bytes:
         + bytes([0x01, 0x07, 0x78, 0x11, 0x10, 0x20])
     )
     data = bytes([len(after_l) + 2]) + after_l
-    crc = crc16_en13757(data[1:])
-    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
+    return format_b_frame_with_crc(data)
 
 
 class MeterIngressFilterTests(unittest.TestCase):
