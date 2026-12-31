@@ -190,7 +190,8 @@ test "$(date -u +%Y)" = "${epoch_year}" \
         BRANCH=master \
         CHANGES= \
         COMMIT_HASH="${WMBUSMETERS_COMMIT}"
-    version_line="$(./build/wmbusmeters --help | head -n 1)"
+    help_output="$(./build/wmbusmeters --help)"
+    version_line="${help_output%%$'\n'*}"
     test "${version_line}" = "wmbusmeters version: ${WMBUSMETERS_VERSION}" \
         || die "built binary reported '${version_line}'"
     version_report="$(./build/wmbusmeters --version)"
