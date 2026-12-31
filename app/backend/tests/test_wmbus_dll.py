@@ -5,6 +5,8 @@ import unittest
 from sjv_ingest.wmbus_dll import (
     METER_KEY_LENGTH,
     build_meter_key,
+    canonical_a_field_id_bytes,
+    canonical_wmbus_id_from_a_field,
     decode_manufacturer_field,
     decode_manufacturer_id,
     encode_manufacturer_code,
@@ -72,7 +74,39 @@ class WmbusDllTests(unittest.TestCase):
         self.assertIsNotNone(identity)
         assert identity is not None
         self.assertEqual(identity.manufacturer_code, "TST")
-        self.assertEqual(identity.wmbus_id, "98670804")
+        self.assertEqual(identity.wmbus_id, "04086798")
+        self.assertEqual(frame[4:8], bytes.fromhex("98670804"))
+
+    def test_apator_wire_id_70687804_canonicalizes_to_04786870(self):
+        # Documented MQTT telegram prefix: 6E 44 01 06 70 68 78 04
+        frame = bytes.fromhex("6E44010670687804")
+        identity = extract_wmbus_dll_identity(frame)
+        self.assertIsNotNone(identity)
+        assert identity is not None
+        self.assertEqual(identity.manufacturer_code, "APA")
+        self.assertEqual(identity.wmbus_id, "04786870")
+        self.assertEqual(canonical_wmbus_id_from_a_field(bytes.fromhex("70687804")), "04786870")
+        self.assertEqual(
+            meter_key_from_frame(frame),
+            meter_key_from_manufacturer("APA", "04786870"),
+        )
+        self.assertEqual(frame[4:8], bytes.fromhex("70687804"))
+
+    def test_sontex_uses_the_same_a_field_canonicalization(self):
+        canonical_id = "21771940"
+        wire_id = bytes.fromhex(canonical_id)[::-1]
+        frame = bytes([0x0F, 0x44]) + encode_manufacturer_code("SON") + wire_id
+        identity = extract_wmbus_dll_identity(frame)
+        self.assertIsNotNone(identity)
+        assert identity is not None
+        self.assertEqual(identity.manufacturer_code, "SON")
+        self.assertEqual(identity.wmbus_id, canonical_id)
+        self.assertEqual(canonical_a_field_id_bytes(wire_id), bytes.fromhex(canonical_id))
+        self.assertEqual(
+            meter_key_from_frame(frame),
+            meter_key_from_manufacturer("SON", canonical_id),
+        )
+        self.assertEqual(frame[4:8], wire_id)
 
     def test_extract_rejects_short_or_invalid_m(self):
         self.assertIsNone(extract_wmbus_dll_identity(None))
@@ -93,7 +127,7 @@ class WmbusDllTests(unittest.TestCase):
         assert hard_id is not None and soft_id is not None
         self.assertEqual(hard_id.manufacturer_code, "CEN")
         self.assertEqual(soft_id.manufacturer_code, "CEN")
-        self.assertEqual(hard_id.wmbus_id, "78563412")
+        self.assertEqual(hard_id.wmbus_id, "12345678")
         self.assertEqual(soft_id.wmbus_id, hard_id.wmbus_id)
         # Soft flag must not rewrite A-field bytes.
         self.assertEqual(soft_frame[4:8], hard_frame[4:8])
@@ -121,16 +155,18 @@ class WmbusDllTests(unittest.TestCase):
         self.assertEqual(len(apator), METER_KEY_LENGTH)
 
     def test_meter_key_from_soft_address_frame_matches_hard_identity(self):
-        wid = bytes.fromhex("21771940")
+        canonical_id = "21771940"
+        wid = bytes.fromhex(canonical_id)[::-1]
         hard_frame = bytes([0x0F, 0x44]) + encode_manufacturer_code("SON") + wid
         soft_frame = bytes([0x0F, 0x44]) + _soft_m_field("SON") + wid
         hard_key = meter_key_from_frame(hard_frame)
         soft_key = meter_key_from_frame(soft_frame)
-        self.assertEqual(hard_key, meter_key_from_manufacturer("SON", "21771940"))
+        self.assertEqual(hard_key, meter_key_from_manufacturer("SON", canonical_id))
         self.assertEqual(soft_key, hard_key)
         self.assertEqual(len(soft_key), 6)
-        # Canonical identity keeps the original A-field bytes.
+        # Frame bytes stay in received A-field order.
         self.assertEqual(soft_frame[4:8], wid)
+        self.assertEqual(extract_wmbus_dll_identity(soft_frame).wmbus_id, canonical_id)
 
     def test_invalid_meter_key_parts_are_rejected(self):
         self.assertIsNone(normalize_m_field(b"\xae"))

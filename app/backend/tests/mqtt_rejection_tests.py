@@ -545,7 +545,7 @@ def valid_body(frame_hex, *, seq=1, include_msg_key=True):
 
 def format_b_frame(wmbus_hex, *, acc=0x11, payload=b"\x10\x20"):
     manufacturer = encode_manufacturer_code(MANUF)
-    ident = bytes.fromhex(wmbus_hex)
+    ident = bytes.fromhex(wmbus_hex)[::-1]
     after_l = (
         bytes([0x44])
         + manufacturer
@@ -560,7 +560,7 @@ def format_b_frame(wmbus_hex, *, acc=0x11, payload=b"\x10\x20"):
 
 def header_only_frame(wmbus_hex):
     manufacturer = encode_manufacturer_code(MANUF)
-    ident = bytes.fromhex(wmbus_hex)
+    ident = bytes.fromhex(wmbus_hex)[::-1]
     return bytes([0x2E, 0x44]) + manufacturer + ident
 
 

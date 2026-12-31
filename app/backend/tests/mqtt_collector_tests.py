@@ -144,7 +144,7 @@ def format_b_frame(wmbus_hex, payload=DEFAULT_B_PAYLOAD):
     if not isinstance(payload, (bytes, bytearray)) or len(payload) != 2:
         fail("format B test payload must stay 2 bytes")
     manufacturer = encode_manufacturer_code(MANUF)
-    ident = bytes.fromhex(wmbus_hex)
+    ident = bytes.fromhex(wmbus_hex)[::-1]
     after_l = (
         bytes([0x44])
         + manufacturer
@@ -169,7 +169,7 @@ def e3_allow_frame(seq):
 
 def header_only_frame(wmbus_hex):
     manufacturer = encode_manufacturer_code(MANUF)
-    ident = bytes.fromhex(wmbus_hex)
+    ident = bytes.fromhex(wmbus_hex)[::-1]
     return bytes([0x2E, 0x44]) + manufacturer + ident
 
 

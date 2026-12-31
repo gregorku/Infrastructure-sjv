@@ -33,7 +33,7 @@ def fail(message):
 
 def format_b_frame(wmbus_hex, *, acc=0x11, payload=b"\x10\x20"):
     manufacturer = encode_manufacturer_code(MANUF)
-    ident = bytes.fromhex(wmbus_hex)
+    ident = bytes.fromhex(wmbus_hex)[::-1]
     after_l = (
         bytes([0x44])
         + manufacturer

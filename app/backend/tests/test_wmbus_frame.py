@@ -16,11 +16,14 @@ def format_b_frame(
     manufacturer_code="TST",
     soft=False,
 ):
+    """``wmbus_id`` is the canonical 4-byte ID; the frame stores it reversed."""
+
     manufacturer = encode_manufacturer_code(manufacturer_code)
     if soft:
         man_id = manufacturer[0] | (manufacturer[1] << 8) | 0x8000
         manufacturer = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
-    after_l = bytes([0x44]) + manufacturer + wmbus_id + bytes([0x01, 0x07, 0x78, acc]) + payload
+    wire_id = bytes(wmbus_id)[::-1]
+    after_l = bytes([0x44]) + manufacturer + wire_id + bytes([0x01, 0x07, 0x78, acc]) + payload
     length = len(after_l) + 2
     data = bytes([length]) + after_l
     crc = crc16_en13757(data[1:])
@@ -52,8 +55,10 @@ class WmbusFrameTests(unittest.TestCase):
         self.assertEqual(parsed.frame_hash, hashlib.sha256(parsed.canonical_frame).digest())
         self.assertEqual(parsed.access_number, 0x11)
         self.assertEqual(parsed.manufacturer_code, "TST")
+        self.assertEqual(parsed.wmbus_id, "a1b2c3d4")
         self.assertEqual(parsed.meter_key, encode_manufacturer_code("TST") + b"\xa1\xb2\xc3\xd4")
         self.assertEqual(len(parsed.meter_key), 6)
+        self.assertEqual(original[4:8], b"\xd4\xc3\xb2\xa1")
 
     def test_format_a_strips_block_crc(self):
         original = format_a_frame()

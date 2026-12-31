@@ -1,7 +1,7 @@
 """Unit tests for strict SJV meter ingress filter (pre-ingest, no unknown rows)."""
 
 import unittest
-
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sjv_ingest.meter_ingress_filter import (
@@ -20,7 +20,35 @@ from sjv_ingest.meter_ingress_filter import (
     lookup_meter_for_ingress,
     merge_application_ack_with_ingress_rejects,
 )
-from sjv_ingest.wmbus_dll import encode_manufacturer_code
+from sjv_ingest.contract import Envelope, Frame, Item
+from sjv_ingest.telegram_persist import persist_evaluated_telegram
+from sjv_ingest.wmbus_crc import crc16_en13757
+from sjv_ingest.wmbus_dll import encode_manufacturer_code, extract_wmbus_dll_identity
+
+
+def _wire_id(canonical_hex8: str) -> bytes:
+    return bytes.fromhex(canonical_hex8)[::-1]
+
+
+def _dll_header(manufacturer_code: str, canonical_hex8: str, *, soft: bool = False) -> bytes:
+    manufacturer = encode_manufacturer_code(manufacturer_code)
+    if soft:
+        man_id = manufacturer[0] | (manufacturer[1] << 8) | 0x8000
+        manufacturer = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
+    return bytes([0x2E, 0x44]) + manufacturer + _wire_id(canonical_hex8)
+
+
+def _format_b_frame(manufacturer_code: str, canonical_hex8: str) -> bytes:
+    manufacturer = encode_manufacturer_code(manufacturer_code)
+    after_l = (
+        bytes([0x44])
+        + manufacturer
+        + _wire_id(canonical_hex8)
+        + bytes([0x01, 0x07, 0x78, 0x11, 0x10, 0x20])
+    )
+    data = bytes([len(after_l) + 2]) + after_l
+    crc = crc16_en13757(data[1:])
+    return data + bytes((crc & 0xFF, (crc >> 8) & 0xFF))
 
 
 class MeterIngressFilterTests(unittest.TestCase):
@@ -160,9 +188,10 @@ class MeterIngressFilterTests(unittest.TestCase):
 
     def test_extract_wmbus_id_from_frame(self):
         frame = bytes([0x2E, 0x44, 0x2D, 0x2C, 0x98, 0x67, 0x08, 0x04])
-        self.assertEqual(extract_wmbus_id_from_frame(frame), "98670804")
+        self.assertEqual(extract_wmbus_id_from_frame(frame), "04086798")
         self.assertIsNone(extract_wmbus_id_from_frame(b"\x01\x02"))
         self.assertIsNone(extract_wmbus_id_from_frame(None))
+        self.assertIsNone(extract_wmbus_id_from_frame(bytes([0x2E, 0x44, 0x01, 0x06, 0x70])))
 
     def test_gate_uses_manufacturer_and_id(self):
         class FakeConn:
@@ -180,17 +209,145 @@ class MeterIngressFilterTests(unittest.TestCase):
 
                 return Result()
 
-        m = encode_manufacturer_code("TST")
-        frame = bytes([0x2E, 0x44]) + m + bytes.fromhex("a1b2c3d4")
+        frame = _dll_header("TST", "a1b2c3d4")
         conn = FakeConn()
         verdict = gate_frame_before_ingest(conn, frame)
         self.assertTrue(verdict.allowed)
         self.assertEqual(conn.params, ("TST", "a1b2c3d4"))
+        self.assertEqual(frame[4:8], _wire_id("a1b2c3d4"))
 
-        wrong = bytes([0x2E, 0x44]) + encode_manufacturer_code("APA") + bytes.fromhex(
-            "a1b2c3d4"
-        )
+        wrong = _dll_header("APA", "a1b2c3d4")
         self.assertFalse(gate_frame_before_ingest(conn, wrong).allowed)
+
+    def test_apator_registered_meter_matches_after_canonicalization(self):
+        class FakeConn:
+            def __init__(self):
+                self.params = None
+
+            def execute(self, sql, params=None):
+                self.params = params
+
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("APA", "04786870"):
+                            return (27, "active", True)
+                        return None
+
+                return Result()
+
+        frame = bytes.fromhex("6E44010670687804")
+        identity = extract_wmbus_dll_identity(frame)
+        self.assertIsNotNone(identity)
+        assert identity is not None
+        self.assertEqual(identity.manufacturer_code, "APA")
+        self.assertEqual(identity.wmbus_id, "04786870")
+
+        conn = FakeConn()
+        verdict = gate_frame_before_ingest(conn, frame)
+        self.assertTrue(verdict.allowed)
+        self.assertEqual(verdict.meter_id, 27)
+        self.assertEqual(conn.params, ("APA", "04786870"))
+
+        unknown = bytes.fromhex("6E44010670687805")
+        self.assertEqual(
+            gate_frame_before_ingest(FakeConn(), unknown).decision,
+            IngressDecision.REJECT_UNKNOWN,
+        )
+
+    def test_sontex_registered_meter_matches_after_canonicalization(self):
+        class FakeConn:
+            def __init__(self):
+                self.params = None
+
+            def execute(self, sql, params=None):
+                self.params = params
+
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("SON", "21771940"):
+                            return (40, "active", True)
+                        return None
+
+                return Result()
+
+        frame = _dll_header("SON", "21771940")
+        conn = FakeConn()
+        verdict = gate_frame_before_ingest(conn, frame)
+        self.assertTrue(verdict.allowed)
+        self.assertEqual(conn.params, ("SON", "21771940"))
+        self.assertEqual(
+            gate_frame_before_ingest(FakeConn(), _dll_header("SON", "21771941")).decision,
+            IngressDecision.REJECT_UNKNOWN,
+        )
+
+    def test_short_dll_header_is_rejected_unknown(self):
+        class Boom:
+            def execute(self, *args, **kwargs):
+                raise RuntimeError("short header must not query the allowlist")
+
+        self.assertIsNone(extract_wmbus_dll_identity(None))
+        self.assertIsNone(extract_wmbus_dll_identity(b"\x6e\x44\x01\x06"))
+        self.assertEqual(
+            gate_frame_before_ingest(Boom(), bytes.fromhex("6E44010670")).decision,
+            IngressDecision.REJECT_UNKNOWN,
+        )
+
+    def test_ingress_and_tx2_use_the_same_canonical_identity(self):
+        frame = _format_b_frame("APA", "04786870")
+        self.assertEqual(frame[2:4], bytes.fromhex("0106"))
+        self.assertEqual(frame[4:8], bytes.fromhex("70687804"))
+
+        class RecordingConn:
+            def __init__(self):
+                self.lookups = []
+
+            def execute(self, sql, params=None):
+                self.lookups.append((sql, params))
+
+                class Result:
+                    def fetchone(self_inner):
+                        if params == ("APA", "04786870"):
+                            return (27, "active", True)
+                        if params == (27,):
+                            return (27, b"\x01\x06" + bytes.fromhex("04786870"), None)
+                        return None
+
+                return Result()
+
+        ingress_conn = RecordingConn()
+        ingress = gate_frame_before_ingest(ingress_conn, frame)
+        self.assertTrue(ingress.allowed)
+        self.assertEqual(ingress_conn.lookups[0][1], ("APA", "04786870"))
+
+        tx2_conn = RecordingConn()
+        item = Item(
+            index=0,
+            original=frame,
+            message_kind="raw_wmbus",
+            frame=Frame(original=frame, frame_format="B", crc_included=True),
+        )
+        envelope = Envelope(
+            ingest_source_id=1,
+            transport="mqtt",
+            server_received_at=datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc),
+            original=b"{}",
+            items=(item,),
+        )
+        result = persist_evaluated_telegram(tx2_conn, envelope, item, persist=False)
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.receipt_status, "accepted")
+        lock_params = [
+            params
+            for sql, params in tx2_conn.lookups
+            if params == ("APA", "04786870")
+        ]
+        self.assertTrue(lock_params)
+        self.assertEqual(
+            extract_wmbus_dll_identity(frame).wmbus_id,
+            ingress_conn.lookups[0][1][1],
+        )
+        self.assertEqual(lock_params[0][1], ingress_conn.lookups[0][1][1])
 
     def test_gate_allows_soft_address_known_meter(self):
         """Soft M-field MSB must not change manufacturer_code lookup key."""
@@ -210,16 +367,13 @@ class MeterIngressFilterTests(unittest.TestCase):
 
                 return Result()
 
-        hard = encode_manufacturer_code("TST")
-        man_id = hard[0] | (hard[1] << 8) | 0x8000
-        soft_m = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
-        frame = bytes([0x2E, 0x44]) + soft_m + bytes.fromhex("a1b2c3d4")
+        frame = _dll_header("TST", "a1b2c3d4", soft=True)
         conn = FakeConn()
         verdict = gate_frame_before_ingest(conn, frame)
         self.assertTrue(verdict.allowed)
         self.assertEqual(verdict.decision, IngressDecision.ALLOW)
         self.assertEqual(conn.params, ("TST", "a1b2c3d4"))
-        self.assertEqual(frame[4:8].hex(), "a1b2c3d4")
+        self.assertEqual(frame[4:8], _wire_id("a1b2c3d4"))
 
     def test_no_sjv_ingest_writes_unknown_sightings(self):
         root = Path(__file__).resolve().parents[1] / "sjv_ingest"
@@ -260,12 +414,8 @@ class MeterIngressFilterTests(unittest.TestCase):
 
                 return Result()
 
-        allow_frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
-            "04806798"
-        )
-        unknown_frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
-            "deadbeef"
-        )
+        allow_frame = _dll_header("TST", "04806798")
+        unknown_frame = _dll_header("TST", "deadbeef")
         items = (
             Item(index=0, original=allow_frame, message_kind="raw_wmbus", msg_key=None),
             Item(
@@ -327,9 +477,7 @@ class MeterIngressFilterTests(unittest.TestCase):
 
                 return Result()
 
-        allow_frame = bytes([0x2E, 0x44]) + encode_manufacturer_code("TST") + bytes.fromhex(
-            "04806798"
-        )
+        allow_frame = _dll_header("TST", "04806798")
         isolated = Item(
             index=0,
             original=allow_frame,

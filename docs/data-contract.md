@@ -283,8 +283,10 @@ Neznámá / nepovolená rádiová měřidla se **odmítnou a neukládají**. Evi
 
 Rádiová identita telegramu a měřidla:
 
-- `wmbus_id char(8)` je textový identifikátor: osm hex znaků A-field ID v pořadí rámce `frame[4:8]`.
-- `meter_key bytea` má přesně 6 bajtů: normalizované M-field (2 B little-endian) + tytéž 4 bajty A-field ID.
+- Přijaté A-field ID jsou 4 bajty `frame[4:8]` v pořadí rámce. Příklad: `70 68 78 04`.
+- `wmbus_id char(8)` je kanonický textový identifikátor: osm lowercase hex znaků těch čtyř bajtů v opačném pořadí. Příklad: `04786870`.
+- Převod: `canonical = frame[4:8][::-1]`, `wmbus_id = canonical.hex()`. Databázové `wmbus_id` není přímo `frame[4:8].hex()`.
+- `meter_key bytea` má přesně 6 bajtů: normalizované M-field (2 B little-endian) + tytéž 4 bajty A-field ID v kanonickém pořadí.
 - M-field se čte z `frame[2:4]`. Normalizace smaže bit 15 maskou `0x7FFF` a výsledek uloží znovu little-endian. Původní bajty telegramu se nemění.
 - `wmbus_version` a `wmbus_type` jsou samostatná metadata a do `meter_key` nevstupují.
 - Ingress filtr porovnává `manufacturer_code` + `wmbus_id`. Deduplikace telegramu používá binární `meter_key`.

@@ -41,7 +41,7 @@ def soft_m_field(code: str) -> bytes:
 
 def dll_header(manufacturer_code: str, wmbus_hex8: str, *, soft: bool = False) -> bytes:
     m = soft_m_field(manufacturer_code) if soft else encode_manufacturer_code(manufacturer_code)
-    return bytes([0x2E, 0x44]) + m + bytes.fromhex(wmbus_hex8)
+    return bytes([0x2E, 0x44]) + m + bytes.fromhex(wmbus_hex8)[::-1]
 
 
 def counts_forbidden(conn) -> dict:
@@ -294,7 +294,7 @@ def main():
         soft_verdict = gate_frame_before_ingest(conn, soft_frame)
         if not soft_verdict.allowed or soft_verdict.meter_id != soft_id:
             fail(f"soft-address known meter must ALLOW: {soft_verdict}")
-        if soft_frame[4:8].hex() != "55550005":
+        if soft_frame[4:8] != bytes.fromhex("55550005")[::-1]:
             fail("soft-address gate must not alter A-field id bytes")
         print("PASS soft-address known meter → ALLOW")
 

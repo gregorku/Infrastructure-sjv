@@ -2,6 +2,9 @@
 
 Extracts manufacturer (M-field) and meter ID (A-field ID) from the cleartext
 DLL header. Does not decrypt application data and does not modify frame bytes.
+
+The received A-field ID is four bytes at ``frame[4:8]``. Database
+``wmbus_id`` and ``meter_key`` use the same four bytes in reverse order.
 """
 
 from __future__ import annotations
@@ -20,6 +23,34 @@ class WmbusDllIdentity:
 
     manufacturer_code: str
     wmbus_id: str
+
+
+def canonical_a_field_id_bytes(
+    a_field_id: bytes | bytearray | None,
+) -> bytes | None:
+    """Return the four A-field ID bytes in canonical DB order, or None.
+
+    Wire order is the received sequence ``frame[4:8]``. Canonical order is
+    that sequence reversed. Example: wire ``70 68 78 04`` → ``04 78 68 70``.
+    """
+
+    if (
+        not isinstance(a_field_id, (bytes, bytearray))
+        or len(a_field_id) != _A_FIELD_ID_LENGTH
+    ):
+        return None
+    return bytes(a_field_id)[::-1]
+
+
+def canonical_wmbus_id_from_a_field(
+    a_field_id: bytes | bytearray | None,
+) -> str | None:
+    """Return the 8-character lowercase hex canonical ``wmbus_id``, or None."""
+
+    ident = canonical_a_field_id_bytes(a_field_id)
+    if ident is None:
+        return None
+    return ident.hex()
 
 
 def encode_manufacturer_code(code: str) -> bytes:
@@ -86,7 +117,11 @@ def build_meter_key(
     m_field: bytes | bytearray | None,
     a_field_id: bytes | bytearray | None,
 ) -> bytes | None:
-    """Return ``normalized M-field (2 B) + A-field ID (4 B)``, or None."""
+    """Return ``normalized M-field (2 B) + canonical A-field ID (4 B)``, or None.
+
+    ``a_field_id`` must already be in canonical DB order (reverse of wire
+    ``frame[4:8]``).
+    """
 
     normalized = normalize_m_field(m_field)
     if normalized is None:
@@ -103,7 +138,11 @@ def build_meter_key(
 
 
 def meter_key_from_manufacturer(manufacturer_code: str, wmbus_id: str) -> bytes:
-    """Build the 6-byte radio identity from a manufacturer code and A-field ID."""
+    """Build the 6-byte radio identity from a manufacturer code and canonical ID.
+
+    ``wmbus_id`` is the database text form: 8 hex characters of the canonical
+    A-field ID, not the received wire order.
+    """
 
     manufacturer = encode_manufacturer_code(manufacturer_code)
     if not isinstance(wmbus_id, str) or len(wmbus_id) != 8:
@@ -119,17 +158,26 @@ def meter_key_from_manufacturer(manufacturer_code: str, wmbus_id: str) -> bytes:
 
 
 def meter_key_from_frame(frame: bytes | None) -> bytes | None:
-    """Build the 6-byte radio identity from a DLL header, or None."""
+    """Build the 6-byte radio identity from a DLL header, or None.
+
+    The A-field ID is converted to the same canonical order used by
+    ``extract_wmbus_dll_identity`` and ``meters.wmbus_id``.
+    """
 
     if frame is None or len(frame) < 8:
         return None
-    return build_meter_key(frame[2:4], frame[4:8])
+    ident = canonical_a_field_id_bytes(frame[4:8])
+    if ident is None:
+        return None
+    return build_meter_key(frame[2:4], ident)
 
 
 def extract_wmbus_dll_identity(frame: bytes | None) -> WmbusDllIdentity | None:
-    """Read manufacturer + 4-byte ID from DLL header (L C M M ID0..ID3 …).
+    """Read manufacturer + canonical 4-byte ID from DLL header.
 
-    Requires at least 8 header bytes. Returns None when the frame is too short
+    Requires at least 8 header bytes. Manufacturer is decoded from
+    ``frame[2:4]``. ``wmbus_id`` is ``frame[4:8]`` reversed and written as
+    8 lowercase hex characters. Returns None when the frame is too short
     or the M-field does not decode to a valid A–Z manufacturer code.
     """
 
@@ -138,4 +186,7 @@ def extract_wmbus_dll_identity(frame: bytes | None) -> WmbusDllIdentity | None:
     code = decode_manufacturer_field(frame[2:4])
     if code is None:
         return None
-    return WmbusDllIdentity(manufacturer_code=code, wmbus_id=frame[4:8].hex())
+    wmbus_id = canonical_wmbus_id_from_a_field(frame[4:8])
+    if wmbus_id is None:
+        return None
+    return WmbusDllIdentity(manufacturer_code=code, wmbus_id=wmbus_id)

@@ -47,7 +47,7 @@ def frame_for_wmbus(
     wmbus_hex8: str, manufacturer_code: str = MANUF, *, soft: bool = False
 ) -> bytes:
     """Minimal 8-byte DLL header: L C M M | id0..id3."""
-    wid = bytes.fromhex(wmbus_hex8)
+    wid = bytes.fromhex(wmbus_hex8)[::-1]
     if len(wid) != 4:
         fail("wmbus id must be 4 bytes")
     m = encode_manufacturer_code(manufacturer_code)
@@ -519,7 +519,7 @@ def test_soft_address_allow_and_reject_ack_unknown_meter(conn):
     )
     if len(allowed) != 1 or allowed[0].msg_key != f"{INSTANCE}-17-50":
         fail(f"soft-address known meter must be allowed: {allowed!r}")
-    if allowed[0].frame.original[4:8].hex() != ALLOW_ID:
+    if allowed[0].frame.original[4:8] != bytes.fromhex(ALLOW_ID)[::-1]:
         fail("soft-address partition must keep A-field id")
     if len(rejected) != 1 or rejected[0].decision != IngressDecision.REJECT_UNKNOWN:
         fail(f"unknown soft-address id must REJECT_UNKNOWN: {rejected!r}")

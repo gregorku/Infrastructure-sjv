@@ -4,8 +4,9 @@ Only currently installed, active, pre-registered meters may enter the normal
 ingest path. Unknown foreign W-MBus traffic is rejected before an ingest
 envelope is created and MUST NOT create permanent per-meter rows (R7).
 
-Identity match is manufacturer (DLL M-field → EN 13757 code) **and** A-field
-``wmbus_id``. Meters with NULL ``manufacturer_code`` never match radio ingress.
+Identity match is manufacturer (DLL M-field → EN 13757 code) **and** canonical
+A-field ``wmbus_id`` (reverse of received ``frame[4:8]``). Meters with NULL
+``manufacturer_code`` never match radio ingress.
 
 Historical meters remain in ``meters`` after replacement; receive permission
 follows an open ``meter_installations`` row (``removed_at IS NULL``), not mere
@@ -27,7 +28,10 @@ from enum import Enum
 from sjv_ingest.ack import AckResult, ApplicationAck, APPLICATION_ACK_STATUSES
 from sjv_ingest.contract import Item
 from sjv_ingest.esp_queue_msg_key import parse_esp_queue_msg_key
-from sjv_ingest.wmbus_dll import extract_wmbus_dll_identity
+from sjv_ingest.wmbus_dll import (
+    canonical_wmbus_id_from_a_field,
+    extract_wmbus_dll_identity,
+)
 
 
 class IngressDecision(str, Enum):
@@ -344,10 +348,14 @@ def lookup_meter_for_ingress_for_share(
 
 
 def extract_wmbus_id_from_frame(frame: bytes | None) -> str | None:
-    """Pull 8-hex W-MBus ID from DLL A-field (bytes 4..7 after L,C,M)."""
+    """Pull canonical 8-hex W-MBus ID from DLL A-field (bytes 4..7 after L,C,M).
+
+    Uses the same reverse-of-wire conversion as ``extract_wmbus_dll_identity``.
+    Manufacturer decoding is not required for this helper.
+    """
     if frame is None or len(frame) < 8:
         return None
-    return frame[4:8].hex()
+    return canonical_wmbus_id_from_a_field(frame[4:8])
 
 
 def frame_bytes_from_item(item: Item) -> bytes | None:

@@ -150,17 +150,18 @@ Pravidlo vynucuje repozitářová vrstva backendu jedním společným predikáte
 Identity se nesmí zaměňovat:
 
 - výrobce rádiové identity je `manufacturer_code`;
-- rádiové A-field ID je textový identifikátor `wmbus_id char(8)`: osm hex znaků čtyř bajtů A-field v pořadí rámce `frame[4:8]`;
+- rádiové A-field ID je textový identifikátor `wmbus_id char(8)`: osm lowercase hex znaků čtyř bajtů A-field v kanonickém pořadí, opačném vůči přijatému `frame[4:8]`;
 - výrobní číslo z typového štítku je v `meter_external_ids` na streamu `nameplate`, nikoli ve sloupci `meters`;
-- složený `meter_key bytea` má přesně 6 bajtů: normalizované M-field (2 B, little-endian) + A-field ID (4 B v pořadí rámce `frame[4:8]`);
+- složený `meter_key bytea` má přesně 6 bajtů: normalizované M-field (2 B, little-endian) + A-field ID (4 B v kanonickém pořadí);
 - `wmbus_version` a `wmbus_type` jsou samostatná metadata a do `meter_key` nevstupují;
 - AES klíč už není sloupec `meters`. Autorita je tabulka `meter_aes_keys`.
 
 Bajtové pořadí `meter_key`:
 
 - M-field je ve Wireless M-Bus rámci na `frame[2:4]` jako little-endian 16bitová hodnota. Normalizace smaže bit 15 maskou `0x7FFF` a výsledek zapíše znovu jako 2 bajty little-endian. Soft-address a hard-address M-field stejného výrobce proto dávají stejné 2 bajty identity. Původní bajty telegramu se nemění.
-- A-field ID jsou 4 bajty `frame[4:8]` v tomtéž pořadí, v jakém leží v rámci. `meter_key` tyto bajty neotáčí.
-- Text `wmbus_id` je hex zápis těch čtyř bajtů. Binární `meter_key` je jiný sloupec a jiný typ.
+- Přijaté A-field ID jsou 4 bajty `frame[4:8]` v pořadí rámce. Kanonické pořadí v DB je opačné. Příklad: `70 68 78 04` → `04786870`.
+- Převod: čtyři přijaté bajty se otočí a zapíšou jako 8 lowercase hex znaků. `meter_key` ukládá tytéž 4 bajty v kanonickém pořadí.
+- Text `wmbus_id` je hex zápis kanonických čtyř bajtů. Binární `meter_key` je jiný sloupec a jiný typ. Původní bajty telegramu se nemění.
 
 - Partial UNIQUE `uq_meters_wmbus_id` na `wmbus_id WHERE wmbus_id IS NOT NULL`. Samostatný DB příznak „ověřeno“ **není**. Registrace a instalace jsou dvě operace. Databázová podpora registru po 0033 je na živé testovací DB. Knihovna `sjv_registry` je ve zdrojovém kódu. Ve zdrojovém checkoutu je jednorázový importní nástroj `sjv_meter_import`. Provozní registrace a webová administrace zůstávají neověřené. **Příjem (2. stupeň, R7 a R45):** implementovaný filtr bere `manufacturer_code` + `wmbus_id`, stav `active` a otevřenou instalaci. **Neznámá / nepovolená ID se odmítnou a jejich nové telegramy se do DB neukládají**. ESP/přijímač filtruje jen výrobce (1. stupeň). Kód: `meter_ingress_filter` reject před TX1. Historické měřidlo zůstává v `meters` a v historickém pohledu; nový telegram se odmítne. Není to neznámé měřidlo. R45 nezavádí novou tabulku pro neznámá měřidla, archivní tabulku, evidenci odmítnutých rádiových telegramů, trvalé receipts pro nepovolené telegramy, nový deduplikační mechanismus ani novou retenční kategorii. Výměna nemaže starý řádek `meters`, nepřepisuje jeho identitu a nepřenáší jeho AES klíč na nové měřidlo. Historie instalací a výměn zůstává.
 - Identita měřidla je trvalá ([R44](decisions.md)). `meters.id`, `meter_key`, `wmbus_id` a řádky `meter_external_ids` se vyřazením, výměnou ani ukončením instalace nemažou.

@@ -172,7 +172,9 @@ Nový formát CRC ani nové pole se nepřidávají.
 Z rámce se podle pravidel v [data-ingestion.md](data-ingestion.md#deduplikace-raw-telegramů)
 určí M-field a A-field ID. Canonical `meter_key` má přesně 6 bajtů:
 normalizované M-field (2 B little-endian po smazání bitu 15) + A-field ID
-(4 B v pořadí rámce `frame[4:8]`). Verze a typ do klíče nevstupují.
+(4 B v kanonickém pořadí, opačném vůči přijatému `frame[4:8]`).
+Příklad: přijaté `70 68 78 04` odpovídá `wmbus_id` `04786870`.
+Verze a typ do klíče nevstupují. Firmware původní bajty A-field nemění.
 `frame_hash` a serverové deduplikační okno vznikají až na VPS.
 Firmware pouze zachovává data potřebná pro server. Původní bajty rámce
 se nemění.

@@ -132,7 +132,7 @@ def _format_b_frame(manufacturer_code, wmbus_id, *, soft=False):
     if soft:
         man_id = manufacturer[0] | (manufacturer[1] << 8) | 0x8000
         manufacturer = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
-    ident = bytes.fromhex(wmbus_id)
+    ident = bytes.fromhex(wmbus_id)[::-1]
     after_l = bytes([0x44]) + manufacturer + ident + bytes([0x01, 0x07, 0x78, 0x11])
     data = bytes([len(after_l) + 2]) + after_l
     crc = crc16_en13757(data[1:])
