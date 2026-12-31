@@ -160,6 +160,10 @@ class ManifestValidationTest(unittest.TestCase):
             self.assertIsNone(records[0]["initial_value"])
             self.assertEqual(str(records[1]["initial_value"]), "0")
             self.assertEqual(records[0]["status"], IMPORT_STATUS)
+            self.assertEqual(records[0]["display_name"], "studená voda")
+            self.assertEqual(records[0]["display_order"], 1)
+            self.assertEqual(records[1]["display_name"], "teplá voda")
+            self.assertEqual(records[1]["display_order"], 2)
 
     def test_retired_status_rejects_whole_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -251,7 +255,10 @@ class ManifestValidationTest(unittest.TestCase):
                 "2027-01-01T00:00:00+01:00,1.5,example-first-install,studená voda,1\n",
                 encoding="utf-8",
             )
-            self.assertEqual(str(load_manifest(path)[0]["initial_value"]), "1.5")
+            loaded = load_manifest(path)[0]
+            self.assertEqual(str(loaded["initial_value"]), "1.5")
+            self.assertEqual(loaded["display_name"], "studená voda")
+            self.assertEqual(loaded["display_order"], 1)
             bad = pathlib.Path(directory) / "bad.csv"
             bad.write_text(
                 "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
@@ -351,6 +358,81 @@ class ManifestValidationTest(unittest.TestCase):
             with self.assertRaises(ImportError) as raised:
                 load_manifest(combined_priority)
             self.assertEqual(raised.exception.code, "invalid_manufacturer_code")
+
+    def test_csv_display_fields_are_required_and_preserved(self):
+        header = (
+            "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
+            "installed_at,initial_value,reason,display_name,display_order\n"
+        )
+        valid_row = (
+            "AAA,00000001,EXAMPLE-0001,cold_water,1,"
+            "2027-01-01T00:00:00+01:00,null,example-first-install,studená voda,1\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            valid = pathlib.Path(directory) / "valid.csv"
+            valid.write_text(header + valid_row, encoding="utf-8")
+            records = load_manifest(valid)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["display_name"], "studená voda")
+            self.assertEqual(records[0]["display_order"], 1)
+
+            missing_name = pathlib.Path(directory) / "missing-name.csv"
+            missing_name.write_text(
+                "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
+                "installed_at,initial_value,reason,display_order\n"
+                "AAA,00000001,EXAMPLE-0001,cold_water,1,"
+                "2027-01-01T00:00:00+01:00,null,example-first-install,1\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(missing_name)
+            self.assertEqual(raised.exception.code, "missing_field")
+
+            missing_order = pathlib.Path(directory) / "missing-order.csv"
+            missing_order.write_text(
+                "manufacturer_code,wmbus_id,nameplate_serial,medium,apartment_id,"
+                "installed_at,initial_value,reason,display_name\n"
+                "AAA,00000001,EXAMPLE-0001,cold_water,1,"
+                "2027-01-01T00:00:00+01:00,null,example-first-install,studená voda\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(missing_order)
+            self.assertEqual(raised.exception.code, "missing_field")
+
+            empty_name = pathlib.Path(directory) / "empty-name.csv"
+            empty_name.write_text(
+                header
+                + "AAA,00000001,EXAMPLE-0001,cold_water,1,"
+                "2027-01-01T00:00:00+01:00,null,example-first-install,  ,1\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(empty_name)
+            self.assertEqual(raised.exception.code, "invalid_display_name")
+
+            zero_order = pathlib.Path(directory) / "zero-order.csv"
+            zero_order.write_text(
+                header
+                + "AAA,00000001,EXAMPLE-0001,cold_water,1,"
+                "2027-01-01T00:00:00+01:00,null,example-first-install,studená voda,0\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(zero_order)
+            self.assertEqual(raised.exception.code, "invalid_display_order")
+
+            unknown = pathlib.Path(directory) / "unknown.csv"
+            unknown.write_text(
+                header.rstrip("\n")
+                + ",extra_column\n"
+                + valid_row.rstrip("\n")
+                + ",x\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ImportError) as raised:
+                load_manifest(unknown)
+            self.assertEqual(raised.exception.code, "unknown_field")
 
     def test_prepared_97_meter_manifest_keeps_mapped_names_and_order(self):
         fixtures = pathlib.Path(__file__).resolve().parent / "fixtures"
