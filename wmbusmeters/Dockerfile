@@ -20,6 +20,7 @@ RUN apt-get update \
         pkg-config \
         libxml2-dev \
         libxslt1-dev \
+        zlib1g-dev \
         libusb-1.0-0-dev \
         librtlsdr-dev \
         xz-utils \
@@ -39,6 +40,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libstdc++6 \
         libxml2 \
+        libz1 \
         libusb-1.0-0 \
         librtlsdr0 \
     && rm -rf /var/lib/apt/lists/* \
