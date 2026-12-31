@@ -1,21 +1,27 @@
 # wmbusmeters 3.1.1 a driver sontex868
 
-Evidence z 26. 12. 2026. Tento zápis testy, Docker, PostgreSQL ani nasazení nespouštěl. Laboratorní výsledky základního dekodéru převzal z dřívějšího doloženého běhu. Zdrojové soubory vlastního image jsou v repozitáři. Vlastní image **nebyl sestavený ani ověřený**.
+Aktuální evidence k 31. 12. 2026. Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. Tento dokumentační zápis testy, Docker, PostgreSQL ani nasazení nespouštěl. Přebírá doložené výsledky z 31. 12. 2026 na aktuálním produkčním VPS a dřívější laboratorní evidenci základního dekodéru z 26. 12. 2026. Historický stav k 26. 12. 2026 zůstává níže jako historický záznam.
 
 Související: [data-ingestion.md](data-ingestion.md) · [project-state.md](project-state.md) · [implementation-status.md](implementation-status.md) · [operations.md](operations.md) · [data-contract.md](data-contract.md)
 
 ## Stav
 
-| Položka | Stav 26. 12. 2026 |
+| Položka | Stav 31. 12. 2026 |
 | --- | --- |
-| Základní wmbusmeters 3.1.1 | laboratorně ověřený v uvedeném rozsahu |
-| Zdrojový driver `sontex868` | v repozitáři `wmbusmeters/drivers/sontex868.xmq`. Převod Set day a měsíční profil jsou ve zdroji. Driver v sestaveném image **NEOVĚŘENO** |
-| Vlastní Docker build context | v repozitáři `wmbusmeters/`. Image **není sestavený** |
+| Základní wmbusmeters 3.1.1 | laboratorně ověřený v uvedeném rozsahu 26. 12. 2026 |
+| Zdrojový driver `sontex868` | v repozitáři `wmbusmeters/drivers/sontex868.xmq`. Převod Set day a měsíční profil jsou ve zdroji |
+| Vlastní Docker build context | v repozitáři `wmbusmeters/` |
 | Instalační skripty image | `build-wmbusmeters.sh` a `test-wmbusmeters.sh` jsou IMPLEMENTOVÁNO ve zdrojích |
-| Vlastní image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` | **NESESTAVENO · NEOVĚŘENO** |
-| Runtime decode worker | **NEIMPLEMENTOVÁNO** |
-| Dekódovací provoz | **NENASAZENO** |
-| Cesta příjmu | `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue` |
+| Vlastní image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` | **SESTAVENO** 31. 12. 2026 na aktuálním produkčním VPS. Opravy sestavení zahrnovaly závislost Zlib a odstranění chyby SIGPIPE 141 v `wmbusmeters/build.sh`. `build-wmbusmeters.sh` dokončil sestavení včetně upstream testů driveru, které jsou součástí buildu |
+| Runtime smoke test | `--help`, `--version` a dostupnost driveru `sontex868` **prošly** v `test-wmbusmeters.sh` 31. 12. 2026 |
+| Samostatný `test-wmbusmeters.sh` | zatím **NEÚSPĚŠNÝ**. Veřejný telegram selhal na `set_date`; výstup obsahoval `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.` |
+| Hexadecimální zápis mapy `SET_DAY` | ve zdroji změněný po neúspěšném testu. Účinek této změny je **NEOVĚŘENO** a nejde o ověřené řešení |
+| Skutečné SJV telegramy | kompletní ověření dekódování zatím **NEOVĚŘENO** |
+| Runtime decode worker | **NEIMPLEMENTOVÁNO** a **NENASAZENO** |
+| Dekódovací provoz | **NENASAZENO**. Samotná image není funkční integrační pipeline |
+| Cesta příjmu | `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue`. Dne 31. 12. 2026 byl produkční příjem a uložení telegramů **PROVOZNĚ OVĚŘENO**. Kompletní dekódování telegramů zůstává **NEIMPLEMENTOVÁNO** |
+
+Historický stav 26. 12. 2026: vlastní image tehdy nebyl sestavený ani ověřený. Tento historický záznam nepopisuje aktuální stav po 31. 12. 2026.
 
 Schválený datový kontrakt R39 se tímto zápisem nemění. Původní telegramy včetně CRC zůstávají archivním a ingest podkladem. Retence se nemění.
 
@@ -50,7 +56,7 @@ Tento oddíl popisuje zdroje. Image se při tomto zápisu nestavěl.
 - Oficiální Docker image použitý jen jako laboratorní reference: `wmbusmeters/wmbusmeters:release-3.1.1`.
 - Digest oficiálního image: `sha256:bc36af48c90c2823d66faa09637343bd0a39947efa0dfd6ab4b098424c3c633d`.
 - Oficiální image není výsledný image upraveného ovladače.
-- Digest vlastního image se neuvádí, protože vlastní image nebyl sestavený.
+- Digest vlastního image se v této evidenci neuvádí. Sestavení 31. 12. 2026 digest do dokumentace nezapsalo.
 - `WMBUSMETERS_VERSION=3.1.1` v `.env.example` je pin verze. Není to image digest.
 - Piny jsou v `wmbusmeters/pins`.
 
@@ -68,11 +74,11 @@ wmbusmeters/
     └── sontex868.xmq
 ```
 
-Sestavení bere jen runtime build context `/docker-data/stacks/infrastructure-sjv/wmbusmeters` na testovacím VPS `sjv-monitoring`. `init.sh` tento adresář synchronizuje. `deploy.sh` image nestaví a službu wmbusmeters nespouští.
+Sestavení bere jen runtime build context `/docker-data/stacks/infrastructure-sjv/wmbusmeters` na aktuálním produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. `init.sh` tento adresář synchronizuje. `deploy.sh` image nestaví a službu wmbusmeters nespouští.
 
-Build stage nainstaluje překladač, `libxml2`, `libxslt`, `libusb` a `librtlsdr`, sestaví připnutý `xmq`, nahradí upstream `sontex868.xmq` projektovým driverem a z `drivers/src/*.xmq` znovu vygeneruje `src/generated_database.cc` a `src/generated_library.cc`. Runtime image obsahuje binárku a knihovny `libxml2`, `libusb-1.0-0` a `librtlsdr0`. Překladač a `xmq` v runtime image nejsou.
+Build stage nainstaluje překladač, `libxml2`, `libxslt`, `libusb`, `librtlsdr` a `zlib1g-dev`. Runtime image instaluje `libz1`. Oprava závislosti Zlib a odstranění chyby SIGPIPE 141 v `wmbusmeters/build.sh` byly součástí úspěšného sestavení 31. 12. 2026. Sestaví připnutý `xmq`, nahradí upstream `sontex868.xmq` projektovým driverem a z `drivers/src/*.xmq` znovu vygeneruje `src/generated_database.cc` a `src/generated_library.cc`. Runtime image obsahuje binárku a knihovny `libxml2`, `libz1`, `libusb-1.0-0` a `librtlsdr0`. Překladač a `xmq` v runtime image nejsou. `jq` v runtime image wmbusmeters není.
 
-`drivers/generate.sh` zapisuje rok copyrightu přes `date +%Y`. `scripts/generate_authors.sh` dělá totéž pro `authors.h` při `make`. Upstream tyto skripty v archivu nemění. Debian bookworm `date` bere aktuální hodiny a `SOURCE_DATE_EPOCH` samo nečte. Samotné nastavení této proměnné by proto rok generování nezajistilo. `build.sh` nastaví `SOURCE_DATE_EPOCH` z pinu `1793430473` a `TZ=UTC` a před generování dá do `PATH` wrapper `date`, který volání bez vlastního data převede na `date -u -d "@${SOURCE_DATE_EPOCH}"`. Po generování vyžaduje v `generated_database.cc` rok `2026`. Stejný wrapper platí při `make`, takže `authors.h` bere stejný rok. Tato kontrola v sestaveném image zatím neběžela.
+`drivers/generate.sh` zapisuje rok copyrightu přes `date +%Y`. `scripts/generate_authors.sh` dělá totéž pro `authors.h` při `make`. Upstream tyto skripty v archivu nemění. Debian bookworm `date` bere aktuální hodiny a `SOURCE_DATE_EPOCH` samo nečte. Samotné nastavení této proměnné by proto rok generování nezajistilo. `build.sh` nastaví `SOURCE_DATE_EPOCH` z pinu `1793430473` a `TZ=UTC` a před generování dá do `PATH` wrapper `date`, který volání bez vlastního data převede na `date -u -d "@${SOURCE_DATE_EPOCH}"`. Po generování vyžaduje v `generated_database.cc` rok `2026`. Stejný wrapper platí při `make`, takže `authors.h` bere stejný rok. Úspěšné sestavení 31. 12. 2026 tuto kontrolu zahrnulo, protože `build.sh` bez ní sestavení nedokončí.
 
 Název a tag image: `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`.
 
@@ -92,7 +98,7 @@ Pole HCA:
 | `history_01_hca` … `history_17_hca` | 17 hodnot historického profilu, storage 49 až 65 |
 | `history_01_date` … `history_17_date` | data těchto slotů profilu |
 
-`current_consumption_hca`, `consumption_at_set_date_hca` a registry 48–65 zůstávají oddělené údaje. Storage 48 je základ profilu (`base_date`, `base_hca`). Registry 48–65 jsou historický profil, nikoliv měsíční spotřeba, denní odečet ani kumulativní nebo intervalový odečet. Profil nesmí plnit `meter_installations.initial_value` a nesmí se zapisovat jako kumulativní nebo intervalové odečty.
+`current_consumption_hca`, `consumption_at_set_date_hca` a registry 48–65 zůstávají oddělené údaje. Storage 48 je základ profilu (`base_date`, `base_hca`). Registry 48–65 jsou historický profil, nikoliv měsíční spotřeba, denní odečet ani kumulativní nebo intervalový odečet. Profil nesmí plnit `meter_installations.initial_value` a nesmí se zapisovat do `meter_readings` jako kumulativní nebo intervalové odečty.
 
 Nulové historické hodnoty zůstávají platné údaje. Driver je nenahrazuje chybějící hodnotou. Historický profil je oddělený od aktuálního ročního čítače i od hodnoty při Set day.
 
@@ -117,7 +123,7 @@ Driver čte surovou hodnotu `426C`, skryje `set_day_raw` a dopočte `set_day_cou
 
 Lookup tabulka jiné kódy roku než 127 nepokrývá. Pro ně se nedoplňuje kalendářní datum ani domnělý rok. Při minutí lookupu wmbusmeters vypíše nepřeložený tvar `SET_DAY_` a hex hodnotu. Vzorky SJV mají kód roku 127.
 
-Veřejný upstream telegram měřidla `27282728` má Set day `E1 F7`, tedy `01.07.` každý rok. Očekávaný JSON tohoto telegramu je ve zdroji driveru. Tento JSON v sestaveném image ověřený není. Telegramové bajty pěti vzorků `21771943`, `21771944` a `21771961` v repozitáři nejsou a tento zápis je nevymýšlí.
+Veřejný upstream telegram měřidla `27282728` má Set day `E1 F7`, tedy `01.07.` každý rok. Očekávaný JSON tohoto telegramu je ve zdroji driveru. Dne 31. 12. 2026 `test-wmbusmeters.sh` tento telegram dekódoval, ale kontrola `set_date == "01.07."` selhala a výstup obsahoval `BAD_RULE_SET_DAY(...)`. Následná změna hodnot mapy `SET_DAY` z desítkového na hexadecimální zápis zatím ověřená není. Telegramové bajty pěti vzorků `21771943`, `21771944` a `21771961` v repozitáři nejsou a tento zápis je nevymýšlí.
 
 ## Laboratorní evidence základního dekodéru
 
@@ -143,21 +149,22 @@ Tato část zůstává dřívějším laboratorním výsledkem. Není ověření
 
 ## AES
 
-- AES klíče nejsou v Gitu, driveru, Dockerfile, build contextu, Compose, `.env`, build arguments, příkazové řádce, lozích ani firmwaru ESP32.
+- AES klíče nejsou v Gitu, driveru, Dockerfile, build contextu, Compose, `.env`, build arguments, příkazové řádce, lozích, trvale ukládaných dekódovacích souborech ani firmwaru ESP32.
 - Budoucí předání klíče do wmbusmeters má jít přes `stdin:jsonl`, ne přes argument procesu.
 - ESP32 klíče nemá a telegram nedešifruje.
+- Apator a Sontex mají oddělené dekódovací a ukládací postupy.
 
 ## Compose
 
-`compose/70-wmbusmeters.yml` pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Služba je jen pod profilem `wmbusmeters`, nemá `build`, nemá port a `deploy.sh` ji nespouští. Výchozí příkaz je `--help`. Include není decode worker. Protože image není sestavený, služba se nemá spouštět.
+`compose/70-wmbusmeters.yml` pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Služba je jen pod profilem `wmbusmeters`, nemá `build`, nemá port a `deploy.sh` ji nespouští. Výchozí příkaz je `--help`. Include není decode worker. Image je sestavený, ale samostatný test ještě neprošel a decode worker není implementovaný, proto se služba nemá spouštět.
 
-## Sestavení na testovacím VPS
+## Sestavení na aktuálním produkčním VPS
 
 Prostředí této etapy:
 
 - Lokální checkout na notebooku slouží ke zdrojovým úpravám.
-- `sjv-monitoring` je současné testovací VPS. Tam se instaluje, sestavuje image a dělají laboratorní testy.
-- Samostatný produkční VPS přijde až v etapě C.
+- Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. Tam se instaluje, sestavuje image a dělají laboratorní testy.
+- Historické záznamy o testovacím VPS zůstávají datované.
 
 Sestavení nejde z Git checkoutu a nejde přes `docker cp`. Nejdřív `sudo ./scripts/init.sh` zkopíruje build context do `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. Pak:
 
@@ -175,13 +182,15 @@ docker build \
   /docker-data/stacks/infrastructure-sjv/wmbusmeters
 ```
 
-`BASE_IMAGE` musí být připnutý digest z `pins`. Build potřebuje síť kvůli stažení připnutých archivů a balíčků Debianu. AES klíč se při buildu nepředává. Po sestavení binárky `build.sh` vygeneruje `tests/generated_tests.xmq` jen z projektového driveru `sontex868` stejným příkazem jako upstream `drivers/Makefile` (`xmq select /driver/tests/test to-xmq`). Pak z kořene rozbaleného zdroje 3.1.1 spustí skutečné upstream skripty `tests/test_generated_tests.sh` a `tests/testit.sh`. K tomu nainstaluje sestavený `xmq` jako `./build/xmq`, protože to upstream runner vyžaduje. Tarballový `tests/generated_tests.xmq` zůstává nepoužitý: stále čeká stock `set_date` `2127-07-01`. Upstream `testit.sh` připraví simulační soubor `telegram=`, ověří automatické rozpoznání driveru, dekóduje telegram argumenty včetně `sontex868`, porovná JSON přes `jq` a porovná `--format=fields`. JSON čas `YYYY-MM-DDTHH:MM:SSZ` nahradí fixture `1111-11-11T11:11:11Z`. Živý `--format=fields` zapisuje čas `YYYY-MM-DD HH:MM:SS`; fixture i náhrada v `testit.sh` jsou `1111-11-11 11:11.11`. Neúspěch kteréhokoli testu driveru ukončí `testit.sh` i build nenulovým kódem. Tento zápis build nespouštěl. Image zůstává NESESTAVENO.
+`BASE_IMAGE` musí být připnutý digest z `pins`. Build potřebuje síť kvůli stažení připnutých archivů a balíčků Debianu. AES klíč se při buildu nepředává. Po sestavení binárky `build.sh` vygeneruje `tests/generated_tests.xmq` jen z projektového driveru `sontex868` stejným příkazem jako upstream `drivers/Makefile` (`xmq select /driver/tests/test to-xmq`). Pak z kořene rozbaleného zdroje 3.1.1 spustí skutečné upstream skripty `tests/test_generated_tests.sh` a `tests/testit.sh`. K tomu nainstaluje sestavený `xmq` jako `./build/xmq`, protože to upstream runner vyžaduje. Tarballový `tests/generated_tests.xmq` zůstává nepoužitý: stále čeká stock `set_date` `2127-07-01`. Upstream `testit.sh` připraví simulační soubor `telegram=`, ověří automatické rozpoznání driveru, dekóduje telegram argumenty včetně `sontex868`, porovná JSON přes `jq` a porovná `--format=fields`. JSON čas `YYYY-MM-DDTHH:MM:SSZ` nahradí fixture `1111-11-11T11:11:11Z`. Živý `--format=fields` zapisuje čas `YYYY-MM-DD HH:MM:SS`; fixture i náhrada v `testit.sh` jsou `1111-11-11 11:11.11`. Neúspěch kteréhokoli testu driveru ukončí `testit.sh` i build nenulovým kódem. Dne 31. 12. 2026 `sudo ./scripts/build-wmbusmeters.sh` na aktuálním produkčním VPS sestavení dokončil včetně těchto upstream testů, po opravě závislosti Zlib a chyby SIGPIPE 141. Tento dokumentační zápis build nespouštěl.
 
-## Ověření image na testovacím VPS
+## Ověření image na aktuálním produkčním VPS
 
-Po úspěšném sestavení:
+Po úspěšném sestavení musí být v Debian prostředí, ve kterém se spouštějí skripty SJV, nainstalovaný hostitelský `jq`. Instalace nepatří na fyzický NixOS hostitel a `jq` není součástí runtime image wmbusmeters. `test-wmbusmeters.sh` balíček sám neinstaluje a při chybějícím `jq` skončí chybou:
 
 ```bash
+sudo apt-get update
+sudo apt-get install -y jq
 sudo ./scripts/test-wmbusmeters.sh
 ```
 
@@ -204,16 +213,17 @@ Výsledky se rozlišují:
 3. test ovladače na veřejném upstream telegramu;
 4. ověření pěti skutečných SJV telegramů.
 
-Bod 4 zůstává NEOVĚŘENO, dokud nebudou k dispozici skutečné vzorky. Tento zápis žádný z těchto běhů nespouštěl.
+Bod 4 zůstává NEOVĚŘENO, dokud nebudou k dispozici skutečné vzorky. Dne 31. 12. 2026 bod 1 prošel. Bod 2 prošel (`--help`, `--version`, dostupnost driveru `sontex868`). Bod 3 selhal na `set_date` s výstupem `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.`. Hexadecimální zápis mapy `SET_DAY` je po této chybě ve zdroji, jeho účinek je NEOVĚŘENO. Tento dokumentační zápis žádný z těchto běhů nespouštěl.
 
 ## Nasazení a spuštění služby
 
-Sestavení image a jeho ověření službu nespouštějí. `compose/70-wmbusmeters.yml` službu jen definuje pod profilem `wmbusmeters`. `deploy.sh` image nestaví a wmbusmeters nespouští. Decode worker zůstává neimplementovaný. Produkční VPS dostane stejný instalační postup až v etapě C. Dokud image není sestavený a ověřený, služba se nemá spouštět.
+Sestavení image a jeho ověření službu nespouštějí. `compose/70-wmbusmeters.yml` službu jen definuje pod profilem `wmbusmeters`. `deploy.sh` image nestaví a wmbusmeters nespouští. Decode worker zůstává neimplementovaný a nenasazený. Image je sestavený na aktuálním produkčním VPS, samostatný test ale ještě neprošel a dekódovací provoz není nasazený, proto se služba nemá spouštět. Samotná image není funkční integrační pipeline.
 
 ## Nedokončené části
 
-- Instalační skripty jsou ve zdrojích. Vlastní image zůstává NESESTAVENO a NEOVĚŘENO.
-- Převod Set day a měsíční profil ve vlastním image nejsou ověřené.
+- Instalační skripty jsou ve zdrojích. Vlastní image je sestavený 31. 12. 2026 na aktuálním produkčním VPS. Samostatný `test-wmbusmeters.sh` zatím neprošel.
+- Převod Set day ve vlastním image není ověřený: veřejný telegram selhal na `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.`. Hexadecimální zápis mapy `SET_DAY` je NEOVĚŘENO. Měsíční profil v samostatném testu zatím také není uzavřený, protože test skončil už na `set_date`.
+- Před dalším během `test-wmbusmeters.sh` musí být v Debian prostředí skriptů SJV hostitelský `jq`: `sudo apt-get update` a `sudo apt-get install -y jq`. Skript `jq` sám neinstaluje.
 - Lookup `SET_DAY` pokrývá jen kód roku 127. Jiné kódy roku nemají v driveru kalendářní datum.
 - Telegramy pěti vzorků SJV nejsou v repozitáři.
 - Zbývajících 23 obsahových bajtů není uzavřených.

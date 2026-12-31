@@ -4,13 +4,13 @@ Tento repozitář nic z níže uvedeného neprovádí. Každá změna se dělá 
 
 Stav všech položek: **navrženo, neschváleno**.
 
-Podle [R42](decisions.md) je aktuální VPS s kontejnerem `sjv-monitoring` **testovací** prostředí. Veřejná jména níže popisují aktuální DNS/runtime testovacího nasazení. Nejsou důkazem produkčního serveru. Tento dokument hostname, DNS ani runtime konfiguraci nemění. Produkční VPS a produkční hostname R42 nepřiřazuje.
+Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. Historické rozhodnutí [R42](decisions.md) popisovalo tehdejší testovací prostředí. Veřejná jména níže popisují doložená DNS/runtime jména. Tento dokument hostname, DNS ani runtime konfiguraci nemění.
 
 ## Přehled
 
 | # | Systém | Změna | Potřeba pro |
 | --- | --- | --- | --- |
-| E1 | VPS (Incus) | Kontejner `sjv-monitoring` na `10.10.10.20` (aktuálně testovací prostředí R42) | vše |
+| E1 | VPS (Incus) | Kontejner, který může nést hostname `sjv-monitoring`, na `10.10.10.20`. Hostname sám o sobě prostředí neurčuje | vše |
 | E2 | DNS | `SJV_DOMAIN`, volitelně jiné `MQTT_HOSTNAME` | web, ACME, MQTT |
 | E3 | VPS (NixOS, HAProxy) | Routy pro `SJV_DOMAIN` na 80 a 443 | web, ACME, HTTPS ingest |
 | E4 | VPS (NixOS, nftables) | DNAT TCP 8883 do kontejneru `sjv` | MQTT |
@@ -23,7 +23,7 @@ Podle [R42](decisions.md) je aktuální VPS s kontejnerem `sjv-monitoring` **tes
 
 Úložiště Incus na VPS je typu `dir`, síť `incusbr0` je `10.10.10.0/24`.
 
-Aktuální kontejner je testovací `sjv-monitoring` na `10.10.10.20` (R42). Tento repozitář ho nezakládá znovu. Záznam vzniku, ručně a mimo tento repozitář:
+Aktuální práce probíhá na produkčním VPS v kontejneru, který může nést hostname `sjv-monitoring` na `10.10.10.20`. Hostname sám o sobě prostředí neurčuje. Tento repozitář ho nezakládá znovu. Záznam vzniku, ručně a mimo tento repozitář:
 
 ```bash
 incus launch images:debian/13 sjv-monitoring \
@@ -40,18 +40,18 @@ Ověřit:
 
 - adresu `10.10.10.20` (`incus list`). Obsazené jsou nejméně `.10`, `.11`, `.12`, `.20` a `.100`,
 - volné místo a výkon VPS. Hodnoty `<CPU>` a `<RAM>` se stanoví až podle volné kapacity VPS a měření zátěže ve fázi 4,
-- zda Docker uvnitř kontejneru potřebuje kromě `security.nesting` ještě další nastavení (`security.syscalls.intercept.*`). Ověří se na testovacím kontejneru.
+- zda Docker uvnitř kontejneru potřebuje kromě `security.nesting` ještě další nastavení (`security.syscalls.intercept.*`). Ověří se na kontejneru, ve kterém se skripty spouštějí.
 
-V kontejneru: Docker Engine a Compose v2 (zafixovaná verze), `rsync`, `jq`, `openssl`, `git`. Projekt je neinstaluje, stejně jako reference.
+V kontejneru: Docker Engine a Compose v2 (zafixovaná verze), `rsync`, `jq`, `openssl`, `git`. Projekt tyto programy sám neinstaluje. Hostitelský `jq` je povinná závislost `scripts/test-wmbusmeters.sh` v Debian kontejneru/prostředí, ve kterém se spouštějí skripty SJV. Před testem se instaluje ručně příkazy `sudo apt-get update` a `sudo apt-get install -y jq`. Instalace nepatří automaticky na fyzický NixOS hostitel. `jq` není součást runtime image wmbusmeters. `test-wmbusmeters.sh` balíček neinstaluje a při chybějícím `jq` skončí chybou.
 
 Rollback: `incus stop sjv-monitoring && incus delete sjv-monitoring` po ověření, že data nejsou potřeba.
 
 ## E2: DNS
 
-Konfigurace jmen patří do runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). Veřejná jména aktuálního testovacího nasazení smí být v dokumentaci; šablony a kód zůstávají u `example.com` / `mqtt.example.com`. Hostname není označením produkčního prostředí.
+Konfigurace jmen patří do runtime `.env` (`SJV_DOMAIN`, `MQTT_HOSTNAME`). Veřejná jména aktuálního nasazení smí být v dokumentaci; šablony a kód zůstávají u `example.com` / `mqtt.example.com`. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje.
 
-- `SJV_DOMAIN` A → veřejná IPv4 aktuálního testovacího VPS (`sjv.serveftp.org` → `45.83.105.123`).
-- `MQTT_HOSTNAME` A → **`sjv-mqtt.serveftp.org` → `45.83.105.123`** (K4.1, 16. 12. 2026; aktuální testovací runtime). Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Produkční hostname po přenosu není přiřazené.
+- `SJV_DOMAIN` A → doložená veřejná IPv4 runtime (`sjv.serveftp.org` → `45.83.105.123`).
+- `MQTT_HOSTNAME` A → **`sjv-mqtt.serveftp.org` → `45.83.105.123`** (K4.1, 16. 12. 2026; doložené runtime jméno). Historické `mqtt.sjv.serveftp.org` DynDNS nepodporovalo (vnořený hostname) a **již se nepřekládá**. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje.
 - Obnovu DynDNS záznamů držet u DNS účtu.
 
 ## E3: HAProxy na VPS (`modules/server/haproxy-netcupVPSServer.nix`)

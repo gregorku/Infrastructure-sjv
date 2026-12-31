@@ -2,17 +2,17 @@
 
 Zálohování je kritická část projektu. Projekt nelze označit za dokončený bez úspěšného testu obnovy a bez měřeného DR testu, který splní RTO.
 Závazný rámec dvou umístění a rozlišení stavů ověření: **R39** v [decisions.md](decisions.md) a [data-contract.md](data-contract.md). Aktuální provozní stav: [project-state.md](project-state.md).
-Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](decisions.md).
+Oddělení testovacího a produkčního prostředí: historické **R42** v [decisions.md](decisions.md). Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje.
 
-## Testovací a produkční zálohy (R42)
+## Testovací a produkční zálohy
 
-- Aktuální VPS `sjv-monitoring` je **testovací**. Zálohy na tomto VPS ověřují proceduru sběrné části; samy o sobě neznamenají produkční zálohování.
-- Produkční prostředí bude mít **vlastní** zálohování. Produkční databáze nesmí být závislá na testovacím VPS.
+- Aktuální práce probíhá na produkčním VPS. Historické zálohy z 20. a 27. 12. 2026 patří tehdejšímu testovacímu VPS a zůstávají datované. Samy o sobě nedokládají aktuální produkční zálohování.
+- Produkční prostředí má mít **vlastní** zálohování. Produkční databáze nesmí být závislá na historické testovací databázi. Stav produkčního zálohování k 31. 12. 2026 je **NEOVĚŘENO**.
 - Testovací a produkční záložní stromy, restic identity a secrets musí zůstat oddělené. Produkční secrets se z testovacích hesel neodvozují přenosem.
-- Zálohování je součást etapy A a musí být dokončené před produkčním přechodem. Samostatně se eviduje lokální příprava, Restic a skutečný obsah, pgBackRest full backup a archivace WAL, retenční politika, kontrola integrity, ověřená obnova a postup obnovy po výpadku.
-- Před produkčním přechodem je povinná **konzistentní a ověřitelná** záloha testovací databáze a ověřená obnova na testovacím prostředí. Testovací záloha se do produkce neobnovuje. Produkční databáze vznikne z projektových migrací. Historický požadavek R42 na obnovení testovací databáze v produkci je nahrazený rozhodnutím z 20. 12. 2026 v [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
-- Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co plánovaný produkční přechod podle R42 a etap A–D.
-- **Aktuální stav záloh 27. 12. 2026:** lokální příprava `20261227T203228Z-1087011-15826` a navazující Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` jsou doložené. Jde o úspěšnou tvorbu snapshotu a evidenci jeho identity. Není to test obnovy a neuzavírá DR testy. Detail: [Provozní evidence 27. 12. 2026](#provozní-evidence-27-12-2026).
+- Zálohování musí zůstat samostatně evidované: lokální příprava, Restic a skutečný obsah, pgBackRest full backup a archivace WAL, retenční politika, kontrola integrity, ověřená obnova a postup obnovy po výpadku.
+- Testovací záloha se do produkce neobnovuje. Produkční databáze vzniká z projektových migrací. Historický požadavek R42 na obnovení testovací databáze v produkci je nahrazený rozhodnutím z 20. 12. 2026 v [decisions.md](decisions.md#doplnění-20-12-2026-testovací-data-se-do-produkce-nepřenášejí).
+- Runbook [Úplná obnova na novém VPS](#úplná-obnova-na-novém-vps) řeší ztrátu nebo kompromitaci hostitele. **Není** totéž co historický produkční přechod podle R42 a etap A–D.
+- **Historický stav záloh 27. 12. 2026:** lokální příprava `20261227T203228Z-1087011-15826` a navazující Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16` jsou doložené na tehdejším testovacím VPS. Jde o úspěšnou tvorbu snapshotu a evidenci jeho identity. Není to test obnovy a neuzavírá DR testy. Aktuální stav produkčního zálohování je **NEOVĚŘENO**. Detail: [Provozní evidence 27. 12. 2026](#provozní-evidence-27-12-2026).
 - **Stav 20. 12. 2026:** PostgreSQL je running a healthy. Stanza `sjv` je vytvořená a kontrola úspěšná. WAL archivace je úspěšná. Lokální příprava a denní Restic snapshoty jsou provozně doložené. `restic check` a `pgbackrest --stanza=sjv --repo=1 verify` jsou **PROVOZNĚ OVĚŘENO**. N2 restore test je **HOTOVO · PROVOZNĚ OVĚŘENO NA TESTOVACÍM VPS**: run_id `20261220T132156Z-368518`, backup_label `20261220-120257F`, fyzická obnova, `pg_amcheck` a logická obnova dumpu. N2 ani kontroly repository neověřují obnovu celého Restic snapshotu. Produkční záložní cíl ani postup přechodu **nejsou** hotové. Tato evidence zůstává historická a používá starší přípravu než 27. 12. 2026.
 
 **Denní historie:** tabulky `meter_daily_values` (trvale, dešifrované včetně carry-forward) a `raw_telegram_daily` (cílová retence 36 měsíců) jsou součástí PostgreSQL a tedy **pravidelné zálohy pgBackRest + vzdálený Restic**. Samostatný export denní historie se nezavádí. Obnova historie = obnova DB / PITR dle této strategie. Denní snapshoty, kontroly integrity a N2 restore test 20. 12. 2026 jsou doložené. Obnova celého Restic snapshotu, PITR na zvolený čas a DR test zůstávají k ověření.

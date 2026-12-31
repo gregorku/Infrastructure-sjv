@@ -1,7 +1,7 @@
 # Návrh implementace R39 — S0a / S0b
 
 **Stav dokumentu:** schválený návrhový text (6. revize). Pravidla R39 / Q* se nemění.
-Datum textu: 2026-12-02 (doplnění §3.1b). **Aktuální stav kódu a izolovaných testů: 22. 12. 2026** (tabulka níže). Historický stav kódu 2026-12-03 zůstává v §1. Historické izolované výsledky 19. 12. 2026 patřily headu `0031`.
+Datum textu: 2026-12-02 (doplnění §3.1b). **Aktuální stav kódu: 31. 12. 2026** (zdrojový head `0041_meter_installation_display`). Historický stav tabulky 22. 12. 2026 zůstává níže jako tehdejší evidence. Historický stav kódu 2026-12-03 zůstává v §1. Historické izolované výsledky 19. 12. 2026 patřily headu `0031`.
 Závazné zdroje: [data-contract.md](data-contract.md), [decisions.md](decisions.md) (R39), [database-design.md](database-design.md), [data-ingestion.md](data-ingestion.md), [next-steps.md](next-steps.md), [project-state.md](project-state.md).
 
 Tento dokument **nemění** společný datový kontrakt. Implementace probíhá po krocích §9 (M1…).
@@ -16,7 +16,7 @@ Zachována je osa 5./6. revize (trigger ≠ invalidace).
 | M2 `raw_telegram_daily` (`0010`), commit `867b17a` | **HOTOVO v kódu** |
 | Q11 COMMIT per meter (A) | **schváleno** |
 | M3 close + consumer (`0011`) | **HOTOVO v kódu**; izolované PG IT 19. 12. 2026 PASS; provozní scheduler ne |
-| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Historický head 19. 12. 2026: `0031_ingest_rejections_mqtt_delivery`. Zdrojový kód má Alembic head `0039_install_initial_lock_all` · **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO** 30. 12. 2026. Izolované ověření není nasazení na živou databázi. Poslední doložený stav živé testovací DB zůstává `0034_provision_role` · ověřeno 28. 12. 2026. Migrace 0035–0039 na živé DB jako aplikované doložené nejsou |
+| Alembic head | historický stav tabulky 2026-12-03: **`0018_close_meter_day_select`**. Historický head 19. 12. 2026: `0031_ingest_rejections_mqtt_delivery`. Aktuální zdrojový kód má Alembic head `0041_meter_installation_display` · **IMPLEMENTOVÁNO · NEOVĚŘENO**. Izolovaný běh 30. 12. 2026 zůstal na `0039_install_initial_lock_all` · **IMPLEMENTOVÁNO · IZOLOVANĚ OVĚŘENO**. Izolované ověření není nasazení na živou databázi a nedokládá head 0041. Alembic head produkční databáze je **NEOVĚŘENO**. SQL kontrola 31. 12. 2026 doložila 2 699 uložených telegramů z 90 různých měřidel a head tím nedoložila. Historický poslední doložený stav živé testovací DB zůstává `0034_provision_role` · ověřeno 28. 12. 2026. Migrace 0035–0041 na produkční databázi jako aplikované doložené nejsou |
 | Izolované PG IT | **IZOLOVANĚ OVĚŘENO 22. 12. 2026** na head `0032` podle doložených výsledků v [project-state.md](project-state.md). Historický PASS 19. 12. 2026 byl na headu `0031`. Historický stav 2026-12-03: NEOVĚŘENO na 0011 |
 | M3 předimplementační revize | **HOTOVO** |
 | Writer reading→enqueue | nezačato (mimo M3). Provozní close scheduler chybí |
