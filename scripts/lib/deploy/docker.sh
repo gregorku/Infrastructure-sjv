@@ -1300,7 +1300,7 @@ docker_wmbusmeters_run() {
     docker_wmbusmeters_refuse_test_mode
     for arg in "$@"; do
         case "${arg}" in
-            --help|--version|--listdrivers=sontex868|--format=json|--silent) ;;
+            --help|--version|--listdrivers=sontex868|--printdriver=sontex868|--format=json|--silent) ;;
             "${SJV_WMBUSMETERS_PUBLIC_TELEGRAM}") ;;
             MyHeatCoster|sontex868|27282728|NOKEY) ;;
             *) fail "Refusing an unexpected wmbusmeters argument." ;;

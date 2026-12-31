@@ -72,8 +72,13 @@ version_out="$(docker_wmbusmeters_run --version 2>&1)"
 ${WMBUS_COMMIT}" ]] || fail "wmbusmeters --version did not report 3.1.1 and the pinned commit."
 ok "Runtime smoke test: --version reported 3.1.1 and ${WMBUS_COMMIT}."
 
-drivers_out="$(docker_wmbusmeters_run --listdrivers=sontex868)"
-[[ "${drivers_out}" == *sontex868* ]] || fail "Driver sontex868 is not available in the image."
+drivers_out="$(docker_wmbusmeters_run --printdriver=sontex868)"
+[[ "${drivers_out}" == *"name=sontex868"* ]] \
+    || fail "Driver sontex868 is not available in the image."
+[[ "${drivers_out}" == *"meter_type=HeatCostAllocationMeter"* ]] \
+    || fail "Driver sontex868 has an unexpected meter type."
+[[ "${drivers_out}" == *"history_17"* ]] \
+    || fail "Driver sontex868 is missing its monthly history fields."
 ok "Runtime smoke test: driver sontex868 is listed."
 smoke="PASS"
 
