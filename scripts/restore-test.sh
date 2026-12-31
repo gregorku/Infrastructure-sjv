@@ -232,7 +232,7 @@ n2_precheck() {
 
     [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Restore test cannot run in test mode."
     require_root
-    require_mountpoint "${BASE_DIR}"
+    require_runtime_mounts
     require_command docker
     require_command hostname
     require_command find

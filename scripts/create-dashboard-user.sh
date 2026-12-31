@@ -24,7 +24,7 @@ esac
 
 print_header "Dashboard BasicAuth"
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 require_command htpasswd
 [[ -d "${TRAEFIK_DIR}/users" && ! -L "${TRAEFIK_DIR}/users" ]] \
     || fail "Dashboard user directory is missing. Run ./scripts/init.sh."

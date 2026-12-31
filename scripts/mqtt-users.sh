@@ -116,7 +116,7 @@ esac
 print_header "MQTT ESP accounts"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 mqtt_users_require_tools
 env_load_runtime
 

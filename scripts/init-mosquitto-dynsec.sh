@@ -50,7 +50,7 @@ esac
 print_header "Mosquitto Dynamic Security bootstrap"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 dynsec_require_tools
 env_load_runtime
 dynsec_load_operational_secrets

@@ -40,9 +40,10 @@ sjv_test_base_acceptable() {
     [[ "${physical}" == "${path}" ]]
 }
 
-# SJV_TEST_BASE_DIR replaces /docker-data for the automated tests only.
-# It must be a directory created by scripts/test.sh inside .test-tmp of this
-# checkout, so a stray variable can never redirect a real installation.
+# SJV_TEST_BASE_DIR replaces /docker-data and /docker-zaloha for the automated
+# tests only. It must be a directory created by scripts/test.sh inside
+# .test-tmp of this checkout, so a stray variable can never redirect a real
+# installation.
 if [[ -n "${SJV_TEST_BASE_DIR:-}" ]]; then
     if ! sjv_test_base_acceptable "${SJV_TEST_BASE_DIR}" "${TEST_TMP_ROOT}"; then
         printf '%s\n' "SJV_TEST_BASE_DIR must be an existing test directory under ${TEST_TMP_ROOT}." >&2
@@ -50,16 +51,19 @@ if [[ -n "${SJV_TEST_BASE_DIR:-}" ]]; then
     fi
     readonly SJV_TEST_MODE=1
     readonly BASE_DIR="${SJV_TEST_BASE_DIR}"
+    readonly BACKUP_BASE_DIR="${SJV_TEST_BASE_DIR}"
 else
     readonly SJV_TEST_MODE=0
     readonly BASE_DIR="/docker-data"
+    readonly BACKUP_BASE_DIR="/docker-zaloha"
 fi
 
 readonly PRODUCTION_BASE_DIR="/docker-data"
+readonly PRODUCTION_BACKUP_BASE_DIR="/docker-zaloha"
 readonly DATA_DIR="${BASE_DIR}/${STACK_NAME}"
 readonly STACKS_DIR="${BASE_DIR}/stacks"
 readonly STACK_DIR="${STACKS_DIR}/${STACK_NAME}"
-readonly BACKUP_LOCAL_DIR="${BASE_DIR}/backups/${STACK_NAME}"
+readonly BACKUP_LOCAL_DIR="${BACKUP_BASE_DIR}/backups/${STACK_NAME}"
 readonly STATE_DIR="${DATA_DIR}/state"
 readonly SECRETS_DIR="${DATA_DIR}/secrets"
 readonly APP_KEK_FILE="${SECRETS_DIR}/app-kek"
@@ -73,7 +77,7 @@ readonly RUNTIME_DIR="${STACK_DIR}/runtime"
 
 # Values written into .env must describe the production layout even in tests.
 readonly PRODUCTION_DATA_DIR="${PRODUCTION_BASE_DIR}/${STACK_NAME}"
-readonly PRODUCTION_BACKUP_LOCAL_DIR="${PRODUCTION_BASE_DIR}/backups/${STACK_NAME}"
+readonly PRODUCTION_BACKUP_LOCAL_DIR="${PRODUCTION_BACKUP_BASE_DIR}/backups/${STACK_NAME}"
 
 readonly ENV_FILE="${STACK_DIR}/.env"
 readonly ENV_EXAMPLE_FILE="${GIT_DIR}/.env.example"

@@ -59,6 +59,7 @@ n2_work_root_safe() {
     [[ "${root}" != "${live_pgdata}" && "${root}" != "${live_pgdata}/"* ]] || return 1
     [[ "${root}" != "${repo}" && "${root}" != "${repo}/"* ]] || return 1
     [[ "${root}" != /docker-data && "${root}" != /docker-data/* ]] || return 1
+    [[ "${root}" != /docker-zaloha && "${root}" != /docker-zaloha/* ]] || return 1
     return 0
 }
 

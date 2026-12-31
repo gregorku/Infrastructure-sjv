@@ -38,7 +38,7 @@ case "${action}" in
 esac
 
 require_root
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 
 case "${action}" in
     status) backup_show_status ;;

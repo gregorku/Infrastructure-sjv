@@ -28,11 +28,19 @@ require_mountpoint() {
         info "Test mode: mountpoint check skipped for ${path}."
         return 0
     fi
+    [[ ! -L "${path}" ]] || fail "${path} is a symlink. Refusing to use it as a mountpoint."
     [[ -d "${path}" ]] || fail "${path} does not exist. This project does not create the Incus disk."
-    findmnt -T "${path}" >/dev/null 2>&1 || fail "${path} is not a mount. Refusing to store data on the container root filesystem."
+    findmnt -T "${path}" >/dev/null 2>&1 || fail "${path} is not a mount. Refusing to store files on the container root filesystem."
     local target
     target="$(findmnt -T "${path}" -n -o TARGET)"
     [[ "${target}" == "${path}" ]] || fail "${path} is not the mountpoint (findmnt reports ${target})."
+}
+
+# Data stay on /docker-data. Local backups stay on the separate Incus volume
+# mounted at /docker-zaloha. Both mounts are required before any layout write.
+require_runtime_mounts() {
+    require_mountpoint "${BASE_DIR}"
+    require_mountpoint "${BACKUP_BASE_DIR}"
 }
 
 file_mode() { stat -c '%a' "$1"; }

@@ -87,6 +87,7 @@ n4_work_root_safe() {
     [[ "${root}" != "${live_pgdata}" && "${root}" != "${live_pgdata}/"* ]] || return 1
     [[ "${root}" != "${live_repo}" && "${root}" != "${live_repo}/"* ]] || return 1
     [[ "${root}" != /docker-data && "${root}" != /docker-data/* ]] || return 1
+    [[ "${root}" != /docker-zaloha && "${root}" != /docker-zaloha/* ]] || return 1
     return 0
 }
 
@@ -99,6 +100,7 @@ n4_source_repo_allowed() {
     [[ "${repo}" == "${expected}" ]] || return 1
     [[ "${repo}" != "${live_repo}" && "${repo}" != "${live_repo}/"* ]] || return 1
     [[ "${repo}" != /docker-data && "${repo}" != /docker-data/* ]] || return 1
+    [[ "${repo}" != /docker-zaloha && "${repo}" != /docker-zaloha/* ]] || return 1
     return 0
 }
 

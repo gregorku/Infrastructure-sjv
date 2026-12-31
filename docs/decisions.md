@@ -641,7 +641,7 @@ Projekt rozlišuje dvě oddělená umístění. Samotná existence adresáře ne
 
 #### A. Provozovaný VPS (lokální záložní strom)
 
-- Cesta (framework): `BACKUP_LOCAL_DIR` = `/docker-data/backups/infrastructure-sjv` (`scripts/config.sh`, `.env.example`, validace `check-env.sh`).
+- Cesta (framework): `BACKUP_LOCAL_DIR` = `/docker-zaloha/backups/infrastructure-sjv` (`scripts/config.sh`, `.env.example`, validace `check-env.sh`). `/docker-zaloha` je samostatný Incus storage volume. Aplikační data zůstávají pod `/docker-data`.
 - Obsah dle layoutu: `pgbackrest/`, `preparations/`, `dumps/`, `files/` (příprava publikuje pod `preparations/<id>`; denní Restic čte `pgbackrest` + přípravu, ne kořenové `dumps`/`files` mounty kontejneru).
 - Stav: adresářová struktura a skripty **implementovány**. Doložení 20. 12. 2026: lokální příprava a denní snapshot na testovacím VPS. Pozdější doložení téhož dne: N2, `restic check` a `pgbackrest verify`. Historický mezistav: N2 OPEN. Obnova celého Restic snapshotu zůstává otevřená (viz [project-state.md](project-state.md)).
 

@@ -184,7 +184,7 @@ collector_check_runtime_stack() {
 print_header "${PROJECT_NAME} collector deploy"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 collector_check_runtime_stack
 ok "Runtime collector sources match the checkout."
 env_load_runtime

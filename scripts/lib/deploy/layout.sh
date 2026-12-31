@@ -10,16 +10,23 @@ assert_layout_paths() {
     done
     [[ "${STACK_DIR}" == "${STACKS_DIR}/${STACK_NAME}" ]] || fail "STACK_DIR is not under this project's stack name."
     case "${GIT_DIR}" in
-        "${BASE_DIR}"/stacks|"${BASE_DIR}"/stacks/*|"${DATA_DIR}"|"${DATA_DIR}"/*|"${BACKUP_LOCAL_DIR}"|"${BACKUP_LOCAL_DIR}"/*)
+        "${BASE_DIR}"/stacks|"${BASE_DIR}"/stacks/*|"${DATA_DIR}"|"${DATA_DIR}"/*|"${BACKUP_BASE_DIR}"|"${BACKUP_BASE_DIR}"/*|"${BACKUP_LOCAL_DIR}"|"${BACKUP_LOCAL_DIR}"/*)
             fail "The Git checkout must not live inside the stack, data or backup directory."
             ;;
     esac
     [[ "${DATA_DIR}" != "${STACK_DIR}" && "${BACKUP_LOCAL_DIR}" != "${STACK_DIR}" ]] \
         || fail "Data and backups must stay outside the stack directory."
+    [[ "${BACKUP_LOCAL_DIR}" == "${BACKUP_BASE_DIR}/backups/${STACK_NAME}" ]] \
+        || fail "BACKUP_LOCAL_DIR is not under the backup volume."
     if [[ "${SJV_TEST_MODE}" -eq 0 ]]; then
         case "${BASE_DIR}" in
             "${GIT_DIR}"|"${GIT_DIR}"/*) fail "Runtime data must not live inside the Git checkout." ;;
         esac
+        case "${BACKUP_BASE_DIR}" in
+            "${GIT_DIR}"|"${GIT_DIR}"/*) fail "Local backups must not live inside the Git checkout." ;;
+        esac
+        [[ "${BACKUP_BASE_DIR}" != "${BASE_DIR}" ]] \
+            || fail "Local backups must stay on a separate volume from runtime data."
     fi
 }
 
@@ -146,20 +153,22 @@ layout_prepare_mosquitto_mount() {
 
 # Directories created by init.sh. The PostgreSQL mount stays owned by root.
 # Mode 2770 and, when init runs as root, group 999 let the official image
-# user (uid/gid 999) create its data directory inside the mount. The parent
-# backup directory stays mode 700, so a host process cannot walk in from
-# outside. Mosquitto data is owned by uid/gid 1883 when init runs as root.
+# user (uid/gid 999) create its data directory inside the mount. Local backups
+# are created only under the already mounted backup volume. The parent backup
+# directory stays mode 700, so a host process cannot walk in from outside.
+# Mosquitto data is owned by uid/gid 1883 when init runs as root.
 # MQTT TLS PEMs are not stored under mosquitto/ (Traefik terminates TLS).
 # Traefik and CrowdSec directories hold no bouncer key yet.
 layout_prepare() {
     print_section "Directory layout"
+    require_runtime_mounts
     assert_layout_paths
     ensure_dir "${STACKS_DIR}" 755
     ensure_dir "${STACK_DIR}" 750
     ensure_dir "${DATA_DIR}" 755
     ensure_dir "${STATE_DIR}" 700
     ensure_dir "${SECRETS_DIR}" 700
-    ensure_dir "${BASE_DIR}/backups" 755
+    ensure_dir "${BACKUP_BASE_DIR}/backups" 755
     ensure_dir "${BACKUP_LOCAL_DIR}" 700
     layout_prepare_postgres_mount "${BACKUP_LOCAL_DIR}/pgbackrest"
     layout_prepare_postgres_mount "${BACKUP_LOCAL_DIR}/pgbackrest/archive"

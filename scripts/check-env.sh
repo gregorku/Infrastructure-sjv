@@ -49,7 +49,7 @@ check_env_backups() {
 print_header "Check environment"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 
 print_section "Files"
 if path_present "${GIT_DIR}/.env"; then

@@ -44,7 +44,7 @@ init_backup_ready() {
 print_header "${PROJECT_NAME} backup repository"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 env_load_runtime
 if [[ -z "${RUNTIME_ENV[RESTIC_REPOSITORY]:-}" ]]; then
     info "Remote backup is not configured. The repository was not initialized."

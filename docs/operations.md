@@ -25,7 +25,7 @@ Schválené rozhodnutí: [R42](decisions.md). Tento provozní dokument popisuje 
 | Git checkout | `/incus-dir/git/Infrastructure-sjv` (konvence) | Zdroje, skripty, šablony Compose; **ne** runtime `.env` |
 | Runtime stack | `/docker-data/stacks/infrastructure-sjv` | Kopie Compose/configs/build contextů, runtime `.env` |
 | Persistentní data | `/docker-data/infrastructure-sjv` | Traefik, CrowdSec, PGDATA, Mosquitto data (bez PEM), state, secrets |
-| Lokální zálohy (umístění A) | `/docker-data/backups/infrastructure-sjv` | `pgbackrest/`, `preparations/`, layout `dumps/`, `files/` (`BACKUP_LOCAL_DIR`) |
+| Lokální zálohy (umístění A) | `/docker-zaloha/backups/infrastructure-sjv` | `pgbackrest/`, `preparations/`, layout `dumps/`, `files/` (`BACKUP_LOCAL_DIR`); `/docker-zaloha` je samostatný Incus storage volume |
 
 `init.sh` synchronizuje stack **ze** checkoutu **do** `/docker-data/stacks/...`. Skripty se spouští z checkoutu a pracují s cestami z `config.sh` / runtime `.env` (`DATA_DIR`, `BACKUP_LOCAL_DIR`).
 
@@ -37,7 +37,7 @@ Rozlišovat: připravená infrastruktura · nakonfigurovaná záloha · úspěš
 
 | Položka | Hodnota | Ověření |
 | --- | --- | --- |
-| Cesta | `/docker-data/backups/infrastructure-sjv` | Doloženo: `scripts/config.sh` (`BACKUP_LOCAL_DIR`), `.env.example`, validace `check-env.sh`, Compose `30-backup.yml` mounty `${BACKUP_LOCAL_DIR}/…` |
+| Cesta | `/docker-zaloha/backups/infrastructure-sjv` | Doloženo: `scripts/config.sh` (`BACKUP_LOCAL_DIR`), `.env.example`, validace `check-env.sh`, Compose `30-backup.yml` mounty `${BACKUP_LOCAL_DIR}/…`. `/docker-data` a `/docker-zaloha` jsou oddělené Incus svazky |
 | Obsah | `pgbackrest/`, `preparations/` (+ layout `dumps/`, `files/`) | Layout zakládá `init.sh`; denní Restic čte `pgbackrest` + `preparations/<id>` |
 | Provozní denní úspěch | — | **Neověřeno** / report selhání 0 souborů (2. 12. 2026) |
 | Obnova z lokálního stromu na VPS | izolovaný pgBackRest test 20. 11. 2026 mimo `/docker-data` | Produkční obnova na VPS **neověřena**; `restore.sh` chybí |
@@ -56,8 +56,9 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 
 ## Předpoklady
 
-- Incus kontejner podle E1 z [external-changes.md](external-changes.md) s připojeným `/docker-data` (samostatný mountpoint, `require_mountpoint` jinak skript zastaví).
-- Git checkout mimo `/docker-data`, podle konvence `/incus-dir/git/Infrastructure-sjv` (cesta ještě k potvrzení, viz [architecture.md](architecture.md)).
+- Incus kontejner podle E1 z [external-changes.md](external-changes.md) s připojeným `/docker-data` (samostatný mountpoint, `require_runtime_mounts` jinak skript zastaví).
+- Samostatný Incus storage volume připojený jako `/docker-zaloha`. Když tento mountpoint chybí, instalační skripty skončí chybou ještě před založením záložních adresářů a zálohy se nezačnou ukládat na kořenový souborový systém kontejneru.
+- Git checkout mimo `/docker-data` i `/docker-zaloha`, podle konvence `/incus-dir/git/Infrastructure-sjv` (cesta ještě k potvrzení, viz [architecture.md](architecture.md)).
 - Bash 5, coreutils, `findmnt`, `flock`, `awk`. Skripty kontrolují dostupnost příkazů samy.
 - Instalační skripty běží jako root. `test.sh` root nepotřebuje.
 
@@ -77,14 +78,14 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 | `/docker-data/infrastructure-sjv/crowdsec/data` | 700 | data CrowdSec |
 | `/docker-data/infrastructure-sjv/postgresql` | 2770, vlastník root, skupina 999 při instalaci rootem | mount `/var/lib/postgresql`. Data jsou v `19/docker` podle oficiálního image |
 | `/docker-data/infrastructure-sjv/mosquitto/data` | 700, vlastník 1883:1883 při instalaci rootem | `dynamic-security.json` (0640 root:1883) a SQLite persistence; JSON zakládá `init-mosquitto-dynsec.sh`, není v Gitu. Adresář `mosquitto/certs` se nezakládá (MQTT TLS v Traefiku) |
-| `/docker-data/backups/infrastructure-sjv` | 700 | lokální zálohy: `pgbackrest/`, `preparations/`; `init.sh` zakládá i `dumps/` a `files/` (nejsou mountem `sjv-backup`) |
-| `/docker-data/backups/infrastructure-sjv/preparations` | 700 | immutable přípravy, marker `current` a manifesty |
-| `/docker-data/backups/infrastructure-sjv/pgbackrest` | 2770, vlastník root, skupina 999 při instalaci rootem | repozitář pgBackRest. Rodičovský adresář záloh zůstává 700 |
+| `/docker-zaloha/backups/infrastructure-sjv` | 700 | lokální zálohy: `pgbackrest/`, `preparations/`; `init.sh` zakládá i `dumps/` a `files/` (nejsou mountem `sjv-backup`) |
+| `/docker-zaloha/backups/infrastructure-sjv/preparations` | 700 | immutable přípravy, marker `current` a manifesty |
+| `/docker-zaloha/backups/infrastructure-sjv/pgbackrest` | 2770, vlastník root, skupina 999 při instalaci rootem | repozitář pgBackRest. Rodičovský adresář záloh zůstává 700 |
 | `/docker-data/infrastructure-sjv/backup-locks` | 700 | zámky `sjv-backup` a budoucí lokální zálohy |
 | `/docker-data/infrastructure-sjv/secrets/restic-key-password` | 600 | heslo klíče restic, až ho správce vytvoří |
 | `/docker-data/infrastructure-sjv/secrets/restic-rest-server.crt` | 644 | TLS certifikát domácího `rest-server`, až ho správce uloží |
 
-`init.sh`, `update-env.sh` i `check-env.sh` nejdřív ověří, že `/docker-data` je mountpoint. Když není, skončí chybou a nezaloží adresář ani `.env`. `init.sh` adresáře vytvoří, příliš otevřená práva zúží a odmítne symlinky nebo adresáře jiného vlastníka. Adresář, ve kterém leží `.env`, `update-env.sh` odmítne, když je zapisovatelný pro skupinu nebo ostatní, a práva mu nemění. Datové adresáře PostgreSQL a pgBackRest mají záměrně mód 2770. Nic nemaže.
+`init.sh`, `update-env.sh` i `check-env.sh` nejdřív ověří, že `/docker-data` i `/docker-zaloha` jsou mountpointy. Když některý není, skončí chybou a nezaloží adresář ani `.env`. Záložní strom se nezakládá na kořenovém souborovém systému kontejneru. `init.sh` adresáře vytvoří, příliš otevřená práva zúží a odmítne symlinky nebo adresáře jiného vlastníka. Adresář, ve kterém leží `.env`, `update-env.sh` odmítne, když je zapisovatelný pro skupinu nebo ostatní, a práva mu nemění. Datové adresáře PostgreSQL a pgBackRest mají záměrně mód 2770. Nic nemaže. Opakované spuštění `init.sh` existující adresáře nemaže a práva neuvolňuje.
 
 ## Postup první instalace
 
@@ -512,7 +513,7 @@ Proměnné, které v `.env` jsou, ale politika je nezná, se nemažou. Přesunou
 
 ## Testovací režim
 
-`SJV_TEST_BASE_DIR` přesměruje `/docker-data` jen do adresáře `.test-tmp/<běh>/base` uvnitř checkoutu. Porovnání je textové, ne regulární výraz, a symlink v kterékoli složce cesty je odmítnutý. V testovacím režimu se přeskočí kontrola rootu a mountpointu. Používá ho jen `test.sh`, ruční použití není potřeba.
+`SJV_TEST_BASE_DIR` přesměruje `/docker-data` i `/docker-zaloha` jen do adresáře `.test-tmp/<běh>/base` uvnitř checkoutu. Porovnání je textové, ne regulární výraz, a symlink v kterékoli složce cesty je odmítnutý. V testovacím režimu se přeskočí kontrola rootu a mountpointu. Používá ho jen `test.sh`, ruční použití není potřeba.
 
 ## Sítě a bouncer
 
@@ -607,7 +608,7 @@ Běžná záloha a obnova do samostatného clusteru jsou různé operace. První
 
 Izolovaný test 20. 11. 2026 na PostgreSQL 19.0 a pgBackRest 2.60.1 provedl v pořadí `pgbackrest --stanza=sjv stanza-create`, `pgbackrest --stanza=sjv check` a `pgbackrest --stanza=sjv --type=full backup`. Repozitář byl zapisovatelný mount `/backup/pgbackrest`, `archive_mode=on` a `archive_command` posílal WAL přes `pgbackrest --stanza=sjv archive-push %p`. Plná záloha `20261120-212608F` měla 30,3 MB a 1 273 souborů. Archiv obsahoval WAL `000000010000000000000001` až `000000010000000000000005`. `expire-auto` zůstalo vypnuté a `pgbackrest expire` se nespustil.
 
-Tento test neběžel na `/docker-data`, nespustil `backup.sh` a nevytvořil rozdílovou zálohu ani vzdálenou Restic kopii. Produkční adresáře pro stejné cesty v kontejneru jsou `/docker-data/infrastructure-sjv/postgresql` a `/docker-data/backups/infrastructure-sjv/pgbackrest`.
+Tento test neběžel na `/docker-data`, nespustil `backup.sh` a nevytvořil rozdílovou zálohu ani vzdálenou Restic kopii. Produkční adresáře pro stejné cesty v kontejneru jsou `/docker-data/infrastructure-sjv/postgresql` a `/docker-zaloha/backups/infrastructure-sjv/pgbackrest`.
 
 ### Obnova do samostatného clusteru
 
@@ -639,7 +640,7 @@ Uživatel 20. 12. 2026 schválil pokračování K1 na **testovacím** VPS i při
 Konfigurace:
 - služba a kontejner `sjv-postgresql`, image `infrastructure-sjv/sjv-postgresql:19.0`, základ `POSTGRES_IMAGE` (`postgres:19.0` + digest), pgBackRest `2.60.1` — `compose/40-postgresql.yml`, `postgresql/Dockerfile`, `.env.example`
 - data `/docker-data/infrastructure-sjv/postgresql` → `/var/lib/postgresql`, PGDATA `/var/lib/postgresql/19/docker`
-- repository `/docker-data/backups/infrastructure-sjv/pgbackrest` → `/backup/pgbackrest`
+- repository `/docker-zaloha/backups/infrastructure-sjv/pgbackrest` → `/backup/pgbackrest`
 - síť jen `sjv-internal`, bez publikovaného portu
 - healthcheck `pg_isready` na `PG_DB` a `PG_BOOTSTRAP_USER`
 - role vznikají jen při prvním startu prázdného PGDATA ze `postgresql/docker-entrypoint-initdb.d/`
@@ -655,21 +656,22 @@ Provádět na testovacím `sjv-monitoring`. Při jakékoli odchylce zastavit.
 ```bash
 hostname
 findmnt /docker-data
+findmnt /docker-zaloha
 sudo ./scripts/check-env.sh
 sudo stat -c '%a %U %G %n' \
   /docker-data/infrastructure-sjv/postgresql \
-  /docker-data/backups/infrastructure-sjv/pgbackrest \
-  /docker-data/backups/infrastructure-sjv/pgbackrest/archive
+  /docker-zaloha/backups/infrastructure-sjv/pgbackrest \
+  /docker-zaloha/backups/infrastructure-sjv/pgbackrest/archive
 sudo ls -la /docker-data/infrastructure-sjv/postgresql
-sudo ls -la /docker-data/backups/infrastructure-sjv/pgbackrest
-sudo test ! -e /docker-data/backups/infrastructure-sjv/preparations/current && echo 'N2: current missing (expected until N2)'
+sudo ls -la /docker-zaloha/backups/infrastructure-sjv/pgbackrest
+sudo test ! -e /docker-zaloha/backups/infrastructure-sjv/preparations/current && echo 'N2: current missing (expected until N2)'
 docker network inspect sjv-internal >/dev/null
 docker inspect sjv-postgresql --format '{{.State.Status}} {{.State.Health.Status}}' || true
 test -f /docker-data/stacks/infrastructure-sjv/runtime/traefik-proxy-address
 test -f /docker-data/stacks/infrastructure-sjv/compose/40-postgresql.yml
 ```
 
-Očekávání: `/docker-data` je mountpoint; `check-env.sh` skončí bez chyby; datový adresář a pgBackRest mají mód `2770`; `sjv-internal` existuje. Chybějící `preparations/current` je stav N2, ne důvod mazat data.
+Očekávání: `/docker-data` i `/docker-zaloha` jsou mountpointy; `check-env.sh` skončí bez chyby; datový adresář a pgBackRest mají mód `2770`; `sjv-internal` existuje. Chybějící `preparations/current` je stav N2, ne důvod mazat data.
 
 Rozhodnutí o PGDATA:
 - prázdný nebo chybějící `.../postgresql/19/docker` → první start smí inicializovat cluster a spustit init role
@@ -726,7 +728,7 @@ Pokud `info` už hlásí existující stanza, `stanza-create` znovu nespouštět
 ```bash
 docker inspect sjv-postgresql --format '{{.State.Health.Status}}'
 docker exec -u postgres -e LC_ALL=C sjv-postgresql pgbackrest --stanza=sjv check
-sudo ls -la /docker-data/backups/infrastructure-sjv/pgbackrest
+sudo ls -la /docker-zaloha/backups/infrastructure-sjv/pgbackrest
 docker logs --tail 80 sjv-postgresql
 ```
 

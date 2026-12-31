@@ -51,21 +51,27 @@ run_restore_n2_tests() {
     root="$(n2_work_root "20261220T120257Z-42")"
     t_check "the work root uses the project prefix under /tmp" \
         test "${root}" = "/tmp/sjv-n2-restore-20261220T120257Z-42"
-    if n2_work_root_safe "${root}" "20261220T120257Z-42" "${root}" /docker-data/backups/infrastructure-sjv/pgbackrest; then
+    if n2_work_root_safe "${root}" "20261220T120257Z-42" "${root}" /docker-zaloha/backups/infrastructure-sjv/pgbackrest; then
         t_fail "the work root cannot be the live PGDATA"
     else
         t_pass "the work root cannot be the live PGDATA"
     fi
     if n2_work_root_safe "/docker-data/tmp/sjv-n2-restore-20261220T120257Z-42" "20261220T120257Z-42" \
-        /docker-data/infrastructure-sjv/postgresql /docker-data/backups/infrastructure-sjv/pgbackrest; then
+        /docker-data/infrastructure-sjv/postgresql /docker-zaloha/backups/infrastructure-sjv/pgbackrest; then
         t_fail "the work root cannot sit under /docker-data"
     else
         t_pass "the work root cannot sit under /docker-data"
     fi
+    if n2_work_root_safe "/docker-zaloha/tmp/sjv-n2-restore-20261220T120257Z-42" "20261220T120257Z-42" \
+        /docker-data/infrastructure-sjv/postgresql /docker-zaloha/backups/infrastructure-sjv/pgbackrest; then
+        t_fail "the work root cannot sit under /docker-zaloha"
+    else
+        t_pass "the work root cannot sit under /docker-zaloha"
+    fi
     t_check "the approved /tmp work root is accepted" \
         n2_work_root_safe "${root}" "20261220T120257Z-42" \
             /docker-data/infrastructure-sjv/postgresql \
-            /docker-data/backups/infrastructure-sjv/pgbackrest
+            /docker-zaloha/backups/infrastructure-sjv/pgbackrest
 
     fixture="${T_RUN_DIR}/n2-fixture"
     repo="${fixture}/pgbackrest"

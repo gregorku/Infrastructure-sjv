@@ -30,7 +30,7 @@ esac
 print_header "Rotate Traefik access log"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 require_root
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 require_command gzip
 require_command truncate
 require_command sync

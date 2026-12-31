@@ -297,7 +297,7 @@ Rádiová identita telegramu a měřidla:
 
 | | A — VPS | B — PC server |
 | --- | --- | --- |
-| Umístění | `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR`) | `domaPcServer` + append-only `rest-server` (E5/E6) |
+| Umístění | `/docker-zaloha/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR`); `/docker-zaloha` je samostatný Incus storage volume | `domaPcServer` + append-only `rest-server` (E5/E6) |
 | Doloženo | `config.sh`, `.env.example`, Compose mounty, skripty. Doložení 20. 12. 2026: lokální příprava, full backup `20261220-075833F`, dump, stanza `sjv`, WAL archivace, N2, `pgbackrest verify` | návrh DNAT/WireGuard/rest-server; klientské `RESTIC_*`; starší snapshot `6ed56e7ca14702e44cac0d1483ef29e4a27ef5c39e7d186824264882dc5ba951`; novější snapshot `b482eacc955644452a2b35200bc22b5257eec36e0432ad6a687400d95c90f015`; `restic check` PASS |
 | Neověřeno | obnova celého Restic snapshotu; PITR na zvolený čas; produkční restore runbook | LAN IP/porty; obnova ze vzdálené kopie |
 | Doloženo 20. 12. 2026 | lokální příprava, full backup, dump, denní snapshoty, N2, `restic check`, `pgbackrest verify` | N2 ani kontroly repository nejsou obnova celého Restic snapshotu |

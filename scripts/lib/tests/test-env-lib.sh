@@ -173,6 +173,8 @@ test_env_validate() {
     expect_valid "a general DNS host name" MQTT_HOSTNAME=broker.a.example.net
     expect_valid "a hyphenated DNS host name" SJV_DOMAIN=my-app.example.net
     expect_valid "MQTT on the same host name as the site" MQTT_HOSTNAME=app.example.net
+    expect_valid "the canonical backup directory" \
+        BACKUP_LOCAL_DIR=/docker-zaloha/backups/infrastructure-sjv
 
     expect_invalid "a placeholder" "Placeholder is not usable: MQTT_HOSTNAME" MQTT_HOSTNAME=set_mqtt_hostname
     expect_invalid "an empty required value" "Empty variable: PG_DB" PG_DB=
@@ -183,6 +185,10 @@ test_env_validate() {
     expect_invalid "a single-label host name" "not a valid DNS host name" SJV_DOMAIN=sjv
     expect_invalid "a host name with an underscore" "not a valid DNS host name" MQTT_HOSTNAME=mqtt_broker.example.net
     expect_invalid "a changed framework path" "DATA_DIR must be" DATA_DIR=/srv/sjv
+    expect_invalid "the previous backup directory" "BACKUP_LOCAL_DIR must be" \
+        BACKUP_LOCAL_DIR=/docker-data/backups/infrastructure-sjv
+    expect_invalid "a backup directory under the data volume" "BACKUP_LOCAL_DIR must be" \
+        BACKUP_LOCAL_DIR=/docker-data/infrastructure-sjv/backups
     expect_invalid "an invalid time zone" "TZ is not" "TZ=Prague"
 
     local -A cfg=()

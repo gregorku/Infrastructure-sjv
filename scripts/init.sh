@@ -17,7 +17,7 @@ case "${1:-}" in
     "") ;;
     --help)
         printf '%s\n' "Usage: ./scripts/init.sh" \
-            "Creates the directory layout under ${BASE_DIR} and copies secret-free stack files, including postgresql/, backup/ and wmbusmeters/."
+            "Creates the directory layout under ${BASE_DIR} and ${BACKUP_BASE_DIR} and copies secret-free stack files, including postgresql/, backup/ and wmbusmeters/."
         exit 0
         ;;
     *) fail "Unknown option: $1" ;;
@@ -26,7 +26,7 @@ esac
 print_header "${PROJECT_NAME} initialization"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 layout_prepare
 layout_sync_stack
 if [[ -f "${ENV_FILE}" ]]; then

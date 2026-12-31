@@ -90,6 +90,14 @@ docker_data_snapshot() {
     fi
 }
 
+docker_zaloha_snapshot() {
+    if [[ -e /docker-zaloha || -L /docker-zaloha ]]; then
+        stat -c '%d %i %F' /docker-zaloha
+    else
+        printf 'absent\n'
+    fi
+}
+
 run_unprivileged() {
     case "${UNPRIV_MODE}" in
         direct)
@@ -179,8 +187,9 @@ test_scripts_guard() {
     run_script init.sh --bogus
     t_check "an unknown option is refused" bash -c '(( $1 != 0 )) && [[ "$2" == *"Unknown option"* ]]' _ "${T_RC}" "${T_OUT}"
 
-    local script docker_data_before ns_err=""
+    local script docker_data_before docker_zaloha_before ns_err=""
     docker_data_before="$(docker_data_snapshot)"
+    docker_zaloha_before="$(docker_zaloha_snapshot)"
     if prepare_unprivileged_launch; then
         for script in init.sh update-env.sh check-env.sh deploy.sh init-backup.sh init-mosquitto-dynsec.sh mqtt-users.sh post-deploy.sh reload.sh create-dashboard-user.sh rotate-traefik-logs.sh backup.sh restore-test.sh restore-snapshot-test.sh set-provision-password.sh; do
             run_unprivileged env -u SJV_TEST_MODE -u SJV_TEST_BASE_DIR NO_COLOR=1 "${REPO_ROOT}/scripts/${script}"
@@ -192,6 +201,8 @@ test_scripts_guard() {
     fi
     t_check "a refused non-root run creates no /docker-data" \
         bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+    t_check "a refused non-root run creates no /docker-zaloha" \
+        bash -c '[[ "$1" == "$2" ]]' _ "${docker_zaloha_before}" "$(docker_zaloha_snapshot)"
 
     # --map-root-user maps this process to root inside a user namespace.
     # --map-auto is not used: it needs subordinate ids and fails for root
@@ -211,6 +222,44 @@ test_scripts_guard() {
         done
         t_check "a refused mount check creates no /docker-data" \
             bash -c '[[ "$1" == "$2" ]]' _ "${docker_data_before}" "$(docker_data_snapshot)"
+        t_check "a refused mount check creates no /docker-zaloha" \
+            bash -c '[[ "$1" == "$2" ]]' _ "${docker_zaloha_before}" "$(docker_zaloha_snapshot)"
+    fi
+
+    if [[ -e /docker-zaloha || -L /docker-zaloha ]]; then
+        t_skip "missing /docker-zaloha mount (/docker-zaloha already exists; production scripts are not run against it)"
+    elif [[ -e /docker-data || -L /docker-data ]]; then
+        t_skip "missing /docker-zaloha mount (/docker-data already exists; production scripts are not run against it)"
+    elif ! command -v unshare >/dev/null 2>&1; then
+        t_skip "missing /docker-zaloha mount (unshare is not available)"
+    elif ! ns_err="$(unshare --map-root-user true 2>&1)"; then
+        t_skip "missing /docker-zaloha mount (user namespace is not available: ${ns_err})"
+    else
+        local missing_zaloha="${T_RUN_DIR}/missing-zaloha"
+        t_run unshare --map-root-user env -u SJV_TEST_BASE_DIR NO_COLOR=1 \
+            bash --noprofile --norc -c '
+                source "$1/scripts/config.sh"
+                source "$1/scripts/lib/logging.sh"
+                source "$1/scripts/lib/common.sh"
+                require_mountpoint "$2"
+            ' _ "${REPO_ROOT}" "${missing_zaloha}"
+        t_check "a missing backup mountpoint is refused" \
+            bash -c '(( $1 != 0 )) && [[ "$2" == *"does not exist"* ]]' _ "${T_RC}" "${T_OUT}"
+        t_check "a refused missing backup mount creates nothing" test ! -e "${missing_zaloha}"
+
+        mkdir -m 755 "${T_RUN_DIR}/plain-zaloha"
+        t_run unshare --map-root-user env -u SJV_TEST_BASE_DIR NO_COLOR=1 \
+            bash --noprofile --norc -c '
+                source "$1/scripts/config.sh"
+                source "$1/scripts/lib/logging.sh"
+                source "$1/scripts/lib/common.sh"
+                require_mountpoint "$2"
+            ' _ "${REPO_ROOT}" "${T_RUN_DIR}/plain-zaloha"
+        t_check "a directory that is not a mountpoint is refused" \
+            bash -c '(( $1 != 0 )) && [[ "$2" == *"is not a mount"* || "$2" == *"is not the mountpoint"* ]]' \
+            _ "${T_RC}" "${T_OUT}"
+        t_check "a refused non-mount backup directory is left unchanged" \
+            test -d "${T_RUN_DIR}/plain-zaloha"
     fi
 }
 
@@ -228,6 +277,10 @@ test_scripts_init() {
     t_check "state directory is private (700)" test "$(stat -c %a "${data}/state")" = 700
     t_check "secrets directory is private (700)" test "$(stat -c %a "${data}/secrets")" = 700
     t_check "backup directory is private (700)" test "$(stat -c %a "${T_BASE}/backups/infrastructure-sjv")" = 700
+    t_check "the canonical production backup path is on /docker-zaloha" \
+        test "${PRODUCTION_BACKUP_LOCAL_DIR}" = /docker-zaloha/backups/infrastructure-sjv
+    t_check "the example backup path matches the canonical production path" \
+        grep -qx 'BACKUP_LOCAL_DIR=/docker-zaloha/backups/infrastructure-sjv' "${ENV_EXAMPLE_FILE}"
     t_check "postgresql mount is group-writable for the image user" \
         test "$(stat -c %a "${data}/postgresql")" = 2770
     t_check "pgbackrest repository mount is group-writable for the image user" \

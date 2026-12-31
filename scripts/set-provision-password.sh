@@ -40,7 +40,7 @@ esac
 print_header "Provision role password"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Test mode cannot set the sjv_provision password."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 require_command docker
 env_load_runtime
 

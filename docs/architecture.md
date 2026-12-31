@@ -336,7 +336,7 @@ Cesty výše jsou kontrakt vlastního ESP a ručního importu přes administraci
 
 ## Data na disku
 
-`/docker-data` musí být mountpoint Incus disku. Skript ho nevytváří na kořenovém souborovém systému (stejně jako reference).
+`/docker-data` musí být mountpoint Incus disku. `/docker-zaloha` musí být mountpoint samostatného Incus storage volume. Skript ani jeden z těchto disků nevytváří na kořenovém souborovém systému kontejneru. Aplikační data, stav a secrets zůstávají pod `/docker-data/infrastructure-sjv`. Lokální zálohy patří pod `/docker-zaloha/backups/infrastructure-sjv`.
 
 | Účel | Cesta |
 | --- | --- |
@@ -348,7 +348,7 @@ Cesty výše jsou kontrakt vlastního ESP a ručního importu přes administraci
 | CrowdSec | `/docker-data/infrastructure-sjv/crowdsec/data` |
 | Hlavní klíč aplikace (KEK) | `/docker-data/infrastructure-sjv/secrets/app-kek`. 32 bajtů, mód 0600/0400. Záloha KEK je oddělená od databázové zálohy. Bez KEK obnovená databáze obálky AES klíčů nerozbalí. Tato implementace KEK nevytváří |
 | Stav skriptů | `/docker-data/infrastructure-sjv/state/` |
-| Lokální zálohy (umístění A) | `/docker-data/backups/infrastructure-sjv/` (`pgbackrest`, `preparations`, layout `dumps`/`files`) — `BACKUP_LOCAL_DIR` |
+| Lokální zálohy (umístění A) | `/docker-zaloha/backups/infrastructure-sjv/` (`pgbackrest`, `preparations`, layout `dumps`/`files`) — `BACKUP_LOCAL_DIR`; `/docker-zaloha` je samostatný Incus storage volume |
 | Vzdálená Restic kopie (umístění B) | append-only `rest-server` na `domaPcServer` přes WireGuard + DNAT (E5/E6); konkrétní LAN IP/porty **k doplnění** |
 
 Dvě záložní umístění a stavy ověření: [backup-strategy.md](backup-strategy.md#dvě-záložní-umístění), [operations.md](operations.md#dvě-záložní-umístění), R39.

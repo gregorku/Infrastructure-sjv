@@ -33,7 +33,7 @@ esac
 print_header "${PROJECT_NAME} wmbusmeters image test"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 
 if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
     fail "Test mode refuses wmbusmeters image checks."

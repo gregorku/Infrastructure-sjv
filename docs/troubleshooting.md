@@ -27,7 +27,7 @@ Aktuální stav: zdrojový kód má Alembic head `0039_install_initial_lock_all`
 
 **Potvrzeno více souběžných příčin:**
 
-1. **Chybí lokální příprava:** `/docker-data/backups/infrastructure-sjv/preparations/` je prázdný; marker `preparations/current` **neexistuje**. `scripts/backup.sh run` tedy ještě nevytvořil platnou přípravu (a bez běžícího PostgreSQL nelze dokončit pgBackRest/`pg_dump` větev).
+1. **Chybí lokální příprava:** `/docker-zaloha/backups/infrastructure-sjv/preparations/` je prázdný; marker `preparations/current` **neexistuje**. `scripts/backup.sh run` tedy ještě nevytvořil platnou přípravu (a bez běžícího PostgreSQL nelze dokončit pgBackRest/`pg_dump` větev).
 2. **Běžící image je zastaralý:** image `infrastructure-sjv/sjv-backup:0.19.1` Created **2026-11-22**; kontejner Up since **2026-12-02**. Skript v kontejneru denně zálohuje `/backup/pgbackrest` + **`/backup/dumps`** + **`/backup/files`**. Compose mountuje jen `pgbackrest` a `preparations` — `dumps`/`files` v kontejneru **nejsou**. Aktuální kód v repo už zálohuje `pgbackrest` + `preparations/<id>` (po validaci `current`), ale **není nasazený** v běžícím kontejneru. VPS git checkout: `e0e4c71` (za lokálním `abb2290` / `d6b219b`).
 3. **Prázdný obsah `pgbackrest`:** jen prázdný `archive/`; žádná stanza/backup data. `sjv-postgresql` **neběží** (žádný kontejner) → není co zálohovat do pgBackRest ani WAL.
 4. **Restic exit 3** při chybějících zdrojích (`dumps`/`files`) → stav `failed`, přesto vzniká **prázdný snapshot** (append-only remote). K 15. 12. 2026 odpoledne: řádově **~1073** snapshotů tag `daily`, size **0 B**, path jen `/backup/pgbackrest`.

@@ -272,7 +272,7 @@ EOF
     root="$(n4_work_root "${run_id}")"
     t_check "the work root uses the N4 prefix under /tmp" \
         test "${root}" = "/tmp/sjv-n4-restore-${run_id}"
-    if n4_work_root_safe "${root}" "${run_id}" "${root}" /docker-data/backups/infrastructure-sjv/pgbackrest; then
+    if n4_work_root_safe "${root}" "${run_id}" "${root}" /docker-zaloha/backups/infrastructure-sjv/pgbackrest; then
         t_fail "the work root cannot be the live PGDATA"
     else
         t_pass "the work root cannot be the live PGDATA"
@@ -280,16 +280,16 @@ EOF
     t_check "the approved /tmp work root is accepted" \
         n4_work_root_safe "${root}" "${run_id}" \
             /docker-data/infrastructure-sjv/postgresql \
-            /docker-data/backups/infrastructure-sjv/pgbackrest
-    if n4_source_repo_allowed "/docker-data/backups/infrastructure-sjv/pgbackrest" "${run_id}" \
-        /docker-data/backups/infrastructure-sjv/pgbackrest; then
+            /docker-zaloha/backups/infrastructure-sjv/pgbackrest
+    if n4_source_repo_allowed "/docker-zaloha/backups/infrastructure-sjv/pgbackrest" "${run_id}" \
+        /docker-zaloha/backups/infrastructure-sjv/pgbackrest; then
         t_fail "the live repository is refused as an N4 restore source"
     else
         t_pass "the live repository is refused as an N4 restore source"
     fi
     t_check "the restored snapshot repository is an allowed source" \
         n4_source_repo_allowed "/tmp/sjv-n4-restore-${run_id}/restore-target/backup/pgbackrest" \
-            "${run_id}" /docker-data/backups/infrastructure-sjv/pgbackrest
+            "${run_id}" /docker-zaloha/backups/infrastructure-sjv/pgbackrest
 
     repo="${fixture}/restore-target/backup/pgbackrest"
     target="${fixture}/restore-target"
@@ -465,7 +465,7 @@ EOF
     t_expect_fail "physical restore refuses the live repository" \
         "N4 path is outside the run directory." \
         docker_n4_restore_backup "sjv-n4-restore-${run_id}" "${T_RUN_DIR}/n4-pgdata" \
-            "/docker-data/backups/infrastructure-sjv/pgbackrest"
+            "/docker-zaloha/backups/infrastructure-sjv/pgbackrest"
     t_check "a refused live repository source never invokes docker" \
         test ! -s "${restore_log}"
     t_expect_fail "resume refuses the live PostgreSQL container" \

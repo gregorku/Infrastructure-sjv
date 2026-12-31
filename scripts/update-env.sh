@@ -25,7 +25,7 @@ esac
 print_header "Update runtime environment"
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || warn "Test mode: using ${BASE_DIR} instead of ${PRODUCTION_BASE_DIR}."
 check_environment
-require_mountpoint "${BASE_DIR}"
+require_runtime_mounts
 [[ -d "${STACK_DIR}" ]] || fail "Stack directory is missing. Run ./scripts/init.sh first."
 [[ -f "${STACK_DIR}/.env.example" ]] || fail "Stack is missing .env.example. Run ./scripts/init.sh."
 if ! cmp -s "${ENV_EXAMPLE_FILE}" "${STACK_DIR}/.env.example"; then

@@ -12,7 +12,7 @@ Stav: etapa A na testovacím VPS. Historické označení B2 zůstává u záloho
 
 Vývojová kontrola je `./scripts/test.sh`. Nepotřebuje root. Recovery, ACK sweep a meter-key testy potřebují lokální Docker daemon a sestaví dočasný image z `app/backend/Dockerfile.test`; hostitelské `uv` ani balíčky `psycopg` / `cryptography` se neinstalují. Ingest kontrakt běží hostitelským `python3`. Jednorázová izolovaná kontrola schématu a recovery je `app/backend/tests/isolated-schema-test.sh`: sestaví dočasný Python test image z `app/backend/Dockerfile.test`, spustí dočasné PostgreSQL 19.0 ve vlastní Docker síti, uvnitř image provede Alembic i Python testy a po běhu odstraní jen objekty označené vlastním run ID. Odmítne `/docker-data` i zděděné `SJV_DATABASE_URL`. Produkční Debian nepotřebuje `uv`, Alembic, SQLAlchemy ani Python testovací závislosti. Ani jeden z těchto běhů není instalace na VPS.
 
-Provozní instalace je ruční postup v testovacím Incus kontejneru `sjv-monitoring`. `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh`, `post-deploy.sh`, `reload.sh`, `create-dashboard-user.sh` a `rotate-traefik-logs.sh` chtějí root a mountpoint `/docker-data`. `shellcheck.sh` root nechce. Repozitář DNS, HAProxy, Incus ani firewall nemění.
+Provozní instalace je ruční postup v testovacím Incus kontejneru `sjv-monitoring`. `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh`, `post-deploy.sh`, `reload.sh`, `create-dashboard-user.sh` a `rotate-traefik-logs.sh` chtějí root a mountpointy `/docker-data` a `/docker-zaloha`. `shellcheck.sh` root nechce. Repozitář DNS, HAProxy, Incus ani firewall nemění.
 
 Pořadí první instalace, jak ho skripty samy vypisují:
 
@@ -95,7 +95,7 @@ Rozlišují se tři režimy:
 | --- | --- | --- | --- |
 | Vývojová sada `test.sh` | `./scripts/test.sh` | `python3`, `shellcheck`, lokální Docker daemon pro recovery/ACK sweep/meter-key | nespouští databázi ani produkční Compose; neinstaluje hostitelské `uv` ani Python testovací balíčky |
 | Jednorázový izolovaný integrační test | `app/backend/tests/isolated-schema-test.sh` | Docker démon, host `python3` jen pro lock/secrets/cesty | neinstaluje Python závislosti do hostitelského Debianu; Alembic a testy běží v dočasném image |
-| Provozní instalace na aktuálním testovacím VPS | `init.sh` / `deploy.sh` / … | root, `/docker-data`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
+| Provozní instalace na aktuálním testovacím VPS | `init.sh` / `deploy.sh` / … | root, `/docker-data`, `/docker-zaloha`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
 
 Kompletní `./scripts/test.sh` na Debianu 13 potřebuje balíčky `python3` a `shellcheck`. Na VPS se neinstalují kvůli `init.sh` ani `deploy.sh`.
 
@@ -111,9 +111,9 @@ Cílová databáze v Compose je PostgreSQL 19.0 s pgBackRest 2.60.1. Image je `P
 
 Veřejné HTTP a HTTPS jdou na Traefik, porty 80 a 443. Veřejné MQTT TLS také na Traefik, port 8883 (TCP router → Mosquitto `1883` uvnitř sítě). Dashboard je port 8443 a jen tehdy, když existuje soubor hesel mimo Git. V šabloně je publikace `10.10.10.20:8443:8443`. MQTT broker je v `compose/50-mosquitto.yml` (bez host portu, konfig `configs/mosquitto/mosquitto.conf`, image `MOSQUITTO_IMAGE`); `deploy.sh` ho nespouští. Backend a web v Compose zatím nejsou.
 
-`/docker-data` musí být samostatný mountpoint. Když není, `init.sh`, `update-env.sh` a `check-env.sh` skončí chybou a adresář ani `.env` nezaloží. Git checkout má být mimo `/docker-data`. Konvence `/incus-dir/git/Infrastructure-sjv` v dokumentaci pořád není potvrzená.
+`/docker-data` musí být samostatný mountpoint. `/docker-zaloha` musí být mountpoint samostatného Incus storage volume. Když některý z nich chybí nebo není mountpoint, `init.sh`, `update-env.sh` a `check-env.sh` skončí chybou a adresář ani `.env` nezaloží. Zálohy se nesmí začít ukládat na kořenový souborový systém kontejneru. Git checkout má být mimo `/docker-data` i `/docker-zaloha`. Konvence `/incus-dir/git/Infrastructure-sjv` v dokumentaci pořád není potvrzená. Aplikační data, stav a secrets zůstávají pod `/docker-data/infrastructure-sjv`. Lokální zálohy patří pod `/docker-zaloha/backups/infrastructure-sjv`.
 
-Adresáře, práva a svazky zakládá `init.sh`. Tabulka cest je v [docs/operations.md](docs/operations.md#adresáře). Data PostgreSQL jsou `/docker-data/infrastructure-sjv/postgresql`, v kontejneru `/var/lib/postgresql`, PGDATA podle image `/var/lib/postgresql/19/docker`. Repozitář pgBackRest je `/docker-data/backups/infrastructure-sjv/pgbackrest`. Build context image je jiná cesta: `/docker-data/stacks/infrastructure-sjv/postgresql`. `init.sh` a `deploy.sh` ji plní z adresáře `postgresql/` v Gitu. `compose/40-postgresql.yml` má `context: ../postgresql`, takže z runtime souboru `compose/40-postgresql.yml` tato cesta vyjde. Datový adresář se při tom nepřepisuje. Stejně se kopíruje `backup/`. Jeho build context je `/docker-data/stacks/infrastructure-sjv/backup`. Používá ho `deploy.sh` při startu služby `sjv-backup` i jednorázový `init-backup.sh` (`init-repository`).
+Adresáře, práva a svazky zakládá `init.sh`. Tabulka cest je v [docs/operations.md](docs/operations.md#adresáře). Data PostgreSQL jsou `/docker-data/infrastructure-sjv/postgresql`, v kontejneru `/var/lib/postgresql`, PGDATA podle image `/var/lib/postgresql/19/docker`. Repozitář pgBackRest je `/docker-zaloha/backups/infrastructure-sjv/pgbackrest`. Build context image je jiná cesta: `/docker-data/stacks/infrastructure-sjv/postgresql`. `init.sh` a `deploy.sh` ji plní z adresáře `postgresql/` v Gitu. `compose/40-postgresql.yml` má `context: ../postgresql`, takže z runtime souboru `compose/40-postgresql.yml` tato cesta vyjde. Datový adresář se při tom nepřepisuje. Stejně se kopíruje `backup/`. Jeho build context je `/docker-data/stacks/infrastructure-sjv/backup`. Používá ho `deploy.sh` při startu služby `sjv-backup` i jednorázový `init-backup.sh` (`init-repository`).
 
 Hesla databázových rolí, MQTT a rest-server vznikají až v runtime `.env` nebo v souborech pod `/docker-data`. Do dokumentace nepatří.
 
@@ -152,7 +152,7 @@ Před `deploy.sh` musí `sudo ./scripts/check-env.sh` skončit patičkou `Enviro
 
 `upgrade.sh` v repozitáři není. Následující pořadí je první instalace na čistém testovacím kontejneru `sjv-monitoring`, ne aktualizace.
 
-Před skripty musí být hotový Git checkout mimo `/docker-data` a na hostiteli musí být Docker Engine a Compose plugin. Tuto přípravu skripty neinstalují. Pak:
+Před skripty musí být hotový Git checkout mimo `/docker-data` i `/docker-zaloha`, připojené oba Incus svazky a na hostiteli musí být Docker Engine a Compose plugin. Tuto přípravu skripty neinstalují. Pak:
 
 1. `sudo ./scripts/init.sh`
 2. `sudo ./scripts/build-wmbusmeters.sh`
@@ -163,7 +163,7 @@ Před skripty musí být hotový Git checkout mimo `/docker-data` a na hostiteli
 
 ### `init.sh`
 
-Spouští se jako první, na stroji s mountem `/docker-data`. Založí adresáře, zúží příliš otevřená práva, odmítne symlink a adresář jiného vlastníka a zkopíruje soubory stacku bez tajemství: `.env.example`, Compose, `configs/`, `postgresql/` včetně `Dockerfile`, `pgbackrest.conf` a `docker-entrypoint-initdb.d`, `backup/` včetně `Dockerfile` a `sjv-backup.sh` a `wmbusmeters/` včetně `Dockerfile`, `build.sh`, `pins`, `.dockerignore` a `drivers/sontex868.xmq`. Cíle build contextu jsou `/docker-data/stacks/infrastructure-sjv/postgresql`, `/docker-data/stacks/infrastructure-sjv/backup` a `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. Soubor, který už se shoduje, se nepřepíše. Existující `.env` nemění. Kontejnery ani data nemaže.
+Spouští se jako první, na stroji s mounty `/docker-data` a `/docker-zaloha`. Založí adresáře, zúží příliš otevřená práva, odmítne symlink a adresář jiného vlastníka a zkopíruje soubory stacku bez tajemství: `.env.example`, Compose, `configs/`, `postgresql/` včetně `Dockerfile`, `pgbackrest.conf` a `docker-entrypoint-initdb.d`, `backup/` včetně `Dockerfile` a `sjv-backup.sh` a `wmbusmeters/` včetně `Dockerfile`, `build.sh`, `pins`, `.dockerignore` a `drivers/sontex868.xmq`. Cíle build contextu jsou `/docker-data/stacks/infrastructure-sjv/postgresql`, `/docker-data/stacks/infrastructure-sjv/backup` a `/docker-data/stacks/infrastructure-sjv/wmbusmeters`. Soubor, který už se shoduje, se nepřepíše. Existující `.env` nemění. Kontejnery ani data nemaže.
 
 ```bash
 sudo ./scripts/init.sh
@@ -511,7 +511,7 @@ Audit z prázdného VPS kontejneru (dokumentace vs kód, 16. 12. 2026):
 
 | Krok | Závislost | Poznámka |
 | --- | --- | --- |
-| `init.sh` | mount `/docker-data`, checkout mimo něj | zakládá stack + data adresáře; `.env` nevytváří; Docker nestaví |
+| `init.sh` | mount `/docker-data` a `/docker-zaloha`, checkout mimo ně | zakládá stack, data i záložní adresáře; `.env` nevytváří; Docker nestaví |
 | `build-wmbusmeters.sh` | synchronizovaný `/docker-data/stacks/infrastructure-sjv/wmbusmeters` | staví jen image; službu nespouští |
 | `test-wmbusmeters.sh` | sestavený image a hostitelský `jq` | jednorázová kontrola smoke testu a veřejného telegramu; SJV telegramy zůstávají NEOVĚŘENO |
 | `update-env.sh` | stack s kopií `.env.example` | generuje hesla včetně `MQTT_*` |
@@ -532,7 +532,7 @@ Samostatný skript „start Mosquitto“ v `scripts/` zatím **není** (návrh: 
 | Projev | Kam se dívat |
 | --- | --- |
 | Skript chce root | hláška `This script must be run as root inside the Incus container.` |
-| `/docker-data` není mount | skript skončí a nic nezaloží. Disk Incusu se z tohoto repozitáře nevytváří |
+| `/docker-data` nebo `/docker-zaloha` není mount | skript skončí a nic nezaloží. Disky Incusu se z tohoto repozitáře nevytvářejí |
 | `update-env.sh` chce nejdřív `init.sh` | chybí stack, chybí kopie `.env.example`, nebo se kopie liší od Gitu |
 | `check-env.sh` hlásí `.env` v checkoutu | runtime soubor je na špatném místě nebo je to symlink |
 | `check-env.sh` hlásí `.env.tmp.*` | přerušený zápis. Soubor prohlédnout a odstranit ručně. Skript ho nemaže |

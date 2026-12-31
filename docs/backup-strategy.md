@@ -21,7 +21,7 @@ Oddělení testovacího a produkčního prostředí: **R42** v [decisions.md](de
 
 ### A. Provozovaný VPS — lokální strom
 
-- **Cesta:** `/docker-data/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR` v `scripts/config.sh` a `.env.example`).
+- **Cesta:** `/docker-zaloha/backups/infrastructure-sjv` (`BACKUP_LOCAL_DIR` v `scripts/config.sh` a `.env.example`). `/docker-zaloha` je samostatný Incus storage volume, oddělený od `/docker-data`.
 - **Účel:** pgBackRest repo, lokální přípravy (`preparations/`), layout pro dumpy a soubory stacku.
 - **Ověřeno v kódu/docs:** cesta, layout, skripty `backup.sh` / `sjv-backup`, Compose mounty.
 - **Provozně doloženo 27. 12. 2026 na testovacím VPS:** lokální příprava `20261227T203228Z-1087011-15826` a Restic snapshot `44f173ce63914881a13e495b45893d6a0d55d4331e989f78baf6d31165471f16`. Jde o tvorbu snapshotu, ne o obnovu.
@@ -55,7 +55,7 @@ Stavy: infrastruktura připravena ≠ záloha nakonfigurována ≠ záloha úsp�
                  VPS: Incus kontejner sjv
   ┌──────────────────────────────────────────────────────────────────┐
   │ sjv-postgresql ── archive-push (async) ──► pgBackRest repo1        │ kopie 1: živá DB
-  │                         /docker-data/backups/infrastructure-sjv/pgbackrest
+  │                         /docker-zaloha/backups/infrastructure-sjv/pgbackrest
   │ scripts/backup.sh ──► …/preparations/<preparation_id>              │ lokální příprava
   │   dumps/, files/, backup-manifest.json; current je atomický marker  │ (stejný disk!)
   └── sjv-backup: tag daily + sjv-daily-prep-<id>, tag wal (archive/) ┘
@@ -67,7 +67,7 @@ Stavy: infrastruktura připravena ≠ záloha nakonfigurována ≠ záloha úsp�
 ```
 
 - **Tři kopie v rozsahu projektu:** živá DB, lokální zálohy na disku VPS, vzdálená restic kopie předaná na `rest-server`.
-- **Dvě média:** disk VPS a úložiště `rest-server` na domácím serveru. Lokální zálohy jsou na stejném disku jako DB. Chrání před logickou chybou a urychlí běžnou obnovu, ale ne před ztrátou VPS.
+- **Dvě média:** disk VPS a úložiště `rest-server` na domácím serveru. Lokální zálohy leží na samostatném Incus volume `/docker-zaloha`, odděleně od živých dat na `/docker-data`. Chrání před logickou chybou a urychlí běžnou obnovu, ale ne před ztrátou VPS.
 - **Jedna kopie mimo lokalitu:** vzdálená restic kopie na domácím serveru.
 - **Neměnnost vzdálené kopie:** append-only `rest-server`. VPS do něj zapisuje a čte, mazat ani přepisovat ho nemůže.
 - **Mimo rozsah projektu:** domácí server může držet další záložní kopii. Instalace Infrastructure-sjv na VPS ji nespravuje, skripty a služby projektu ji neobsluhují a není součástí implementace ani provozní odpovědnosti. Způsob jejího vytváření, ukládání, šifrování, snapshotování, retence a obnovy tato dokumentace neurčuje a negarantuje.
@@ -76,7 +76,7 @@ Stavy: infrastruktura připravena ≠ záloha nakonfigurována ≠ záloha úsp�
 
 ### pgBackRest (PITR)
 
-- Stanza `sjv`, repozitář `repo1` v `/docker-data/backups/infrastructure-sjv/pgbackrest`.
+- Stanza `sjv`, repozitář `repo1` v `/docker-zaloha/backups/infrastructure-sjv/pgbackrest`.
 - `archive_mode = on`, `archive_command = 'pgbackrest --stanza=sjv archive-push %p'`, `archive-async = y`, `archive_timeout = 60s`.
 - Plná záloha v neděli, rozdílová v ostatní dny (`backup.sh`).
 - `repo1-retention-full = 2`, takže okno PITR je nejméně 7 a obvykle až 14 dní. Pro garantovaných 14 dní lze retenci zvýšit na 3. Rozhodne se podle velikosti DB.
@@ -492,11 +492,11 @@ Postup pro ztrátu nebo kompromitaci VPS. Předpoklad: dostupný domácí server
 | Krok | Činnost | Kdo |
 | --- | --- | --- |
 | 0 | Rozhodnutí o obnově a zápis času začátku. Při kompromitaci: zneplatnit heslo `infrastructure-sjv` a odvolat údaje zařízení. Odebrání šifrovacího klíče je návrh na domácím serveru. `restic key remove` v tomto repozitáři není | Gregor, správce domácího serveru |
-| 1 | Nový hostitel: VPS, Incus kontejner s `security.nesting`, Docker, `/docker-data` jako připojený disk | Gregor |
+| 1 | Nový hostitel: VPS, Incus kontejner s `security.nesting`, Docker, `/docker-data` a `/docker-zaloha` jako připojené disky | Gregor |
 | 2 | Síť: WireGuard k MikroTiku pro nového hostitele, HAProxy (nebo přímé porty 80, 443, 8883), DNS na novou adresu | Gregor, mimo tento projekt |
 | 3 | NEIMPLEMENTOVANÉ. Návrh: na domácím serveru zapnout `rest-server-sjv-recovery` a povolit jeho port jen pro adresu nového hostitele | správce domácího serveru |
 | 4 | Checkout `Infrastructure-sjv` na commit z obnovovací sady, `init.sh` | Gregor |
-| 5 | NEIMPLEMENTOVANÉ jako skript. Návrh: `restic restore` posledního ověřeného `daily` (`preparations/<preparation_id>/`, `pgbackrest/`) a přes něj `archive/` z posledního `wal` do `/docker-data/backups/infrastructure-sjv/`. Účet `sjv-recovery` a klíč `recovery` v repozitáři nevznikají. Dnes dešifruje jen heslo z `restic-key-password` | Gregor |
+| 5 | NEIMPLEMENTOVANÉ jako skript. Návrh: `restic restore` posledního ověřeného `daily` (`preparations/<preparation_id>/`, `pgbackrest/`) a přes něj `archive/` z posledního `wal` do `/docker-zaloha/backups/infrastructure-sjv/`. Účet `sjv-recovery` a klíč `recovery` v repozitáři nevznikají. Dnes dešifruje jen heslo z `restic-key-password` | Gregor |
 | 6 | Obnova souborů z `preparations/<preparation_id>/files/` je pořád ruční. Ověřený daily snapshot může obsahovat runtime `.env`, existující `app-kek`, `acme.json`, `dashboard.htpasswd` a bouncer klíč. `dynamic-security.json` v něm není. `update-env.sh` existuje a existující hesla nepřepíše. `restic-key-password` v přípravě není | Gregor |
 | 7 | Při kompromitaci rotace: hesla DB rolí, hesla zařízení v dynsec, API tokeny, bouncer klíč CrowdSec. KEK se rotuje až po spuštění (krok 11) | Gregor |
 | 8 | `pgbackrest verify`, `pgbackrest info` a kontrola kontinuity WAL | Gregor |

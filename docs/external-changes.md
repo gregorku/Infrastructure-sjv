@@ -34,6 +34,8 @@ incus storage volume create default sjv-data
 incus config device add sjv-monitoring docker-data disk pool=default source=sjv-data path=/docker-data
 ```
 
+Lokální zálohy vyžadují druhý, už připojený Incus disk v cestě `/docker-zaloha`. Tento repozitář ten svazek nezakládá, jeho jméno ani velikost neurčuje a `/docker-zaloha` na kořenovém souborovém systému kontejneru nevytváří.
+
 Ověřit:
 
 - adresu `10.10.10.20` (`incus list`). Obsazené jsou nejméně `.10`, `.11`, `.12`, `.20` a `.100`,
