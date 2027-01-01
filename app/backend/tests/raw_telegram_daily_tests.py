@@ -53,11 +53,17 @@ def seed_meters(conn):
     return meter_a, meter_b
 
 
-def insert_raw(conn, meter_id, frame, frame_hash, access_number, time_source, anchor_at):
+def ensure_raw_partition(conn, anchor_at):
     month = conn.execute(
         "SELECT date_trunc('month', %s::timestamptz AT TIME ZONE 'UTC')::date",
         (anchor_at,),
     ).fetchone()[0]
+    conn.execute("SELECT sjv_ensure_raw_telegram_partition(%s)", (month,))
+    return month
+
+
+def insert_raw(conn, meter_id, frame, frame_hash, access_number, time_source, anchor_at):
+    month = ensure_raw_partition(conn, anchor_at)
     row = conn.execute(
         """
         INSERT INTO raw_telegrams (
@@ -181,6 +187,16 @@ def main():
         print("PASS raw_telegrams still partitioned")
 
         meter_a, meter_b = seed_meters(conn)
+        # Alembic creates raw_telegrams partitions only for the current UTC
+        # month and the next three months. Keep the fixture timestamps and
+        # create the December 2026 partition before the first INSERT.
+        for anchor_at in (
+            "2026-12-01 10:15:00+01",
+            "2026-12-02 11:00:00+01",
+            "2026-12-01 12:00:00+01",
+            "2026-12-15 09:30:00+01",
+        ):
+            ensure_raw_partition(conn, anchor_at)
         raw_a1, month_a1 = insert_raw(
             conn,
             meter_a,
@@ -410,8 +426,6 @@ def main():
         meter_c = conn.execute(
             "SELECT id FROM meters WHERE meter_key = decode('ddeeff0011aa0103', 'hex')"
         ).fetchone()[0]
-        # Use a day inside Alembic's current-UTC+0..+3 partition window
-        # (hardcoded 2026-11 falls outside once "now" is December+).
         raw_c, month_c = insert_raw(
             conn,
             meter_c,
