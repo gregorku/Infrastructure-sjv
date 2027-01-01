@@ -520,6 +520,19 @@ def check_decode_d5(conn):
     ).fetchall()
     if other_database_acl:
         fail(f"sjv_decode_d5 has direct privileges on other databases: {other_database_acl}")
+    schema_acl = conn.execute(
+        """
+        SELECT nsp.nspname, acl.privilege_type, acl.is_grantable
+          FROM pg_namespace AS nsp
+          CROSS JOIN LATERAL aclexplode(
+              coalesce(nsp.nspacl, acldefault('n', nsp.nspowner))
+          ) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+         ORDER BY 1, 2
+        """
+    ).fetchall()
+    if schema_acl != [("public", "USAGE", False)]:
+        fail(f"sjv_decode_d5 schema privileges are {schema_acl}")
     grant_options = conn.execute(
         """
         SELECT 'database' AS kind, db.datname AS name, acl.privilege_type
@@ -1151,6 +1164,67 @@ def main():
         reapply_decode_d5_migration(conn)
         check_decode_d5(conn)
         print("PASS sjv_decode_d5 migration fails on a foreign direct GRANT")
+        conn.execute("RESET ROLE")
+        conn.execute(
+            "CREATE SCHEMA sjv_d5_foreign_schema_probe AUTHORIZATION sjv_bootstrap"
+        )
+        conn.execute(
+            "GRANT USAGE ON SCHEMA sjv_d5_foreign_schema_probe TO sjv_decode_d5"
+        )
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute(
+            "REVOKE ALL ON SCHEMA sjv_d5_foreign_schema_probe FROM sjv_decode_d5"
+        )
+        conn.execute("DROP SCHEMA sjv_d5_foreign_schema_probe")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails on USAGE for a foreign schema")
+        conn.execute("RESET ROLE")
+        conn.execute(
+            "CREATE SCHEMA sjv_d5_foreign_schema_probe AUTHORIZATION sjv_bootstrap"
+        )
+        conn.execute(
+            "GRANT CREATE ON SCHEMA sjv_d5_foreign_schema_probe TO sjv_decode_d5"
+        )
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute(
+            "REVOKE ALL ON SCHEMA sjv_d5_foreign_schema_probe FROM sjv_decode_d5"
+        )
+        conn.execute("DROP SCHEMA sjv_d5_foreign_schema_probe")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute("GRANT CREATE ON SCHEMA public TO sjv_decode_d5")
+        conn.execute("RESET ROLE")
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute("REVOKE CREATE ON SCHEMA public FROM sjv_decode_d5")
+        conn.execute("RESET ROLE")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails on CREATE for a foreign schema")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute("GRANT USAGE ON SCHEMA public TO sjv_decode_d5 WITH GRANT OPTION")
+        conn.execute("RESET ROLE")
+        usage_grant_option = conn.execute(
+            """
+            SELECT acl.is_grantable
+              FROM pg_namespace AS nsp
+              CROSS JOIN LATERAL aclexplode(
+                  coalesce(nsp.nspacl, acldefault('n', nsp.nspowner))
+              ) AS acl
+             WHERE nsp.nspname = 'public'
+               AND acl.grantee = 'sjv_decode_d5'::regrole
+               AND acl.privilege_type = 'USAGE'
+            """
+        ).fetchone()
+        if usage_grant_option != (True,):
+            fail(f"setup USAGE WITH GRANT OPTION did not apply: {usage_grant_option}")
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute("REVOKE ALL ON SCHEMA public FROM sjv_decode_d5")
+        conn.execute("RESET ROLE")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails on public USAGE WITH GRANT OPTION")
         conn.execute(
             "CREATE TABLE public.sjv_d5_owned_probe (id integer)"
         )
@@ -1304,9 +1378,13 @@ def main():
         ).fetchone()
         if usage_grant_option != (True,):
             fail(f"setup USAGE WITH GRANT OPTION did not apply: {usage_grant_option}")
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute("REVOKE ALL ON SCHEMA public FROM sjv_decode_d5")
+        conn.execute("RESET ROLE")
         reapply_decode_d5_migration(conn)
         check_decode_d5(conn)
-        print("PASS sjv_decode_d5 USAGE GRANT OPTION is removed")
+        print("PASS sjv_decode_d5 migration fails on public USAGE WITH GRANT OPTION")
         conn.execute("SET ROLE sjv_owner")
         conn.execute(
             "GRANT SELECT (id) ON TABLE public.meters TO sjv_decode_d5 WITH GRANT OPTION"

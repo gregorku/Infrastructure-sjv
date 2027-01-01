@@ -102,6 +102,12 @@ BEGIN
               CROSS JOIN LATERAL aclexplode(nsp.nspacl) AS acl
              WHERE nsp.nspowner IS DISTINCT FROM owner_oid
                AND acl.grantee = role_oid
+               AND NOT (
+                   nsp.nspname = 'public'
+                   AND acl.grantee = role_oid
+                   AND acl.privilege_type = 'USAGE'
+                   AND acl.is_grantable IS FALSE
+               )
             UNION ALL
             SELECT format(
                        'relation %s.%s privilege %s',
@@ -403,6 +409,9 @@ BEGIN
             rec.nspname
         );
     END LOOP;
+    -- public is owned by pg_database_owner. sjv_owner may revoke D5 there
+    -- as the database owner, then the later GRANT restores only USAGE.
+    EXECUTE 'REVOKE ALL ON SCHEMA public FROM sjv_decode_d5';
     EXECUTE format(
         'REVOKE ALL ON DATABASE %I FROM sjv_decode_d5',
         current_database()
