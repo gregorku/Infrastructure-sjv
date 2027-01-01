@@ -1,12 +1,33 @@
 """Live checks for the ingest migration. Prints no passwords."""
 
 import os
+from pathlib import Path
 
 import psycopg
 
 from check_constraint_util import ALL_UINT_CHECKS, uint_check_mismatch
+from sjv_db.sql_script import sql_statements
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
+D5_RAW_COLUMNS = (
+    "id",
+    "partition_month",
+    "meter_id",
+    "canonical_frame",
+    "anchor_at",
+    "time_source",
+    "decode_status",
+)
+D5_METER_COLUMNS = ("id", "driver", "wmbus_id", "manufacturer_code", "medium")
+PUBLIC_TRIGGER_FUNCTIONS = (
+    "public.sjv_ingest_fragment_set_status()",
+    "public.sjv_ingest_fragment_delivery_role()",
+    "public.sjv_meter_readings_protect()",
+    "public.sjv_meter_daily_values_reading_ok()",
+    "public.sjv_esp_payload_item_esp_queue_v1()",
+)
+ISOLATED_D5_DATABASES = frozenset({"sjv_t_schema", "sjv_t_schema_r"})
 
 TABLES = (
     "source_streams",
@@ -78,6 +99,436 @@ def ensure_radio_stream(conn):
         fail(f"source_streams code=radio exists with kind {row[1]!r}")
 
 
+def execute_sql_file(conn, name):
+    script = VERSIONS.joinpath(name).read_text(encoding="utf-8")
+    for statement in sql_statements(script):
+        conn.execute(statement)
+
+
+def reapply_decode_d5_migration(conn):
+    conn.execute("RESET ROLE")
+    execute_sql_file(conn, "0042_pre.sql")
+    conn.execute("SET ROLE sjv_owner")
+    execute_sql_file(conn, "0042_post.sql")
+    conn.execute("RESET ROLE")
+
+
+def expect_decode_d5_migration_failure(conn, run_post):
+    try:
+        conn.execute("RESET ROLE")
+        execute_sql_file(conn, "0042_pre.sql")
+        if run_post:
+            conn.execute("SET ROLE sjv_owner")
+            execute_sql_file(conn, "0042_post.sql")
+    except psycopg.Error as exc:
+        conn.execute("RESET ROLE")
+        if exc.sqlstate != "23514":
+            fail(f"0042 negative check raised {exc.sqlstate}, expected 23514")
+        return
+    conn.execute("RESET ROLE")
+    fail("0042 negative check was allowed")
+
+
+def require_isolated_d5_database(conn):
+    database = conn.execute("SELECT current_database()").fetchone()[0]
+    if database not in ISOLATED_D5_DATABASES:
+        fail(f"decode D5 negative checks refuse database {database}")
+
+
+def check_decode_d5(conn):
+    decode_d5_role = conn.execute(
+        """
+        SELECT rolsuper, rolinherit, rolcreatedb, rolcreaterole, rolcanlogin, rolbypassrls
+        FROM pg_roles WHERE rolname = 'sjv_decode_d5'
+        """
+    ).fetchone()
+    if decode_d5_role != (False, False, False, False, True, False):
+        fail(f"sjv_decode_d5 attributes changed: {decode_d5_role}")
+    decode_d5_membership = conn.execute(
+        """
+        SELECT granted.rolname
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        JOIN pg_roles AS granted ON granted.oid = membership.roleid
+        WHERE member.rolname = 'sjv_decode_d5'
+        ORDER BY granted.rolname
+        """
+    ).fetchall()
+    if decode_d5_membership:
+        fail(f"sjv_decode_d5 is a member of other roles: {decode_d5_membership}")
+    decode_d5_granted_out = conn.execute(
+        """
+        SELECT member.rolname
+        FROM pg_auth_members AS membership
+        JOIN pg_roles AS member ON member.oid = membership.member
+        JOIN pg_roles AS granted ON granted.oid = membership.roleid
+        WHERE granted.rolname = 'sjv_decode_d5'
+        """
+    ).fetchall()
+    if decode_d5_granted_out:
+        fail(f"sjv_decode_d5 is granted to other roles: {decode_d5_granted_out}")
+    owned = conn.execute(
+        """
+        SELECT 'database' AS kind, datname AS name
+          FROM pg_database
+         WHERE datdba = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'tablespace', spcname
+          FROM pg_tablespace
+         WHERE spcowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'schema', nspname
+          FROM pg_namespace
+         WHERE nspowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'relation', n.nspname || '.' || c.relname
+          FROM pg_class AS c
+          JOIN pg_namespace AS n ON n.oid = c.relnamespace
+         WHERE c.relowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'routine', n.nspname || '.' || p.proname
+          FROM pg_proc AS p
+          JOIN pg_namespace AS n ON n.oid = p.pronamespace
+         WHERE p.proowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'type', n.nspname || '.' || t.typname
+          FROM pg_type AS t
+          JOIN pg_namespace AS n ON n.oid = t.typnamespace
+         WHERE t.typowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'language', lanname
+          FROM pg_language
+         WHERE lanowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'foreign-data wrapper', fdwname
+          FROM pg_foreign_data_wrapper
+         WHERE fdwowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'foreign server', srvname
+          FROM pg_foreign_server
+         WHERE srvowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'large object', oid::text
+          FROM pg_largeobject_metadata
+         WHERE lomowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'publication', pubname
+          FROM pg_publication
+         WHERE pubowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'subscription', subname
+          FROM pg_subscription
+         WHERE subowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'event trigger', evtname
+          FROM pg_event_trigger
+         WHERE evtowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'extension', extname
+          FROM pg_extension
+         WHERE extowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'extended statistics', n.nspname || '.' || s.stxname
+          FROM pg_statistic_ext AS s
+          JOIN pg_namespace AS n ON n.oid = s.stxnamespace
+         WHERE s.stxowner = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'default privileges',
+               pg_get_userbyid(defaclrole) || ' ' || defaclobjtype
+          FROM pg_default_acl
+         WHERE defaclrole = 'sjv_decode_d5'::regrole
+        """
+    ).fetchall()
+    if owned:
+        fail(f"sjv_decode_d5 owns objects: {owned}")
+    default_acl = conn.execute(
+        """
+        SELECT count(*)
+          FROM pg_default_acl AS defacl
+          CROSS JOIN LATERAL aclexplode(defacl.defaclacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+            OR acl.grantor = 'sjv_decode_d5'::regrole
+            OR defacl.defaclrole = 'sjv_decode_d5'::regrole
+        """
+    ).fetchone()[0]
+    if default_acl:
+        fail("sjv_decode_d5 is a grantor, grantee or defaclrole in pg_default_acl")
+    decode_d5_privileges = conn.execute(
+        """
+        SELECT
+            has_table_privilege('sjv_decode_d5', 'meter_aes_keys', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'meter_aes_keys', 'INSERT'),
+            has_table_privilege('sjv_decode_d5', 'meter_aes_keys', 'UPDATE'),
+            has_table_privilege('sjv_decode_d5', 'meter_aes_keys', 'DELETE'),
+            has_column_privilege('sjv_decode_d5', 'meter_aes_keys', 'aes_key_enc', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'decode_queue', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'decode_queue', 'INSERT'),
+            has_table_privilege('sjv_decode_d5', 'decode_queue', 'UPDATE'),
+            has_table_privilege('sjv_decode_d5', 'decode_queue', 'DELETE'),
+            has_table_privilege('sjv_decode_d5', 'raw_telegrams', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'raw_telegrams', 'INSERT'),
+            has_table_privilege('sjv_decode_d5', 'raw_telegrams', 'UPDATE'),
+            has_table_privilege('sjv_decode_d5', 'raw_telegrams', 'DELETE'),
+            has_table_privilege('sjv_decode_d5', 'meters', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'meters', 'INSERT'),
+            has_table_privilege('sjv_decode_d5', 'meters', 'UPDATE'),
+            has_table_privilege('sjv_decode_d5', 'meters', 'DELETE'),
+            has_table_privilege('sjv_decode_d5', 'meter_readings', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'meter_readings', 'INSERT'),
+            has_table_privilege('sjv_decode_d5', 'reading_provenance', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'meter_hca_telegram_frames', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'meter_hca_telegram_snapshots', 'SELECT'),
+            has_table_privilege('sjv_decode_d5', 'meter_hca_monthly_history', 'SELECT'),
+            has_function_privilege(
+                'sjv_decode_d5',
+                'public.sjv_meter_aes_key_for_raw_telegram(bigint,date)',
+                'EXECUTE'
+            ),
+            has_function_privilege(
+                'sjv_decode_d5',
+                'public.sjv_raw_telegram_capture_time(bigint,date)',
+                'EXECUTE'
+            ),
+            has_function_privilege(
+                'sjv_decode_d5',
+                'public.sjv_meter_aes_key_for_time(bigint,timestamptz,text,integer)',
+                'EXECUTE'
+            ),
+            has_function_privilege(
+                'sjv_worker',
+                'public.sjv_meter_aes_key_for_raw_telegram(bigint,date)',
+                'EXECUTE'
+            ),
+            has_column_privilege(
+                'sjv_worker', 'raw_telegrams', 'canonical_frame', 'SELECT'
+            ),
+            has_table_privilege('sjv_provision', 'devices', 'INSERT')
+        """
+    ).fetchone()
+    if decode_d5_privileges != (
+        False, False, False, False, False,
+        False, False, False, False,
+        False, False, False, False,
+        False, False, False, False,
+        False, False,
+        False,
+        False, False, False,
+        True, False, False,
+        True, True, True,
+    ):
+        fail(f"sjv_decode_d5 privileges are {decode_d5_privileges}")
+    for table, allowed in (
+        ("raw_telegrams", D5_RAW_COLUMNS),
+        ("meters", D5_METER_COLUMNS),
+    ):
+        columns = conn.execute(
+            """
+            SELECT attname
+              FROM pg_attribute
+             WHERE attrelid = %s::regclass
+               AND attnum > 0
+               AND NOT attisdropped
+             ORDER BY attnum
+            """,
+            (f"public.{table}",),
+        ).fetchall()
+        if not columns:
+            fail(f"{table} has no columns")
+        for (column,) in columns:
+            allowed_select = column in allowed
+            actual = conn.execute(
+                "SELECT has_column_privilege('sjv_decode_d5', %s, %s, 'SELECT')",
+                (f"public.{table}", column),
+            ).fetchone()[0]
+            if actual != allowed_select:
+                fail(
+                    f"sjv_decode_d5 SELECT on {table}.{column} is {actual}, "
+                    f"want {allowed_select}"
+                )
+    direct_execute = conn.execute(
+        """
+        SELECT proc.oid::regprocedure::text
+          FROM pg_proc AS proc
+          CROSS JOIN LATERAL aclexplode(proc.proacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+           AND acl.privilege_type = 'EXECUTE'
+         ORDER BY 1
+        """
+    ).fetchall()
+    if (
+        len(direct_execute) != 1
+        or "sjv_meter_aes_key_for_raw_telegram(bigint,date)" not in direct_execute[0][0]
+    ):
+        fail(f"sjv_decode_d5 direct EXECUTE grants are {direct_execute}")
+    extra_direct_acl = conn.execute(
+        """
+        SELECT 'type' AS kind, n.nspname || '.' || t.typname AS name
+          FROM pg_type AS t
+          JOIN pg_namespace AS n ON n.oid = t.typnamespace
+          CROSS JOIN LATERAL aclexplode(t.typacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'language', lanname
+          FROM pg_language
+          CROSS JOIN LATERAL aclexplode(lanacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'tablespace', spcname
+          FROM pg_tablespace
+          CROSS JOIN LATERAL aclexplode(spcacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'foreign-data wrapper', fdwname
+          FROM pg_foreign_data_wrapper
+          CROSS JOIN LATERAL aclexplode(fdwacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'foreign server', srvname
+          FROM pg_foreign_server
+          CROSS JOIN LATERAL aclexplode(srvacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'large object', oid::text
+          FROM pg_largeobject_metadata
+          CROSS JOIN LATERAL aclexplode(lomacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        UNION ALL
+        SELECT 'parameter', parname
+          FROM pg_parameter_acl
+          CROSS JOIN LATERAL aclexplode(paracl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+        """
+    ).fetchall()
+    if extra_direct_acl:
+        fail(f"sjv_decode_d5 has unexpected direct ACL grants: {extra_direct_acl}")
+    other_database_acl = conn.execute(
+        """
+        SELECT db.datname, acl.privilege_type, acl.is_grantable
+          FROM pg_database AS db
+          CROSS JOIN LATERAL aclexplode(db.datacl) AS acl
+         WHERE db.datname IS DISTINCT FROM current_database()
+           AND acl.grantee = 'sjv_decode_d5'::regrole
+         ORDER BY 1, 2
+        """
+    ).fetchall()
+    if other_database_acl:
+        fail(f"sjv_decode_d5 has direct privileges on other databases: {other_database_acl}")
+    grant_options = conn.execute(
+        """
+        SELECT 'database' AS kind, db.datname AS name, acl.privilege_type
+          FROM pg_database AS db
+          CROSS JOIN LATERAL aclexplode(
+              coalesce(db.datacl, acldefault('d', db.datdba))
+          ) AS acl
+         WHERE db.datname = current_database()
+           AND acl.grantee = 'sjv_decode_d5'::regrole
+           AND acl.is_grantable
+        UNION ALL
+        SELECT 'schema', nsp.nspname, acl.privilege_type
+          FROM pg_namespace AS nsp
+          CROSS JOIN LATERAL aclexplode(
+              coalesce(nsp.nspacl, acldefault('n', nsp.nspowner))
+          ) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+           AND acl.is_grantable
+        UNION ALL
+        SELECT 'column', nsp.nspname || '.' || rel.relname || '.' || att.attname,
+               acl.privilege_type
+          FROM pg_attribute AS att
+          JOIN pg_class AS rel ON rel.oid = att.attrelid
+          JOIN pg_namespace AS nsp ON nsp.oid = rel.relnamespace
+          CROSS JOIN LATERAL aclexplode(att.attacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+           AND acl.is_grantable
+        UNION ALL
+        SELECT 'routine', proc.oid::regprocedure::text, acl.privilege_type
+          FROM pg_proc AS proc
+          CROSS JOIN LATERAL aclexplode(proc.proacl) AS acl
+         WHERE acl.grantee = 'sjv_decode_d5'::regrole
+           AND acl.is_grantable
+        """
+    ).fetchall()
+    if grant_options:
+        fail(f"sjv_decode_d5 has GRANT OPTION: {grant_options}")
+    lookup = conn.execute(
+        """
+        SELECT proc.prosecdef, owner.rolname, proc.proconfig,
+               pg_get_function_identity_arguments(proc.oid)
+        FROM pg_proc AS proc
+        JOIN pg_roles AS owner ON owner.oid = proc.proowner
+        WHERE proc.oid = 'public.sjv_meter_aes_key_for_raw_telegram(bigint,date)'::regprocedure
+        """
+    ).fetchone()
+    if lookup is None or lookup[0] is not True or lookup[1] != "sjv_owner":
+        fail(f"AES lookup function security changed: {lookup}")
+    if lookup[2] is None or "search_path=public, pg_temp" not in lookup[2]:
+        fail(f"AES lookup search_path changed: {lookup}")
+    if lookup[3] != "p_raw_telegram_id bigint, p_partition_month date":
+        fail(f"AES lookup signature changed: {lookup}")
+    for signature in PUBLIC_TRIGGER_FUNCTIONS:
+        public_exec = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                  FROM pg_proc AS proc
+                  CROSS JOIN LATERAL aclexplode(
+                      coalesce(proc.proacl, acldefault('f', proc.proowner))
+                  ) AS acl
+                 WHERE proc.oid = %s::regprocedure
+                   AND acl.grantee = 0
+                   AND acl.privilege_type = 'EXECUTE'
+            )
+            """,
+            (signature,),
+        ).fetchone()[0]
+        trigger_used = conn.execute(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                  FROM pg_trigger
+                 WHERE tgfoid = %s::regprocedure
+                   AND NOT tgisinternal
+            )
+            """,
+            (signature,),
+        ).fetchone()[0]
+        if not public_exec or not trigger_used:
+            fail(
+                f"{signature} PUBLIC EXECUTE={public_exec} trigger={trigger_used}"
+            )
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT aes_key_enc FROM meter_aes_keys", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT * FROM meter_aes_keys", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT id FROM decode_queue", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "INSERT INTO decode_queue DEFAULT VALUES", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "UPDATE raw_telegrams SET decode_status = 'decoded'", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "DELETE FROM raw_telegrams", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT meter_key FROM meters", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT id FROM meter_readings", "42501")
+    expect_sqlstate(
+        conn,
+        "sjv_decode_d5",
+        "SELECT public.sjv_raw_telegram_capture_time(1, DATE '2026-01-01')",
+        "42501",
+    )
+    with conn.transaction():
+        conn.execute("SET LOCAL ROLE sjv_decode_d5")
+        conn.execute(
+            """
+            SELECT id, partition_month, meter_id, canonical_frame,
+                   anchor_at, time_source, decode_status
+              FROM raw_telegrams
+             LIMIT 0
+            """
+        )
+        conn.execute(
+            """
+            SELECT id, driver, wmbus_id, manufacturer_code, medium
+              FROM meters
+             LIMIT 0
+            """
+        )
+
+
 def expect_sqlstate(conn, role, statement, sqlstate):
     try:
         with conn.transaction():
@@ -141,7 +592,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0041_meter_installation_display",):
+        if version != ("0042_decode_d5_role",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
@@ -569,6 +1020,239 @@ def main():
             "42501",
         )
         print("PASS sjv_provision is denied collector, endpoint and registry writes")
+
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 attributes, grants and PUBLIC trigger EXECUTE")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration SQL is idempotent")
+        print("PASS sjv_decode_d5 is denied AES table, decode_queue and writes")
+        require_isolated_d5_database(conn)
+        conn.execute("RESET ROLE")
+        conn.execute(
+            "CREATE TABLE public.sjv_d5_foreign_grant_probe (id integer, note text)"
+        )
+        conn.execute(
+            "GRANT SELECT ON TABLE public.sjv_d5_foreign_grant_probe TO sjv_decode_d5"
+        )
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute("DROP TABLE public.sjv_d5_foreign_grant_probe")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails on a foreign direct GRANT")
+        conn.execute(
+            "CREATE TABLE public.sjv_d5_owned_probe (id integer)"
+        )
+        conn.execute(
+            "ALTER TABLE public.sjv_d5_owned_probe OWNER TO sjv_decode_d5"
+        )
+        expect_decode_d5_migration_failure(conn, False)
+        owned_after = conn.execute(
+            """
+            SELECT relowner::regrole::text
+              FROM pg_class
+             WHERE oid = 'public.sjv_d5_owned_probe'::regclass
+            """
+        ).fetchone()
+        if owned_after != ("sjv_decode_d5",):
+            fail(f"0042 transferred ownership of the probe table: {owned_after}")
+        conn.execute("DROP TABLE public.sjv_d5_owned_probe")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails when the role owns an object")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+            "GRANT SELECT ON TABLES TO sjv_decode_d5"
+        )
+        conn.execute("RESET ROLE")
+        expect_decode_d5_migration_failure(conn, False)
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute(
+            "ALTER DEFAULT PRIVILEGES IN SCHEMA public "
+            "REVOKE SELECT ON TABLES FROM sjv_decode_d5"
+        )
+        conn.execute("RESET ROLE")
+        conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE sjv_decode_d5 "
+            "GRANT SELECT ON TABLES TO sjv_readonly"
+        )
+        expect_decode_d5_migration_failure(conn, False)
+        conn.execute(
+            "ALTER DEFAULT PRIVILEGES FOR ROLE sjv_decode_d5 "
+            "REVOKE SELECT ON TABLES FROM sjv_readonly"
+        )
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails on default ACL grantor or grantee")
+        saved_default_acl = conn.execute(
+            """
+            SELECT oid, defaclacl::text
+              FROM pg_default_acl
+             WHERE defaclrole = 'sjv_owner'::regrole
+               AND defaclnamespace = 'public'::regnamespace
+               AND defaclobjtype = 'r'
+            """
+        ).fetchone()
+        if saved_default_acl is None:
+            fail("sjv_owner default table ACL is missing on the isolated clone")
+        try:
+            conn.execute(
+                """
+                UPDATE pg_default_acl
+                   SET defaclacl = array_append(
+                       defaclacl,
+                       'sjv_maintenance=r/sjv_decode_d5'::aclitem
+                   )
+                 WHERE oid = %s
+                """,
+                (saved_default_acl[0],),
+            )
+            grantor_setup = conn.execute(
+                """
+                SELECT defacl.defaclrole::regrole::text, acl.grantor::regrole::text
+                  FROM pg_default_acl AS defacl
+                  CROSS JOIN LATERAL aclexplode(defacl.defaclacl) AS acl
+                 WHERE acl.grantor = 'sjv_decode_d5'::regrole
+                   AND defacl.defaclrole IS DISTINCT FROM 'sjv_decode_d5'::regrole
+                """
+            ).fetchone()
+            if grantor_setup != ("sjv_owner", "sjv_decode_d5"):
+                fail(f"setup default ACL grantor did not apply: {grantor_setup}")
+            expect_decode_d5_migration_failure(conn, False)
+        finally:
+            conn.execute(
+                "UPDATE pg_default_acl SET defaclacl = %s::aclitem[] WHERE oid = %s",
+                (saved_default_acl[1], saved_default_acl[0]),
+            )
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails when D5 is default ACL grantor for another role")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute(
+            "GRANT SELECT (meter_key) ON TABLE public.meters TO sjv_decode_d5"
+        )
+        conn.execute("RESET ROLE")
+        extra_column = conn.execute(
+            "SELECT has_column_privilege('sjv_decode_d5', 'meters', 'meter_key', 'SELECT')"
+        ).fetchone()[0]
+        if extra_column is not True:
+            fail("setup GRANT SELECT (meter_key) to sjv_decode_d5 did not apply")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 unexpected owner column GRANT is removed")
+        conn.execute(
+            "CREATE TABLE public.sjv_d5_foreign_column_probe (id integer, secret text)"
+        )
+        conn.execute(
+            "GRANT SELECT (secret) ON TABLE public.sjv_d5_foreign_column_probe "
+            "TO sjv_decode_d5"
+        )
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute("DROP TABLE public.sjv_d5_foreign_column_probe")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 migration fails on a foreign column GRANT")
+        current_database = conn.execute("SELECT current_database()").fetchone()[0]
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute(
+            f"GRANT CONNECT ON DATABASE {current_database} TO sjv_decode_d5 WITH GRANT OPTION"
+        )
+        conn.execute("RESET ROLE")
+        connect_grant_option = conn.execute(
+            """
+            SELECT acl.is_grantable
+              FROM pg_database AS db
+              CROSS JOIN LATERAL aclexplode(
+                  coalesce(db.datacl, acldefault('d', db.datdba))
+              ) AS acl
+             WHERE db.datname = current_database()
+               AND acl.grantee = 'sjv_decode_d5'::regrole
+               AND acl.privilege_type = 'CONNECT'
+            """
+        ).fetchone()
+        if connect_grant_option != (True,):
+            fail(f"setup CONNECT WITH GRANT OPTION did not apply: {connect_grant_option}")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 CONNECT GRANT OPTION is removed")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute("GRANT USAGE ON SCHEMA public TO sjv_decode_d5 WITH GRANT OPTION")
+        conn.execute("RESET ROLE")
+        usage_grant_option = conn.execute(
+            """
+            SELECT acl.is_grantable
+              FROM pg_namespace AS nsp
+              CROSS JOIN LATERAL aclexplode(
+                  coalesce(nsp.nspacl, acldefault('n', nsp.nspowner))
+              ) AS acl
+             WHERE nsp.nspname = 'public'
+               AND acl.grantee = 'sjv_decode_d5'::regrole
+               AND acl.privilege_type = 'USAGE'
+            """
+        ).fetchone()
+        if usage_grant_option != (True,):
+            fail(f"setup USAGE WITH GRANT OPTION did not apply: {usage_grant_option}")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 USAGE GRANT OPTION is removed")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute(
+            "GRANT SELECT (id) ON TABLE public.meters TO sjv_decode_d5 WITH GRANT OPTION"
+        )
+        conn.execute("RESET ROLE")
+        column_grant_option = conn.execute(
+            """
+            SELECT acl.is_grantable
+              FROM pg_attribute AS att
+              JOIN pg_class AS rel ON rel.oid = att.attrelid
+              CROSS JOIN LATERAL aclexplode(att.attacl) AS acl
+             WHERE rel.relname = 'meters'
+               AND att.attname = 'id'
+               AND acl.grantee = 'sjv_decode_d5'::regrole
+               AND acl.privilege_type = 'SELECT'
+            """
+        ).fetchone()
+        if column_grant_option != (True,):
+            fail(f"setup column SELECT WITH GRANT OPTION did not apply: {column_grant_option}")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 column SELECT GRANT OPTION is removed")
+        conn.execute("SET ROLE sjv_owner")
+        conn.execute(
+            "GRANT EXECUTE ON FUNCTION public.sjv_meter_aes_key_for_raw_telegram(bigint, date) "
+            "TO sjv_decode_d5 WITH GRANT OPTION"
+        )
+        conn.execute("RESET ROLE")
+        execute_grant_option = conn.execute(
+            """
+            SELECT acl.is_grantable
+              FROM pg_proc AS proc
+              CROSS JOIN LATERAL aclexplode(proc.proacl) AS acl
+             WHERE proc.oid = 'public.sjv_meter_aes_key_for_raw_telegram(bigint,date)'::regprocedure
+               AND acl.grantee = 'sjv_decode_d5'::regrole
+               AND acl.privilege_type = 'EXECUTE'
+            """
+        ).fetchone()
+        if execute_grant_option != (True,):
+            fail(f"setup EXECUTE WITH GRANT OPTION did not apply: {execute_grant_option}")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 AES lookup EXECUTE GRANT OPTION is removed")
+        conn.execute("RESET ROLE")
+        conn.execute("CREATE DATABASE sjv_d5_other_db_probe OWNER sjv_bootstrap")
+        conn.execute(
+            "GRANT CONNECT ON DATABASE sjv_d5_other_db_probe TO sjv_decode_d5"
+        )
+        expect_decode_d5_migration_failure(conn, True)
+        conn.execute(
+            "REVOKE ALL ON DATABASE sjv_d5_other_db_probe FROM sjv_decode_d5"
+        )
+        conn.execute("DROP DATABASE sjv_d5_other_db_probe")
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 has no direct privileges on other databases")
+
         expect_sqlstate(conn, "sjv_collector", "CREATE TABLE collector_forbidden (id integer)", "42501")
         expect_sqlstate(conn, "sjv_collector", "SELECT secret_enc FROM endpoint_credentials", "42501")
         expect_sqlstate(conn, "sjv_collector", "SELECT aes_key_enc FROM meter_aes_keys", "42501")

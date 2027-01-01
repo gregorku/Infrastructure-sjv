@@ -42,7 +42,7 @@ from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 from wmbus_crc_ref import format_b_frame_with_crc
 
-HEAD = "0041_meter_installation_display"
+HEAD = "0042_decode_d5_role"
 ISOLATED_HOST_PREFIX = "sjv-alembic-pg-"
 ISOLATED_DATABASES = frozenset(
     {

@@ -227,7 +227,7 @@ env_check_accounts() {
     local -A seen_names=() seen_secrets=()
 
     [[ "${env_acc_ref[PG_DB]}" =~ ${ENV_PG_NAME_RE} ]] || env_err "PG_DB is not a valid PostgreSQL name."
-    for key in PG_BOOTSTRAP_USER PG_OWNER_USER PG_API_USER PG_COLLECTOR_USER PG_WORKER_USER PG_MAINTENANCE_USER PG_READONLY_USER; do
+    for key in PG_BOOTSTRAP_USER PG_OWNER_USER PG_API_USER PG_COLLECTOR_USER PG_WORKER_USER PG_MAINTENANCE_USER PG_READONLY_USER PG_DECODE_D5_USER; do
         value="${env_acc_ref[${key}]}"
         if [[ ! "${value}" =~ ${ENV_PG_NAME_RE} ]]; then
             env_err "${key} is not a valid PostgreSQL role name."
@@ -239,6 +239,10 @@ env_check_accounts() {
             seen_names["pg:${value}"]="${key}"
         fi
     done
+    value="${env_acc_ref[PG_DECODE_D5_USER]}"
+    if [[ "${value}" == sjv_provision || "${value}" == pgbackrest ]]; then
+        env_err "PG_DECODE_D5_USER reuses the role name of ${value}."
+    fi
     for key in MQTT_ADMIN_USER MQTT_COLLECTOR_USER MQTT_HEALTHCHECK_USER; do
         value="${env_acc_ref[${key}]}"
         if [[ "${value,,}" == esp-* || "${value,,}" == concentrator-* ]]; then

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import psycopg
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0041_meter_installation_display"
+HEAD = "0042_decode_d5_role"
 HCA_TABLES = (
     "meter_hca_telegram_frames",
     "meter_hca_telegram_snapshots",

@@ -281,6 +281,9 @@ test_env_validate() {
     expect_invalid "a secret shared by two accounts" "Every account needs its own secret" PG_API_PASSWORD="${shared}" PG_WORKER_PASSWORD="${shared}"
     expect_invalid "the reserved role name postgres" "reserved PostgreSQL role name" PG_API_USER=postgres
     expect_invalid "two roles with the same name" "reuses the role name" PG_WORKER_USER=sjv_api
+    expect_invalid "the D5 role reusing the worker name" "reuses the role name" PG_DECODE_D5_USER=sjv_worker
+    expect_invalid "the D5 role reusing the provision name" "reuses the role name" PG_DECODE_D5_USER=sjv_provision
+    expect_invalid "a D5 secret shared with the worker" "Every account needs its own secret" PG_DECODE_D5_PASSWORD="${shared}" PG_WORKER_PASSWORD="${shared}"
     expect_invalid "an MQTT service account named like a device" "device account" MQTT_COLLECTOR_USER=ESP-SJV-001
 
     expect_invalid "a message age equal to key retention" "must be shorter than INGEST_KEY_RETENTION_DAYS" INGEST_MAX_MESSAGE_AGE_DAYS=60

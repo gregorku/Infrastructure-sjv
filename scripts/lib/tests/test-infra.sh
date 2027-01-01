@@ -1179,7 +1179,13 @@ test_postgresql_service() {
         bash -c '! grep -E "PASSWORD[=:].*set_|PASSWORD[=:].{8,}" "$1" "$2" | grep -v "PG_.*PASSWORD" | grep -v "POSTGRES_SJV_" >/dev/null' _ "${compose}" "${roles}"
     t_check "role creation reads passwords with getenv" grep -q '\\getenv' "${roles}"
     t_check "application roles are not superusers" \
-        bash -c 'grep -q "sjv_owner LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_api LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_collector LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_worker LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_maintenance LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_readonly LOGIN PASSWORD %L NOSUPERUSER" "$1" && ! grep -Eq "LOGIN SUPERUSER|ALTER ROLE .* SUPERUSER" "$1"' _ "${roles}"
+        bash -c 'grep -q "sjv_owner LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_api LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_collector LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_worker LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_maintenance LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_readonly LOGIN PASSWORD %L NOSUPERUSER" "$1" && grep -q "sjv_decode_d5 LOGIN PASSWORD %L NOSUPERUSER" "$1" && ! grep -Eq "LOGIN SUPERUSER|ALTER ROLE .* SUPERUSER" "$1"' _ "${roles}"
+    t_check "D5 password is loaded with getenv" \
+        grep -q '^\\getenv decode_d5_password POSTGRES_SJV_DECODE_D5_PASSWORD$' "${roles}"
+    t_check "compose maps the D5 password from the runtime env" \
+        grep -q 'POSTGRES_SJV_DECODE_D5_PASSWORD: ${PG_DECODE_D5_PASSWORD:?PG_DECODE_D5_PASSWORD}' "${compose}"
+    t_check "D5 password is never printed by role init" \
+        bash -c '! grep -Eq "echo .*DECODE_D5|printf .*DECODE_D5_PASSWORD|cat .*DECODE_D5" "$1" "$2" "$3"' _ "${roles}" "${compose}" "${REPO_ROOT}/postgresql/docker-entrypoint-initdb.d/10-check-role-env.sh"
     t_check "the backup role has no password and is not a superuser" \
         grep -qx 'CREATE ROLE pgbackrest LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;' "${roles}"
     t_check "backup memberships set INHERIT TRUE and keep the role NOINHERIT" \

@@ -140,7 +140,7 @@ def release_lock(conn):
 def main():
     with psycopg.connect(URL, autocommit=True, cursor_factory=ClientCursor) as conn:
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0041_meter_installation_display",):
+        if version != ("0042_decode_d5_role",):
             fail(f"alembic version is {version}")
         receipt_fk = conn.execute(
             """

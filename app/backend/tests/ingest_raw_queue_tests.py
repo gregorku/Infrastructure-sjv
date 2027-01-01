@@ -18,7 +18,7 @@ from sjv_ingest.wmbus_dll import encode_manufacturer_code
 from wmbus_crc_ref import format_b_frame_with_crc
 
 URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
-HEAD = "0041_meter_installation_display"
+HEAD = "0042_decode_d5_role"
 INSTANCE = "9f3c51a07be2d410"
 INSTANCE_B = "1a2b3c4d5e6f7081"
 MANUF = "TST"

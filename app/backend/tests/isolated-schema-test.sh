@@ -739,6 +739,7 @@ ENV_LAYOUT = (
     ("POSTGRES_SJV_MAINTENANCE_PASSWORD", None),
     ("POSTGRES_SJV_READONLY_PASSWORD", None),
     ("POSTGRES_SJV_PROVISION_PASSWORD", None),
+    ("POSTGRES_SJV_DECODE_D5_PASSWORD", None),
 )
 
 def fail(message):
@@ -1115,6 +1116,7 @@ write_secret worker
 write_secret maintenance
 write_secret readonly
 write_secret provision
+write_secret decode-d5
 
 {
     printf '%s\n' "POSTGRES_USER=sjv_bootstrap"
@@ -1142,6 +1144,9 @@ write_secret provision
     printf '\n'
     printf '%s=' "POSTGRES_SJV_PROVISION_PASSWORD"
     cat "${TEST_ROOT}/secret-provision"
+    printf '\n'
+    printf '%s=' "POSTGRES_SJV_DECODE_D5_PASSWORD"
+    cat "${TEST_ROOT}/secret-decode-d5"
     printf '\n'
 } > "${TEST_ROOT}/env.file"
 chmod 600 "${TEST_ROOT}/env.file"
@@ -1288,10 +1293,10 @@ grant_isolated_database() {
     require_owned_postgres
     docker exec "${CONTAINER}" psql -U sjv_bootstrap -d "${database}" -v ON_ERROR_STOP=1 \
         -c "REVOKE ALL ON DATABASE ${database} FROM PUBLIC" \
-        -c "GRANT CONNECT ON DATABASE ${database} TO sjv_owner, sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, pgbackrest" \
+        -c "GRANT CONNECT ON DATABASE ${database} TO sjv_owner, sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, sjv_decode_d5, pgbackrest" \
         -c "REVOKE ALL ON SCHEMA public FROM PUBLIC" \
         -c "GRANT USAGE, CREATE ON SCHEMA public TO sjv_owner" \
-        -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, pgbackrest" >/dev/null
+        -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, sjv_decode_d5, pgbackrest" >/dev/null
 }
 
 create_empty_owned_database() {
@@ -2077,8 +2082,8 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0041_meter_installation_display" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0041_meter_installation_display (got '${version}')." >&2
+    if [[ "${version}" != "0042_decode_d5_role" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0042_decode_d5_role (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(
