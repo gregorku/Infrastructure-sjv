@@ -1579,6 +1579,70 @@ static_test_collector_content_sync() {
         " "$1"' _ "${REPO_ROOT}/scripts/deploy-collector.sh"
 }
 
+static_test_decode_d5_runtime() {
+    print_section "Decode D5 host runtime"
+    local unit="${REPO_ROOT}/ops/systemd/sjv-decode-d5.service"
+    local url_script="${REPO_ROOT}/scripts/write-decode-d5-url.sh"
+    local runtime_script="${REPO_ROOT}/scripts/install-decode-d5-runtime.sh"
+    local meter_key="${REPO_ROOT}/app/backend/sjv_keys/meter_key.py"
+    local d5_py="${REPO_ROOT}/app/backend/sjv_decode/d5.py"
+    local unit_body url_body runtime_body load_kek_body
+
+    t_check "sjv-decode-d5.service exists" test -f "${unit}"
+    unit_body="$(cat "${unit}")"
+    t_check "D5 unit is oneshot and runs as sjv-decode-d5" \
+        bash -c '[[ "$1" == *"Type=oneshot"* && "$1" == *"User=sjv-decode-d5"* && "$1" == *"Group=sjv-decode-d5"* && "$1" == *"SupplementaryGroups=sjv-decode-candidate"* ]]' \
+        _ "${unit_body}"
+    t_check "D5 unit loads the app-kek credential" \
+        t_contains "${unit_body}" "LoadCredential=app-kek:/docker-data/infrastructure-sjv/secrets/app-kek"
+    t_check "D5 unit starts the dedicated venv with the approved URL file" \
+        bash -c '[[ "$1" == *"ExecStart=/opt/sjv-decode-d5/venv/bin/python -m sjv_decode.d5 --url-file /var/lib/sjv-decode-d5/database.url"* ]]' \
+        _ "${unit_body}"
+    t_check "D5 unit has no Install section and no database password environment" \
+        bash -c '[[ "$1" != *"[Install]"* && "$1" != *"SJV_DATABASE_URL"* && "$1" != *"PG_DECODE_D5_PASSWORD"* && "$1" != *"APP_KEK_PATH"* ]]' \
+        _ "${unit_body}"
+    t_check "D5 unit hides Docker, secrets and production decode paths" \
+        bash -c '[[ "$1" == *"/run/docker.sock"* && "$1" == *"/docker-data/infrastructure-sjv/secrets"* && "$1" == *"/docker-data/infrastructure-sjv/decode "* && "$1" == *"/docker-data/infrastructure-sjv/decode-pin"* && "$1" == *"/docker-data/infrastructure-sjv/decode-helper"* ]]' \
+        _ "${unit_body}"
+    t_check "D5 unit keeps the offline directory and the candidate path read-only" \
+        bash -c '[[ "$1" == *"ReadOnlyPaths="*"/docker-data/infrastructure-sjv/decode-offline"* && "$1" == *"/docker-data/infrastructure-sjv/decode-candidate"* && "$1" != *"ReadWritePaths="* ]]' \
+        _ "${unit_body}"
+
+    t_check "write-decode-d5-url.sh exists and is executable" test -x "${url_script}"
+    url_body="$(grep -v '^[[:space:]]*#' "${url_script}")"
+    t_check "URL writer loads runtime env and drops the password from RUNTIME_ENV" \
+        bash -c '[[ "$1" == *"env_load_runtime"* && "$1" == *"unset '\''RUNTIME_ENV[PG_DECODE_D5_PASSWORD]'\''"* && "$1" == *"DECODE_D5_URL_FILE"* ]]' \
+        _ "${url_body}"
+    t_check "URL writer does not take host or password arguments" \
+        bash -c '[[ "$1" == *"accepts no arguments"* && "$1" != *"SJV_DATABASE_URL"* && "$1" == *"chown sjv-decode-d5:sjv-decode-d5"* ]]' _ "${url_body}"
+    t_check "URL writer refuses xtrace" t_contains "${url_body}" "Refusing to run with shell xtrace enabled."
+    t_check "URL writer fail-closes on an existing production directory" \
+        bash -c '[[ "$1" == *"owner is not root"* && "$1" == *"group is not sjv-decode-d5"* && "$1" == *"mode is not 750"* ]]' \
+        _ "${url_body}"
+    t_check "URL writer accepts only an IPv4 D5 host" \
+        bash -c '[[ "$1" == *"env_ipv4_ok"* && "$1" == *"PG_DECODE_D5_HOST is not an IPv4 address"* ]]' \
+        _ "${url_body}"
+
+    t_check "install-decode-d5-runtime.sh exists and is executable" test -x "${runtime_script}"
+    runtime_body="$(grep -v '^[[:space:]]*#' "${runtime_script}")"
+    t_check "D5 runtime install uses the locked d5 group and the dedicated venv" \
+        bash -c '[[ "$1" == *"uv sync --frozen"* && "$1" == *"--only-group d5"* && "$1" == *"DECODE_D5_VENV"* && "$1" != *"pip install"* && "$1" != *"chown -R"* && "$1" != *"chmod -R"* ]]' \
+        _ "${runtime_body}"
+    t_check "D5 runtime install fail-closes on owner, writability and symlink checks" \
+        bash -c '[[ "$1" == *"owner is not the required account"* && "$1" == *"writable by group or others"* && "$1" == *"is a symlink"* && "$1" == *"decode_d5_runtime_require_dir"* ]]' \
+        _ "${runtime_body}"
+    t_check "D5 runtime install refuses a symlink before creating the runtime directory" \
+        bash -c 'symlink_line="$(printf "%s\n" "$1" | grep -nF "[[ ! -L \"\${DECODE_D5_RUNTIME_DIR}\" ]]" | head -n 1 | cut -d: -f1)"; install_line="$(printf "%s\n" "$1" | grep -nF "install -d -m 0755 \"\${DECODE_D5_RUNTIME_DIR}\"" | head -n 1 | cut -d: -f1)"; [[ -n "${symlink_line}" && -n "${install_line}" && "${symlink_line}" -lt "${install_line}" ]]' \
+        _ "${runtime_body}"
+
+    load_kek_body="$(awk '/^def load_kek/,/^def load_d5_kek/' "${meter_key}")"
+    t_check "production load_kek still defaults to APP_KEK_PATH" \
+        t_contains "${load_kek_body}" "def load_kek(path=APP_KEK_PATH):"
+    t_check "D5 still loads the KEK only through load_d5_kek" \
+        bash -c 'grep -q "load_d5_kek" "$1" && ! grep -q "APP_KEK_PATH" "$1" && ! grep -Eq "(^|[^_])load_kek\\(" "$1"' \
+        _ "${d5_py}"
+}
+
 run_static_tests() {
     print_header "Static checks"
     static_test_syntax
@@ -1590,5 +1654,6 @@ run_static_tests() {
     static_test_backup_init
     static_test_provision_password
     static_test_decode_d5_password
+    static_test_decode_d5_runtime
     static_test_collector_deploy
 }

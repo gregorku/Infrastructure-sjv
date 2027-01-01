@@ -67,6 +67,23 @@ readonly BACKUP_LOCAL_DIR="${BACKUP_BASE_DIR}/backups/${STACK_NAME}"
 readonly STATE_DIR="${DATA_DIR}/state"
 readonly SECRETS_DIR="${DATA_DIR}/secrets"
 readonly APP_KEK_FILE="${SECRETS_DIR}/app-kek"
+# Host D5 runtime stays outside Git and outside /docker-data.
+if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
+    readonly DECODE_D5_RUNTIME_DIR="${BASE_DIR}/opt-sjv-decode-d5"
+    readonly DECODE_D5_STATE_DIR="${BASE_DIR}/sjv-decode-d5"
+else
+    readonly DECODE_D5_RUNTIME_DIR="/opt/sjv-decode-d5"
+    readonly DECODE_D5_STATE_DIR="/var/lib/sjv-decode-d5"
+fi
+readonly DECODE_D5_VENV="${DECODE_D5_RUNTIME_DIR}/venv"
+readonly DECODE_D5_PYTHON="${DECODE_D5_VENV}/bin/python"
+readonly DECODE_D5_URL_FILE="${DECODE_D5_STATE_DIR}/database.url"
+if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
+    readonly DECODE_D5_CHECKOUT_APP="${REPO_ROOT}/app"
+else
+    readonly DECODE_D5_CHECKOUT_APP="/incus-dir/git/Infrastructure-sjv/app"
+fi
+readonly DECODE_D5_PYTHONPATH="${DECODE_D5_CHECKOUT_APP}/backend:${DECODE_D5_CHECKOUT_APP}"
 readonly TRAEFIK_DIR="${DATA_DIR}/traefik"
 readonly CROWDSEC_DIR="${DATA_DIR}/crowdsec"
 readonly POSTGRES_DIR="${DATA_DIR}/postgresql"

@@ -50,6 +50,8 @@ source "${SCRIPT_DIR}/lib/tests/test-mqtt-users.sh"
 source "${SCRIPT_DIR}/lib/tests/test-provision-password.sh"
 # shellcheck source=scripts/lib/tests/test-decode-d5-password.sh
 source "${SCRIPT_DIR}/lib/tests/test-decode-d5-password.sh"
+# shellcheck source=scripts/lib/tests/test-decode-d5-url.sh
+source "${SCRIPT_DIR}/lib/tests/test-decode-d5-url.sh"
 # shellcheck source=scripts/lib/restore/n2.sh
 source "${SCRIPT_DIR}/lib/restore/n2.sh"
 # shellcheck source=scripts/lib/tests/test-restore-n2.sh
@@ -215,6 +217,7 @@ main() {
     run_mqtt_users_tests
     run_provision_password_tests
     run_decode_d5_password_tests
+    run_decode_d5_url_tests
     run_backup_tests
     run_backup_local_tests
     run_ingest_contract_tests

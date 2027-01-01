@@ -10,5 +10,11 @@ dependencies = [
     "sqlalchemy",
 ]
 
+[dependency-groups]
+d5 = [
+    "cryptography",
+    "psycopg[binary]",
+]
+
 [tool.uv]
 package = false
