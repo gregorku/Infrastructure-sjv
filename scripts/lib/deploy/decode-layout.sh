@@ -179,6 +179,124 @@ decode_preflight_identities() {
     ok "Reserved UID and GID values are available or already match."
 }
 
+decode_group_has_member() {
+    local member="$1"
+    shift
+    local item
+    for item in "$@"; do
+        [[ "${item}" == "${member}" ]] && return 0
+    done
+    return 1
+}
+
+decode_collect_group_members() {
+    local name="$1" gid="$2"
+    local listed user primary
+    local -a listed_members=()
+    declare -A seen=()
+    listed="$(getent group "${name}" | awk -F: '{print $4}')"
+    if [[ -n "${listed}" ]]; then
+        IFS=',' read -r -a listed_members <<< "${listed}"
+        for user in "${listed_members[@]}"; do
+            [[ -n "${user}" ]] || continue
+            seen["${user}"]=1
+        done
+    fi
+    while IFS=: read -r user _ _ primary _; do
+        [[ "${primary}" == "${gid}" ]] || continue
+        seen["${user}"]=1
+    done < <(getent passwd)
+    printf '%s\n' "${!seen[@]}"
+}
+
+decode_preflight_primary_gid_members() {
+    local name="$1" gid="$2"
+    shift 2
+    local user primary allowed allowed_member
+    while IFS=: read -r user _ _ primary _; do
+        [[ "${primary}" == "${gid}" ]] || continue
+        allowed=0
+        for allowed_member in "$@"; do
+            [[ "${user}" == "${allowed_member}" ]] && allowed=1
+        done
+        [[ "${allowed}" -eq 1 ]] \
+            || fail "Account ${user} has primary GID ${gid} reserved for ${name}."
+    done < <(getent passwd)
+}
+
+decode_preflight_shared_group() {
+    local name="$1" gid="$2"
+    shift 2
+    local member allowed allowed_member
+    local -a members=()
+    decode_preflight_primary_gid_members "${name}" "${gid}" "$@"
+    if ! getent group "${name}" >/dev/null 2>&1; then
+        return 0
+    fi
+    mapfile -t members < <(decode_collect_group_members "${name}" "${gid}")
+    for member in "${members[@]}"; do
+        [[ -n "${member}" ]] || continue
+        allowed=0
+        for allowed_member in "$@"; do
+            [[ "${member}" == "${allowed_member}" ]] && allowed=1
+        done
+        [[ "${allowed}" -eq 1 ]] \
+            || fail "Group ${name} has unexpected member ${member}."
+    done
+    for allowed_member in "$@"; do
+        if getent passwd "${allowed_member}" >/dev/null 2>&1; then
+            decode_group_has_member "${allowed_member}" "${members[@]}" \
+                || fail "Group ${name} is missing required member ${allowed_member}."
+        fi
+    done
+}
+
+decode_preflight_shared_groups() {
+    print_section "Shared decode group membership"
+    decode_preflight_shared_group "${DECODE_PIN_GROUP}" "${DECODE_PIN_GID}" \
+        "${DECODE_LAUNCHER_USER}" "${DECODE_WORKER_USER}"
+    decode_preflight_shared_group "${DECODE_CANDIDATE_GROUP}" "${DECODE_CANDIDATE_GID}" \
+        "${DECODE_OFFLINE_USER}" "${DECODE_D5_USER}"
+    decode_preflight_shared_group "${DECODE_HELPER_GROUP}" "${DECODE_HELPER_GID}" \
+        "${DECODE_LAUNCHER_USER}" "${DECODE_OFFLINE_USER}"
+    ok "Shared decode groups have only the allowed members."
+}
+
+decode_preflight_owned_dir() {
+    local path="$1" owner="$2" group="$3" mode="$4"
+    local current_owner current_group current_mode
+    [[ "${path}" == /* && "${path}" != "/" && "${path}" != *..* ]] || fail "Unsafe directory path: ${path}"
+    if ! path_present "${path}"; then
+        return 0
+    fi
+    [[ ! -L "${path}" ]] || fail "${path} is a symlink. Refusing to use it."
+    [[ -d "${path}" ]] || fail "${path} exists and is not a directory."
+    [[ "$(cd -- "${path}" && pwd -P)" == "${path}" ]] || fail "${path} is not a canonical path."
+    current_owner="$(file_owner "${path}")"
+    current_group="$(stat -c '%g' "${path}")"
+    current_mode="$(file_mode "${path}")"
+    [[ "${current_owner}" == "${owner}" ]] \
+        || fail "${path} is owned by uid ${current_owner}, expected ${owner}."
+    [[ "${current_group}" == "${group}" ]] \
+        || fail "${path} has group ${current_group}, expected ${group}."
+    [[ "${current_mode}" == "${mode}" ]] \
+        || fail "${path} has mode ${current_mode}, expected ${mode}."
+}
+
+decode_preflight_layout() {
+    print_section "Existing decode layout"
+    decode_preflight_owned_dir "${DECODE_HELPER_DIR}" 0 "${DECODE_HELPER_GID}" 750
+    decode_preflight_owned_dir "${DECODE_PRODUCTION_DIR}" "${DECODE_LAUNCHER_UID}" "${DECODE_WORKER_UID}" 750
+    decode_preflight_owned_dir "${DECODE_OFFLINE_DIR}" "${DECODE_OFFLINE_UID}" "${DECODE_D5_UID}" 750
+    decode_preflight_owned_dir "${DECODE_PIN_DIR}" 0 "${DECODE_PIN_GID}" 750
+    decode_preflight_owned_dir "${DECODE_CANDIDATE_DIR}" 0 "${DECODE_CANDIDATE_GID}" 750
+    decode_preflight_owned_dir "${DECODE_LOCK_DIR}" 0 "${DECODE_HELPER_GID}" 750
+    if path_present "${DECODE_LOCK_FILE}"; then
+        decode_verify_lock_file "${DECODE_LOCK_FILE}"
+    fi
+    ok "Existing decode directories and lock are acceptable or absent."
+}
+
 decode_ensure_group() {
     local name="$1" gid="$2"
     if getent group "${name}" >/dev/null 2>&1; then
@@ -265,15 +383,8 @@ decode_ensure_owned_dir() {
         || fail "${path} is owned by uid ${current_owner}, expected ${owner}."
     [[ "${current_group}" == "${group}" ]] \
         || fail "${path} has group ${current_group}, expected ${group}."
-    if [[ "${current_mode}" != "${mode}" ]]; then
-        if (( (8#${current_mode} & ~8#${mode}) != 0 )); then
-            chmod "${mode}" "${path}"
-            warn "${path} had mode ${current_mode}. Tightened to ${mode}."
-        else
-            chmod "${mode}" "${path}"
-            info "Mode of ${path} set to ${mode}."
-        fi
-    fi
+    [[ "${current_mode}" == "${mode}" ]] \
+        || fail "${path} has mode ${current_mode}, expected ${mode}."
 }
 
 decode_prepare_directories() {
@@ -344,6 +455,8 @@ decode_require_checkout() {
 
 decode_layout_prepare() {
     decode_preflight_identities
+    decode_preflight_shared_groups
+    decode_preflight_layout
     decode_prepare_accounts
     decode_prepare_directories
     decode_prepare_lock
