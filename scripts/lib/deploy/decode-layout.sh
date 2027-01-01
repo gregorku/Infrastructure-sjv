@@ -115,15 +115,30 @@ decode_require_group_set() {
 # Refuse before any mutation when a reserved name or numeric ID is already used
 # by a different account or group.
 decode_preflight_group() {
-    local name="$1" gid="$2" existing_gid existing_name
-    if getent group "${name}" >/dev/null 2>&1; then
-        existing_gid="$(decode_group_gid "${name}")"
+    local name="$1" gid="$2"
+    local existing_gid="" existing_name=""
+    local name_entry="" gid_entry=""
+    local name_status=0 gid_status=0
+
+    name_entry="$(getent group "${name}")" || name_status=$?
+    if [[ "${name_status}" -eq 0 ]]; then
+        [[ -n "${name_entry}" ]] || fail "getent group ${name} returned an empty entry."
+        existing_gid="$(printf '%s\n' "${name_entry}" | awk -F: '{print $3}')"
         [[ "${existing_gid}" == "${gid}" ]] \
             || fail "Group ${name} exists with GID ${existing_gid}, expected ${gid}."
+    elif [[ "${name_status}" -ne 2 ]]; then
+        fail "getent group ${name} failed with status ${name_status}."
     fi
-    existing_name="$(getent group "${gid}" | awk -F: '{print $1}')"
-    if [[ -n "${existing_name}" && "${existing_name}" != "${name}" ]]; then
-        fail "GID ${gid} already belongs to group ${existing_name}."
+
+    gid_entry="$(getent group "${gid}")" || gid_status=$?
+    if [[ "${gid_status}" -eq 0 ]]; then
+        [[ -n "${gid_entry}" ]] || fail "getent group ${gid} returned an empty entry."
+        existing_name="$(printf '%s\n' "${gid_entry}" | awk -F: '{print $1}')"
+        [[ -n "${existing_name}" ]] || fail "getent group ${gid} returned an empty name."
+        [[ "${existing_name}" == "${name}" ]] \
+            || fail "GID ${gid} already belongs to group ${existing_name}."
+    elif [[ "${gid_status}" -ne 2 ]]; then
+        fail "getent group ${gid} failed with status ${gid_status}."
     fi
 }
 
