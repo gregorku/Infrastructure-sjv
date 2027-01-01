@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Host accounts, directories and the shared decode lock for D3.
 # Does not install systemd units, start services, write a pin or a candidate,
-# or call Docker. Existing accounts are never rewritten.
+# or call Docker. Existing accounts are never modified.
 
 readonly DECODE_CHECKOUT_APP="/incus-dir/git/Infrastructure-sjv/app"
 readonly DECODE_HOME_DIR="/nonexistent"
@@ -73,6 +73,45 @@ decode_user_field() {
     getent passwd "${user}" | awk -F: -v field="${field}" '{print $field}'
 }
 
+decode_password_hash() {
+    local user="$1" hash
+    hash="$(getent shadow "${user}" | awk -F: '{print $2}')"
+    [[ -n "${hash}" ]] || fail "Cannot read password state of ${user}."
+    printf '%s\n' "${hash}"
+}
+
+decode_password_is_locked() {
+    local hash="$1"
+    [[ "${hash}" == "!"* || "${hash}" == "*" ]]
+}
+
+decode_require_locked_password() {
+    local user="$1" hash
+    hash="$(decode_password_hash "${user}")"
+    decode_password_is_locked "${hash}" \
+        || fail "User ${user} does not have a locked password."
+}
+
+decode_require_group_set() {
+    local user="$1"
+    shift
+    local item group allowed required
+    for required in "${user}" "$@"; do
+        decode_has_group "${user}" "${required}" \
+            || fail "User ${user} is missing required group ${required}."
+    done
+    for item in $(decode_user_groups "${user}"); do
+        allowed=0
+        if [[ "${item}" == "${user}" ]]; then
+            allowed=1
+        fi
+        for group in "$@"; do
+            [[ "${item}" == "${group}" ]] && allowed=1
+        done
+        [[ "${allowed}" -eq 1 ]] || fail "${user} has unexpected group ${item}."
+    done
+}
+
 # Refuse before any mutation when a reserved name or numeric ID is already used
 # by a different account or group.
 decode_preflight_group() {
@@ -90,7 +129,8 @@ decode_preflight_group() {
 
 decode_preflight_user() {
     local name="$1" uid="$2" gid="$3" shell="$4"
-    local existing_uid existing_gid existing_shell existing_home existing_name
+    shift 4
+    local existing_uid existing_gid existing_shell existing_home existing_name primary_group
     if getent passwd "${name}" >/dev/null 2>&1; then
         existing_uid="$(decode_user_field "${name}" 3)"
         existing_gid="$(decode_user_field "${name}" 4)"
@@ -100,11 +140,16 @@ decode_preflight_user() {
             || fail "User ${name} exists with UID ${existing_uid}, expected ${uid}."
         [[ "${existing_gid}" == "${gid}" ]] \
             || fail "User ${name} exists with GID ${existing_gid}, expected ${gid}."
+        primary_group="$(getent group "${existing_gid}" | awk -F: '{print $1}')"
+        [[ "${primary_group}" == "${name}" ]] \
+            || fail "User ${name} has primary group ${primary_group:-<missing>}, expected ${name}."
         [[ "${existing_shell}" == "${shell}" ]] \
             || fail "User ${name} exists with shell ${existing_shell}, expected ${shell}."
         [[ "${existing_home}" == "${DECODE_HOME_DIR}" ]] \
             || fail "User ${name} exists with home ${existing_home}, expected ${DECODE_HOME_DIR}."
+        decode_require_locked_password "${name}"
         decode_refuse_docker_group "${name}"
+        decode_require_group_set "${name}" "$@"
     fi
     existing_name="$(getent passwd "${uid}" | awk -F: '{print $1}')"
     if [[ -n "${existing_name}" && "${existing_name}" != "${name}" ]]; then
@@ -123,10 +168,14 @@ decode_preflight_identities() {
     decode_preflight_group "${DECODE_PIN_GROUP}" "${DECODE_PIN_GID}"
     decode_preflight_group "${DECODE_CANDIDATE_GROUP}" "${DECODE_CANDIDATE_GID}"
     decode_preflight_group "${DECODE_HELPER_GROUP}" "${DECODE_HELPER_GID}"
-    decode_preflight_user "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}" "${DECODE_LAUNCHER_UID}" "${shell}"
-    decode_preflight_user "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}" "${DECODE_OFFLINE_UID}" "${shell}"
-    decode_preflight_user "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}" "${DECODE_WORKER_UID}" "${shell}"
-    decode_preflight_user "${DECODE_D5_USER}" "${DECODE_D5_UID}" "${DECODE_D5_UID}" "${shell}"
+    decode_preflight_user "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}" "${DECODE_LAUNCHER_UID}" "${shell}" \
+        "${DECODE_PIN_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_WORKER_USER}"
+    decode_preflight_user "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}" "${DECODE_OFFLINE_UID}" "${shell}" \
+        "${DECODE_CANDIDATE_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_D5_USER}"
+    decode_preflight_user "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}" "${DECODE_WORKER_UID}" "${shell}" \
+        "${DECODE_PIN_GROUP}"
+    decode_preflight_user "${DECODE_D5_USER}" "${DECODE_D5_UID}" "${DECODE_D5_UID}" "${shell}" \
+        "${DECODE_CANDIDATE_GROUP}"
     ok "Reserved UID and GID values are available or already match."
 }
 
@@ -141,53 +190,24 @@ decode_ensure_group() {
 }
 
 decode_ensure_user() {
-    local name="$1" uid="$2" gid="$3" comment="$4" shell
+    local name="$1" uid="$2" gid="$3" comment="$4" extra_groups="$5" shell
     shell="$(decode_nologin_shell)"
     if getent passwd "${name}" >/dev/null 2>&1; then
-        passwd -l "${name}" >/dev/null
         info "User ${name} already exists with UID ${uid}."
         return 0
     fi
     useradd --system \
         --uid "${uid}" \
         --gid "${gid}" \
+        --groups "${extra_groups}" \
         --home-dir "${DECODE_HOME_DIR}" \
         --no-create-home \
         --shell "${shell}" \
         --comment "${comment}" \
         "${name}"
     passwd -l "${name}" >/dev/null
+    decode_require_locked_password "${name}"
     info "Created system user ${name} (${uid}:${gid})."
-}
-
-decode_ensure_membership() {
-    local user="$1"
-    shift
-    local group
-    for group in "$@"; do
-        if decode_has_group "${user}" "${group}"; then
-            continue
-        fi
-        usermod -a -G "${group}" "${user}"
-        info "Added ${user} to group ${group}."
-    done
-    decode_refuse_docker_group "${user}"
-}
-
-decode_assert_allowed_groups() {
-    local user="$1"
-    shift
-    local item allowed
-    for item in $(decode_user_groups "${user}"); do
-        allowed=0
-        if [[ "${item}" == "${user}" ]]; then
-            allowed=1
-        fi
-        for group in "$@"; do
-            [[ "${item}" == "${group}" ]] && allowed=1
-        done
-        [[ "${allowed}" -eq 1 ]] || fail "${user} has unexpected group ${item}."
-    done
 }
 
 decode_prepare_accounts() {
@@ -201,18 +221,26 @@ decode_prepare_accounts() {
     decode_ensure_group "${DECODE_PIN_GROUP}" "${DECODE_PIN_GID}"
     decode_ensure_group "${DECODE_CANDIDATE_GROUP}" "${DECODE_CANDIDATE_GID}"
     decode_ensure_group "${DECODE_HELPER_GROUP}" "${DECODE_HELPER_GID}"
-    decode_ensure_user "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}" "${DECODE_LAUNCHER_UID}" "SJV decode launcher"
-    decode_ensure_user "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}" "${DECODE_OFFLINE_UID}" "SJV offline decode launcher"
-    decode_ensure_user "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}" "${DECODE_WORKER_UID}" "SJV decode worker client"
-    decode_ensure_user "${DECODE_D5_USER}" "${DECODE_D5_UID}" "${DECODE_D5_UID}" "SJV D5 decode client"
-    decode_ensure_membership "${DECODE_LAUNCHER_USER}" "${DECODE_PIN_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_WORKER_USER}"
-    decode_ensure_membership "${DECODE_OFFLINE_USER}" "${DECODE_CANDIDATE_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_D5_USER}"
-    decode_ensure_membership "${DECODE_WORKER_USER}" "${DECODE_PIN_GROUP}"
-    decode_ensure_membership "${DECODE_D5_USER}" "${DECODE_CANDIDATE_GROUP}"
-    decode_assert_allowed_groups "${DECODE_LAUNCHER_USER}" "${DECODE_PIN_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_WORKER_USER}"
-    decode_assert_allowed_groups "${DECODE_OFFLINE_USER}" "${DECODE_CANDIDATE_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_D5_USER}"
-    decode_assert_allowed_groups "${DECODE_WORKER_USER}" "${DECODE_PIN_GROUP}"
-    decode_assert_allowed_groups "${DECODE_D5_USER}" "${DECODE_CANDIDATE_GROUP}"
+    decode_ensure_user "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}" "${DECODE_LAUNCHER_UID}" \
+        "SJV decode launcher" "${DECODE_PIN_GROUP},${DECODE_HELPER_GROUP},${DECODE_WORKER_USER}"
+    decode_ensure_user "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}" "${DECODE_OFFLINE_UID}" \
+        "SJV offline decode launcher" "${DECODE_CANDIDATE_GROUP},${DECODE_HELPER_GROUP},${DECODE_D5_USER}"
+    decode_ensure_user "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}" "${DECODE_WORKER_UID}" \
+        "SJV decode worker client" "${DECODE_PIN_GROUP}"
+    decode_ensure_user "${DECODE_D5_USER}" "${DECODE_D5_UID}" "${DECODE_D5_UID}" \
+        "SJV D5 decode client" "${DECODE_CANDIDATE_GROUP}"
+    decode_require_locked_password "${DECODE_LAUNCHER_USER}"
+    decode_require_locked_password "${DECODE_OFFLINE_USER}"
+    decode_require_locked_password "${DECODE_WORKER_USER}"
+    decode_require_locked_password "${DECODE_D5_USER}"
+    decode_require_group_set "${DECODE_LAUNCHER_USER}" "${DECODE_PIN_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_WORKER_USER}"
+    decode_require_group_set "${DECODE_OFFLINE_USER}" "${DECODE_CANDIDATE_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_D5_USER}"
+    decode_require_group_set "${DECODE_WORKER_USER}" "${DECODE_PIN_GROUP}"
+    decode_require_group_set "${DECODE_D5_USER}" "${DECODE_CANDIDATE_GROUP}"
+    decode_refuse_docker_group "${DECODE_LAUNCHER_USER}"
+    decode_refuse_docker_group "${DECODE_OFFLINE_USER}"
+    decode_refuse_docker_group "${DECODE_WORKER_USER}"
+    decode_refuse_docker_group "${DECODE_D5_USER}"
     [[ "$(decode_user_field "${DECODE_LAUNCHER_USER}" 7)" == "${shell}" ]] \
         || fail "${DECODE_LAUNCHER_USER} shell changed during installation."
     ok "Decode accounts and groups are in place."
