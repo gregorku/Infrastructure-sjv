@@ -26,7 +26,7 @@ from sjv_meter_import.manifest import load_manifest
 from sjv_registry import RegistryError, register_meter
 
 URL = isolated_schema_url(("sjv_t_meter_import", "sjv_t_meter_import_r"))
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))
 

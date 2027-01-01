@@ -21,7 +21,7 @@ from sjv_db.sql_script import sql_statements
 URL = isolated_schema_url(("sjv_t_preflight", "sjv_t_preflight_r"))
 HERE = Path(__file__).resolve().parent
 PREFLIGHT = HERE.joinpath("ingest_rejections_preflight.sql")
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 ISOLATED_DATABASES = frozenset(
     {
         "sjv_t_schema",

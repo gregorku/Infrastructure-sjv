@@ -16,7 +16,7 @@ from sjv_ingest.meter_ingress_filter import (
 )
 
 URL = isolated_schema_url(("sjv_t_ing_conc", "sjv_t_ing_conc_r"))
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 OLD_ID = "aa110001"
 NEW_ID = "bb220002"
 MANUF = "TST"

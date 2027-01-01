@@ -16,7 +16,7 @@ from sjv_ingest.wmbus_crc import may_create_raw_telegram
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
 URL = isolated_schema_url(("sjv_t_ing_filter", "sjv_t_ing_filter_r"))
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 
 
 def fail(message):

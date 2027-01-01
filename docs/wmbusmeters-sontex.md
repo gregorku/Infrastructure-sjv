@@ -258,7 +258,7 @@ Odvozený test Set day `01.01.` vzniká z veřejného telegramu změnou bajtů `
 - ESP32 klíče nemá a telegram nedešifruje.
 - Apator a Sontex mají oddělené dekódovací a ukládací postupy.
 - Budoucí decode worker a ukládání dekódovaných HCA zůstávají **NEIMPLEMENTOVÁNO**. Tato vrstva výsledky do databáze nezapisuje.
-- Offline D5 validace telegramů `3082` a `7447` je ve zdrojovém kódu `sjv_decode.d5`. Ověřuje identitu `21771942`, driver `sontex868`, úplný výstup bez `warning` a očekávané HCA hodnoty odděleně pro každý telegram. HCA hodnoty `221`/`0`, `176`/`221`, `base_hca = 106` a `history_17_hca` `188`/`221` přebírá tabulku výše; tento zápis je znovu nedekódoval. Access number se čte z `canonical_frame`, ne ze sloupce `access_number`. Bajty telegramů do Gitu nedoplňuje. Runtime výsledek na kandidátním image zůstává **NEOVĚŘENO**.
+- Offline D5 validace telegramů `3082` a `7447` je ve zdrojovém kódu `sjv_decode.d5`. Ověřuje identitu `21771942`, driver `sontex868`, úplný výstup bez `warning` a očekávané HCA hodnoty odděleně pro každý telegram. HCA hodnoty `221`/`0`, `176`/`221`, `base_hca = 106` a `history_17_hca` `188`/`221` přebírá tabulku výše; tento zápis je znovu nedekódoval. D5 AES lookup jde jen přes allowlistovanou funkci, ne přes obecný worker lookup. Access number se čte z vráceného `canonical_frame`. Bajty telegramů do Gitu nedoplňuje. Runtime výsledek na kandidátním image zůstává **NEOVĚŘENO**.
 
 ## Compose
 

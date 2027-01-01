@@ -133,18 +133,38 @@ class FakeConn:
         if text == "SELECT current_user":
             return FakeCursor((self.role,))
         if "sjv_meter_aes_key_for_raw_telegram" in text:
+            raise AssertionError("D5 used the general AES lookup")
+        if "FROM public.raw_telegrams" in text or "FROM public.meters" in text:
+            raise AssertionError("D5 used a forbidden table SELECT")
+        if "sjv_decode_d5_aes_key_for_raw_telegram" in text:
             return FakeCursor(self.envelope)
-        if "FROM public.raw_telegrams" in text:
+        if "sjv_decode_d5_load_telegram" in text:
             telegram_id = params[0]
             if telegram_id == 3082:
-                row = (3082, self.month_3082, self.meter_id, self.frame_3082)
+                frame = self.frame_3082
+                month = self.month_3082
+                access_number = 13 if len(frame) > 11 else None
             elif telegram_id == 7447:
-                row = (7447, self.month_7447, self.meter_id, self.frame_7447)
+                frame = self.frame_7447
+                month = self.month_7447
+                access_number = 22 if len(frame) > 11 else None
             else:
                 return FakeCursor(rows=[])
+            if isinstance(frame, (bytes, bytearray)) and len(frame) > 15:
+                ci_field = frame[10]
+                access_number = frame[15] if ci_field in (0x72, 0x5B, 0x7C) else frame[11]
+            row = (
+                telegram_id,
+                month,
+                self.meter_id,
+                frame,
+                access_number,
+                self.driver,
+                self.wmbus_id,
+                "SON",
+                "heat_cost_allocator",
+            )
             return FakeCursor(row=row, rows=[row])
-        if "FROM public.meters" in text:
-            return FakeCursor((self.driver, self.wmbus_id, "SON", "heat_cost_allocator"))
         raise AssertionError("unexpected SQL")
 
 
@@ -488,8 +508,16 @@ class D5ClientTest(unittest.TestCase):
         self.assertNotIn("logging", offline)
         d5_source = (REPO_ROOT / "app/backend/sjv_decode/d5.py").read_text(encoding="utf-8")
         self.assertIn("load_kek()", d5_source)
-        self.assertIn("sjv_meter_aes_key_for_raw_telegram", 
-                      (REPO_ROOT / "app/backend/sjv_keys/lookup.py").read_text(encoding="utf-8"))
+        lookup_source = (REPO_ROOT / "app/backend/sjv_keys/lookup.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("sjv_meter_aes_key_for_raw_telegram", lookup_source)
+        self.assertIn("sjv_decode_d5_aes_key_for_raw_telegram", lookup_source)
+        self.assertIn("lookup_decode_d5_meter_aes_key_enc", d5_source)
+        self.assertNotIn("lookup_meter_aes_key_enc", d5_source)
+        self.assertNotIn("sjv_meter_aes_key_for_raw_telegram", d5_source)
+        self.assertNotIn("FROM public.raw_telegrams", d5_source)
+        self.assertNotIn("FROM public.meters", d5_source)
         self.assertNotIn("meter_aes_keys", d5_source)
         self.assertNotIn("decode_raw_telegram", d5_source)
         self.assertNotIn("ProductionLauncherClient", d5_source)
@@ -577,7 +605,14 @@ class D5ValidationTest(unittest.TestCase):
         self.assertEqual(conn.events[0], ("read_only", True))
         self.assertEqual([item[0] for item in conn.statements], ["SELECT current_user"])
         self.assertFalse(
-            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+            any(
+                "sjv_decode_d5_aes_key_for_raw_telegram" in item[0]
+                or "sjv_meter_aes_key_for_raw_telegram" in item[0]
+                for item in conn.statements
+            )
+        )
+        self.assertFalse(
+            any("sjv_decode_d5_load_telegram" in item[0] for item in conn.statements)
         )
         self.assertFalse(any("FROM public.raw_telegrams" in item[0] for item in conn.statements))
         self.assertEqual(client.jsonl_lines, [])
@@ -624,11 +659,43 @@ class D5ValidationTest(unittest.TestCase):
             if item[0].split()[0] in {"INSERT", "UPDATE", "DELETE"}
         ]
         self.assertEqual(writes, [])
+        self.assertTrue(
+            any("sjv_decode_d5_load_telegram" in item[0] for item in conn.statements)
+        )
+        self.assertTrue(
+            any(
+                "sjv_decode_d5_aes_key_for_raw_telegram" in item[0]
+                for item in conn.statements
+            )
+        )
+        self.assertFalse(
+            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+        )
 
     def test_warning_rejects_candidate(self):
         conn = FakeConn()
         client = FakeD5Client(warning="telegram only partially decoded (78 of 101 bytes)")
         self.assertEqual(_error_code(self._run, conn, client), "incomplete_decode")
+        writes = [
+            item[0]
+            for item in conn.statements
+            if item[0].split()[0] in {"INSERT", "UPDATE", "DELETE"}
+        ]
+        self.assertEqual(writes, [])
+
+    def test_decoder_error_does_not_write(self):
+        conn = FakeConn()
+        client = FakeD5Client()
+        client.decode = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            DecodeError("decode_failed")
+        )
+        self.assertEqual(_error_code(self._run, conn, client), "decode_failed")
+        writes = [
+            item[0]
+            for item in conn.statements
+            if item[0].split()[0] in {"INSERT", "UPDATE", "DELETE"}
+        ]
+        self.assertEqual(writes, [])
 
     def test_wrong_hca_value_is_rejected(self):
         conn = FakeConn()

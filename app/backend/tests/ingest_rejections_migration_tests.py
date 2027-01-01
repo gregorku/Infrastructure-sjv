@@ -22,7 +22,7 @@ from sjv_db.sql_script import sql_statements
 URL = isolated_schema_url(("sjv_t_rej_mig", "sjv_t_rej_mig_r"))
 HERE = Path(__file__).resolve().parent
 MIGRATION_SQL = HERE.parent.joinpath("alembic", "versions", "0031_post.sql")
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 TARGET_INDEX = "uq_ingest_rejections_mqtt_delivery_sha256"
 VALID_HASH = "a" * 64
 OTHER_HASH = "b" * 64
@@ -203,7 +203,7 @@ def scenario_head(conn):
     version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
     if version != (HEAD,):
         fail(f"alembic version is {version}")
-    print("PASS alembic head 0042_decode_d5_role")
+    print("PASS alembic head 0043_decode_d5_allowlist")
 
 
 def scenario_index_created(conn):

@@ -11,7 +11,7 @@ import psycopg
 from isolated_database_url import isolated_schema_url
 
 URL = isolated_schema_url(("sjv_t_entrances", "sjv_t_entrances_r"))
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 FUNCTIONS = (
     "sjv_lock_building_entrances",
     "sjv_apartments_identity_protect",

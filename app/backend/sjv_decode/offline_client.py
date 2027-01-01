@@ -9,7 +9,8 @@ stays in memory and is never logged.
 without an AES key. The launcher must inspect the candidate image and
 return the identity of the image it actually verified. Production
 preflight, the production socket and the production pin stay outside
-this client.
+this client. This module does not open a database connection and does
+not look up an AES envelope.
 """
 
 from __future__ import annotations

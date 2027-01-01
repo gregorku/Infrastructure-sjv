@@ -8,7 +8,7 @@ import psycopg
 from isolated_database_url import isolated_schema_url
 
 URL = isolated_schema_url(("sjv_t_md_close", "sjv_t_md_close_r"))
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 
 
 def fail(message):

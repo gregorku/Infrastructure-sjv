@@ -1420,7 +1420,7 @@ assert_template_idle() {
 
 is_allowed_integration_database() {
     case "$1" in
-        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_aes_keys|sjv_t_meter_import|sjv_t_entrances|sjv_t_hca|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_aes_keys_r|sjv_t_meter_import_r|sjv_t_entrances_r|sjv_t_hca_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
+        sjv_t_schema|sjv_t_preflight|sjv_t_rej_mig|sjv_t_accept|sjv_t_retention|sjv_t_recovery|sjv_t_ack_loader|sjv_t_o4b|sjv_t_trusted_esp|sjv_t_auth_resolve|sjv_t_ack_sweep|sjv_t_src_time|sjv_t_md_values|sjv_t_md_recompute|sjv_t_raw_daily|sjv_t_raw_queue|sjv_t_md_close|sjv_t_r31|sjv_t_registry|sjv_t_aes_keys|sjv_t_d5_acl|sjv_t_meter_import|sjv_t_entrances|sjv_t_hca|sjv_t_ing_filter|sjv_t_ing_conc|sjv_t_ing_ack|sjv_t_mqtt_rej|sjv_t_target|sjv_t_schema_r|sjv_t_preflight_r|sjv_t_rej_mig_r|sjv_t_accept_r|sjv_t_retention_r|sjv_t_recovery_r|sjv_t_ack_loader_r|sjv_t_o4b_r|sjv_t_trusted_esp_r|sjv_t_auth_resolve_r|sjv_t_ack_sweep_r|sjv_t_src_time_r|sjv_t_md_values_r|sjv_t_md_recompute_r|sjv_t_raw_daily_r|sjv_t_raw_queue_r|sjv_t_md_close_r|sjv_t_r31_r|sjv_t_registry_r|sjv_t_aes_keys_r|sjv_t_d5_acl_r|sjv_t_meter_import_r|sjv_t_entrances_r|sjv_t_hca_r|sjv_t_ing_filter_r|sjv_t_ing_conc_r|sjv_t_ing_ack_r|sjv_t_mqtt_rej_r|sjv_t_target_r)
             return 0
             ;;
         *)
@@ -2143,8 +2143,8 @@ prepare_template_database() {
             "SELECT version_num FROM alembic_version"
     )"
     version="$(printf '%s' "${version}" | tr -d '[:space:]')"
-    if [[ "${version}" != "0042_decode_d5_role" ]]; then
-        printf '%s\n' "Template sjv_tpl is not at Alembic head 0042_decode_d5_role (got '${version}')." >&2
+    if [[ "${version}" != "0043_decode_d5_allowlist" ]]; then
+        printf '%s\n' "Template sjv_tpl is not at Alembic head 0043_decode_d5_allowlist (got '${version}')." >&2
         exit 1
     fi
     fixture_count="$(
@@ -2301,6 +2301,9 @@ run_integration_branch() {
         python tests/sjv_registry_db_tests.py
     run_integration_suite "sjv_t_aes_keys${suffix}" "meter-aes-key-history" "" \
         python tests/meter_aes_key_history_tests.py
+    run_integration_suite "sjv_t_d5_acl${suffix}" "decode-d5-allowlist" \
+        "D5 allowlist checks failed on database 'sjv_t_d5_acl${suffix}'" \
+        python tests/decode_d5_allowlist_tests.py
     run_integration_suite "sjv_t_meter_import${suffix}" "sjv-meter-import-db" "" \
         python tests/sjv_meter_import_db_tests.py
     run_integration_suite "sjv_t_entrances${suffix}" "building-entrances" "" \

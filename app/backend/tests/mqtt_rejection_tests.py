@@ -42,7 +42,7 @@ from sjv_ingest.wire_esp import WireParseError
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 from wmbus_crc_ref import format_b_frame_with_crc
 
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 MQTT_REJECTION_DATABASES = frozenset({"sjv_t_mqtt_rej", "sjv_t_mqtt_rej_r"})
 SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
 SQLSTATE_SEQUENCE_LIMIT = "2200H"

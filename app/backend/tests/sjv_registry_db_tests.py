@@ -28,7 +28,7 @@ from sjv_registry import (
 from sjv_registry.identity import normalize_wmbus_id
 
 URL = isolated_schema_url(("sjv_t_registry", "sjv_t_registry_r"))
-HEAD = "0042_decode_d5_role"
+HEAD = "0043_decode_d5_allowlist"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"
 AES_KEY_ZERO = bytes(16)

@@ -11,16 +11,22 @@ from sjv_db.sql_script import sql_statements
 ISOLATED_D5_DATABASES = frozenset({"sjv_t_schema", "sjv_t_schema_r"})
 URL = isolated_schema_url(ISOLATED_D5_DATABASES)
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
-D5_RAW_COLUMNS = (
-    "id",
-    "partition_month",
-    "meter_id",
-    "canonical_frame",
-    "anchor_at",
-    "time_source",
-    "decode_status",
+D5_FUNCTIONS = (
+    "public.sjv_decode_d5_load_telegram(bigint)",
+    "public.sjv_decode_d5_aes_key_for_raw_telegram(bigint,date)",
 )
-D5_METER_COLUMNS = ("id", "driver", "wmbus_id", "manufacturer_code", "medium")
+D5_FORBIDDEN_TABLES = (
+    ("raw_telegrams", "decode_status"),
+    ("meters", "status"),
+    ("meter_aes_keys", "validity_origin"),
+    ("decode_queue", "raw_telegram_id"),
+    ("meter_readings", "meter_id"),
+    ("reading_provenance", "reading_id"),
+    ("meter_hca_telegram_frames", "meter_id"),
+    ("meter_hca_telegram_snapshots", "meter_id"),
+    ("meter_hca_monthly_history", "meter_id"),
+    ("sjv_decode_d5_telegram_allowlist", "meter_id"),
+)
 PUBLIC_TRIGGER_FUNCTIONS = (
     "public.sjv_ingest_fragment_set_status()",
     "public.sjv_ingest_fragment_delivery_role()",
@@ -80,6 +86,7 @@ TABLES = (
     "notifications",
     "building_entrances",
     "apartment_entrance_map",
+    "sjv_decode_d5_telegram_allowlist",
 )
 
 
@@ -110,6 +117,57 @@ def reapply_decode_d5_migration(conn):
     conn.execute("SET ROLE sjv_owner")
     execute_sql_file(conn, "0042_post.sql")
     conn.execute("RESET ROLE")
+    execute_sql_file(conn, "0043_pre.sql")
+    conn.execute("SET ROLE sjv_owner")
+    execute_sql_file(conn, "0043_post.sql")
+    conn.execute("RESET ROLE")
+
+
+def decode_d5_membership_exists(conn, member_role, granted_role):
+    return (
+        conn.execute(
+            """
+            SELECT 1
+              FROM pg_auth_members AS membership
+              JOIN pg_roles AS member ON member.oid = membership.member
+              JOIN pg_roles AS granted ON granted.oid = membership.roleid
+             WHERE member.rolname = %s
+               AND granted.rolname = %s
+            """,
+            (member_role, granted_role),
+        ).fetchone()
+        is not None
+    )
+
+
+def expect_0043_pre_membership_fail_closed(conn, grant_sql, member_role, granted_role):
+    require_isolated_d5_database(conn)
+    conn.execute("RESET ROLE")
+    conn.execute("BEGIN")
+    try:
+        conn.execute(grant_sql)
+        if not decode_d5_membership_exists(conn, member_role, granted_role):
+            fail(
+                f"test grant did not create membership {member_role} -> {granted_role}"
+            )
+        conn.execute("SAVEPOINT sjv_0043_membership")
+        try:
+            execute_sql_file(conn, "0043_pre.sql")
+        except psycopg.Error as exc:
+            conn.execute("ROLLBACK TO SAVEPOINT sjv_0043_membership")
+            if exc.sqlstate != "23514":
+                fail(f"0043_pre.sql raised {exc.sqlstate}, expected 23514")
+        else:
+            fail("0043_pre.sql was allowed with unexpected role membership")
+        if not decode_d5_membership_exists(conn, member_role, granted_role):
+            fail("0043_pre.sql removed unexpected role membership")
+    finally:
+        conn.execute("ROLLBACK")
+        conn.execute("RESET ROLE")
+    if decode_d5_membership_exists(conn, member_role, granted_role):
+        fail(
+            f"membership {member_role} -> {granted_role} remained after rollback"
+        )
 
 
 def expect_decode_d5_migration_failure(conn, run_post):
@@ -310,6 +368,36 @@ def check_decode_d5(conn):
     ).fetchall()
     if decode_d5_granted_out:
         fail(f"sjv_decode_d5 is granted to other roles: {decode_d5_granted_out}")
+    set_role_targets = conn.execute(
+        """
+        SELECT rolname
+          FROM pg_roles
+         WHERE rolname <> 'sjv_decode_d5'
+           AND NOT rolsuper
+           AND (
+                pg_has_role('sjv_decode_d5', oid, 'MEMBER')
+                OR pg_has_role('sjv_decode_d5', oid, 'SET')
+           )
+         ORDER BY rolname
+        """
+    ).fetchall()
+    if set_role_targets:
+        fail(f"sjv_decode_d5 can gain another role through SET ROLE: {set_role_targets}")
+    granted_set_role = conn.execute(
+        """
+        SELECT rolname
+          FROM pg_roles
+         WHERE rolname <> 'sjv_decode_d5'
+           AND NOT rolsuper
+           AND (
+                pg_has_role(oid, 'sjv_decode_d5'::regrole, 'MEMBER')
+                OR pg_has_role(oid, 'sjv_decode_d5'::regrole, 'SET')
+           )
+         ORDER BY rolname
+        """
+    ).fetchall()
+    if granted_set_role:
+        fail(f"other roles can SET ROLE to sjv_decode_d5: {granted_set_role}")
     owned = conn.execute(
         """
         SELECT 'database' AS kind, datname AS name
@@ -429,6 +517,24 @@ def check_decode_d5(conn):
             ),
             has_function_privilege(
                 'sjv_decode_d5',
+                'public.sjv_decode_d5_load_telegram(bigint)',
+                'EXECUTE'
+            ),
+            has_function_privilege(
+                'sjv_decode_d5',
+                'public.sjv_decode_d5_aes_key_for_raw_telegram(bigint,date)',
+                'EXECUTE'
+            ),
+            has_function_privilege(
+                'sjv_worker',
+                'public.sjv_decode_d5_aes_key_for_raw_telegram(bigint,date)',
+                'EXECUTE'
+            ),
+            has_table_privilege(
+                'sjv_decode_d5', 'sjv_decode_d5_telegram_allowlist', 'SELECT'
+            ),
+            has_function_privilege(
+                'sjv_decode_d5',
                 'public.sjv_raw_telegram_capture_time(bigint,date)',
                 'EXECUTE'
             ),
@@ -456,14 +562,22 @@ def check_decode_d5(conn):
         False, False,
         False,
         False, False, False,
-        True, False, False,
+        False, True, True, False, False,
+        False, False,
         True, True, True,
     ):
         fail(f"sjv_decode_d5 privileges are {decode_d5_privileges}")
-    for table, allowed in (
-        ("raw_telegrams", D5_RAW_COLUMNS),
-        ("meters", D5_METER_COLUMNS),
-    ):
+    for table, _column in D5_FORBIDDEN_TABLES:
+        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+            allowed = conn.execute(
+                "SELECT has_table_privilege('sjv_decode_d5', %s, %s)",
+                (f"public.{table}", privilege),
+            ).fetchone()[0]
+            if allowed:
+                fail(
+                    f"sjv_decode_d5 {privilege} on {table} is {allowed}, want False"
+                )
+    for table in ("raw_telegrams", "meters", "sjv_decode_d5_telegram_allowlist"):
         columns = conn.execute(
             """
             SELECT attname
@@ -478,16 +592,12 @@ def check_decode_d5(conn):
         if not columns:
             fail(f"{table} has no columns")
         for (column,) in columns:
-            allowed_select = column in allowed
             actual = conn.execute(
                 "SELECT has_column_privilege('sjv_decode_d5', %s, %s, 'SELECT')",
                 (f"public.{table}", column),
             ).fetchone()[0]
-            if actual != allowed_select:
-                fail(
-                    f"sjv_decode_d5 SELECT on {table}.{column} is {actual}, "
-                    f"want {allowed_select}"
-                )
+            if actual:
+                fail(f"sjv_decode_d5 SELECT on {table}.{column} is {actual}, want False")
     direct_execute = conn.execute(
         """
         SELECT proc.oid::regprocedure::text
@@ -498,9 +608,10 @@ def check_decode_d5(conn):
          ORDER BY 1
         """
     ).fetchall()
-    if (
-        len(direct_execute) != 1
-        or "sjv_meter_aes_key_for_raw_telegram(bigint,date)" not in direct_execute[0][0]
+    granted = tuple(sorted(row[0].split(".")[-1] for row in direct_execute))
+    if granted != (
+        "sjv_decode_d5_aes_key_for_raw_telegram(bigint,date)",
+        "sjv_decode_d5_load_telegram(bigint)",
     ):
         fail(f"sjv_decode_d5 direct EXECUTE grants are {direct_execute}")
     extra_direct_acl = conn.execute(
@@ -621,6 +732,54 @@ def check_decode_d5(conn):
         fail(f"AES lookup search_path changed: {lookup}")
     if lookup[3] != "p_raw_telegram_id bigint, p_partition_month date":
         fail(f"AES lookup signature changed: {lookup}")
+    for signature, arguments in (
+        (
+            "public.sjv_decode_d5_load_telegram(bigint)",
+            "p_raw_telegram_id bigint",
+        ),
+        (
+            "public.sjv_decode_d5_aes_key_for_raw_telegram(bigint,date)",
+            "p_raw_telegram_id bigint, p_partition_month date",
+        ),
+    ):
+        d5_lookup = conn.execute(
+            """
+            SELECT proc.prosecdef, owner.rolname, proc.proconfig,
+                   pg_get_function_identity_arguments(proc.oid)
+            FROM pg_proc AS proc
+            JOIN pg_roles AS owner ON owner.oid = proc.proowner
+            WHERE proc.oid = %s::regprocedure
+            """,
+            (signature,),
+        ).fetchone()
+        if d5_lookup is None or d5_lookup[0] is not True or d5_lookup[1] != "sjv_owner":
+            fail(f"D5 function security changed: {signature} {d5_lookup}")
+        if d5_lookup[2] is None or "search_path=public, pg_temp" not in d5_lookup[2]:
+            fail(f"D5 function search_path changed: {signature} {d5_lookup}")
+        if d5_lookup[3] != arguments:
+            fail(f"D5 function signature changed: {signature} {d5_lookup}")
+    allowlist_owner = conn.execute(
+        """
+        SELECT owner.rolname
+          FROM pg_class AS rel
+          JOIN pg_roles AS owner ON owner.oid = rel.relowner
+         WHERE rel.oid = 'public.sjv_decode_d5_telegram_allowlist'::regclass
+        """
+    ).fetchone()
+    if allowlist_owner != ("sjv_owner",):
+        fail(f"D5 allowlist owner is {allowlist_owner}")
+    allowlist_rows = conn.execute(
+        """
+        SELECT raw_telegram_id, meter_id, wmbus_id, driver, access_number, expected_year
+          FROM public.sjv_decode_d5_telegram_allowlist
+         ORDER BY raw_telegram_id
+        """
+    ).fetchall()
+    if allowlist_rows != [
+        (3082, 75, "21771942", "sontex868", 13, 2026),
+        (7447, 75, "21771942", "sontex868", 22, 2027),
+    ]:
+        fail(f"D5 allowlist rows are {allowlist_rows}")
     for signature in PUBLIC_TRIGGER_FUNCTIONS:
         public_exec = conn.execute(
             """
@@ -658,7 +817,37 @@ def check_decode_d5(conn):
     expect_sqlstate(conn, "sjv_decode_d5", "INSERT INTO decode_queue DEFAULT VALUES", "42501")
     expect_sqlstate(conn, "sjv_decode_d5", "UPDATE raw_telegrams SET decode_status = 'decoded'", "42501")
     expect_sqlstate(conn, "sjv_decode_d5", "DELETE FROM raw_telegrams", "42501")
+    for table, column in D5_FORBIDDEN_TABLES:
+        expect_sqlstate(
+            conn,
+            "sjv_decode_d5",
+            f"INSERT INTO {table} SELECT * FROM {table} WHERE false",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_decode_d5",
+            f"UPDATE {table} SET {column} = {column} WHERE false",
+            "42501",
+        )
+        expect_sqlstate(
+            conn,
+            "sjv_decode_d5",
+            f"DELETE FROM {table} WHERE false",
+            "42501",
+        )
     expect_sqlstate(conn, "sjv_decode_d5", "SELECT model FROM meters", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT id FROM meters", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT id FROM raw_telegrams", "42501")
+    expect_sqlstate(
+        conn, "sjv_decode_d5", "SELECT canonical_frame FROM raw_telegrams", "42501"
+    )
+    expect_sqlstate(
+        conn,
+        "sjv_decode_d5",
+        "SELECT raw_telegram_id FROM sjv_decode_d5_telegram_allowlist",
+        "42501",
+    )
     expect_sqlstate(conn, "sjv_decode_d5", "SELECT id FROM meter_readings", "42501")
     expect_sqlstate(
         conn,
@@ -666,23 +855,22 @@ def check_decode_d5(conn):
         "SELECT public.sjv_raw_telegram_capture_time(1, DATE '2026-01-01')",
         "42501",
     )
-    with conn.transaction():
-        conn.execute("SET LOCAL ROLE sjv_decode_d5")
-        conn.execute(
-            """
-            SELECT id, partition_month, meter_id, canonical_frame,
-                   anchor_at, time_source, decode_status
-              FROM raw_telegrams
-             LIMIT 0
-            """
-        )
-        conn.execute(
-            """
-            SELECT id, driver, wmbus_id, manufacturer_code, medium
-              FROM meters
-             LIMIT 0
-            """
-        )
+    expect_sqlstate(
+        conn,
+        "sjv_decode_d5",
+        "SELECT public.sjv_meter_aes_key_for_raw_telegram(3082, DATE '2026-12-01')",
+        "42501",
+    )
+    expect_sqlstate(
+        conn,
+        "sjv_worker",
+        "SELECT public.sjv_decode_d5_aes_key_for_raw_telegram(3082, DATE '2026-12-01')",
+        "42501",
+    )
+
+
+class UnexpectedSuccess(Exception):
+    pass
 
 
 def expect_sqlstate(conn, role, statement, sqlstate):
@@ -690,11 +878,13 @@ def expect_sqlstate(conn, role, statement, sqlstate):
         with conn.transaction():
             conn.execute(f"SET LOCAL ROLE {role}")
             conn.execute(statement)
+            raise UnexpectedSuccess
+    except UnexpectedSuccess:
+        fail(f"statement as {role} was allowed")
     except psycopg.Error as exc:
         if exc.sqlstate != sqlstate:
             fail(f"statement as {role} raised {exc.sqlstate}, expected {sqlstate}")
         return
-    fail(f"statement as {role} was allowed")
 
 
 def main():
@@ -750,7 +940,7 @@ def main():
         print("PASS trigger")
 
         version = conn.execute("SELECT version_num FROM alembic_version").fetchone()
-        if version != ("0042_decode_d5_role",):
+        if version != ("0043_decode_d5_allowlist",):
             fail(f"alembic version is {version}")
         print("PASS alembic version")
 
@@ -1181,12 +1371,39 @@ def main():
 
         check_decode_d5(conn)
         print("PASS sjv_decode_d5 attributes, grants and PUBLIC trigger EXECUTE")
+        print("PASS sjv_decode_d5 has no role membership in either direction")
+        print("PASS sjv_decode_d5 cannot gain privileges through SET ROLE")
+        print("PASS sjv_decode_d5 has no SELECT, INSERT, UPDATE or DELETE on forbidden tables")
+        print("PASS sjv_decode_d5 has EXECUTE only on the approved D5 functions")
+        print("PASS sjv_worker keeps EXECUTE on the general AES lookup")
         reapply_decode_d5_migration(conn)
         check_decode_d5(conn)
         print("PASS sjv_decode_d5 migration SQL is idempotent")
+        execute_sql_file(conn, "0043_pre.sql")
+        conn.execute("SET ROLE sjv_owner")
+        execute_sql_file(conn, "0043_post.sql")
+        conn.execute("RESET ROLE")
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 allowlist migration SQL is idempotent")
         print("PASS sjv_decode_d5 is denied AES table, decode_queue and writes")
         require_isolated_d5_database(conn)
         conn.execute("RESET ROLE")
+        expect_0043_pre_membership_fail_closed(
+            conn,
+            "GRANT sjv_readonly TO sjv_decode_d5",
+            "sjv_decode_d5",
+            "sjv_readonly",
+        )
+        print("PASS 0043_pre.sql fails closed when sjv_decode_d5 is a member of another role")
+        expect_0043_pre_membership_fail_closed(
+            conn,
+            "GRANT sjv_decode_d5 TO sjv_owner",
+            "sjv_owner",
+            "sjv_decode_d5",
+        )
+        print("PASS 0043_pre.sql fails closed when another role is a member of sjv_decode_d5")
+        check_decode_d5(conn)
+        print("PASS 0043 membership probes left sjv_decode_d5 without role membership")
         check_decode_d5_ownership_catalogs(conn)
         reapply_decode_d5_migration(conn)
         check_decode_d5(conn)

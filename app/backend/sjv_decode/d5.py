@@ -24,7 +24,7 @@ from sjv_decode.offline_client import (
 from sjv_decode.request import SONTEX_DRIVER, _build_decode_request, telegram_family
 from sjv_decode.validate import interpret_decoder_output
 from sjv_ingest.wmbus_frame import access_number_from_canonical_frame
-from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
+from sjv_keys.lookup import MeterAesLookupError, lookup_decode_d5_meter_aes_key_enc
 from sjv_keys.meter_key import MeterKeyError, decrypt_meter_key, load_kek
 
 D5_ROLE = "sjv_decode_d5"
@@ -63,8 +63,8 @@ PARTIAL_DECODE_MARKERS = (
 # vzorcích", docs/architecture-decode-launcher.md section 8, and
 # wmbusmeters/tests/sontex868-regression.md. Telegram bytes stay out of Git.
 # Access numbers 13 and 22 are D5 target identifiers for IDs 3082 and 7447.
-# They are read from canonical_frame by the existing ingest parser, not
-# from the ungranted access_number column.
+# They are read from the allowlisted canonical_frame by the existing ingest
+# parser. D5 has no SELECT on raw_telegrams or meters.
 TELEGRAM_SPECS = (
     {
         "raw_telegram_id": 3082,
@@ -157,14 +157,19 @@ def _validate_one_telegram(conn, client, verified, spec):
     telegram = _load_d5_telegram(
         conn, raw_telegram_id, spec["year"], spec["access_number"]
     )
-    meter = _load_d5_meter(conn, telegram["meter_id"])
+    meter = {
+        "driver": telegram["driver"],
+        "wmbus_id": telegram["wmbus_id"],
+        "manufacturer_code": telegram["manufacturer_code"],
+        "medium": telegram["medium"],
+    }
     telegram_family(meter["driver"])
     envelope = None
     meter_key = None
     jsonl_line = None
     try:
         try:
-            envelope = lookup_meter_aes_key_enc(
+            envelope = lookup_decode_d5_meter_aes_key_enc(
                 conn, raw_telegram_id, telegram["partition_month"]
             )
         except MeterAesLookupError as exc:
@@ -238,9 +243,9 @@ def _load_d5_telegram(conn, raw_telegram_id, expected_year, expected_access_numb
     try:
         rows = conn.execute(
             """
-            SELECT id, partition_month, meter_id, canonical_frame
-              FROM public.raw_telegrams
-             WHERE id = %s
+            SELECT raw_telegram_id, partition_month, meter_id, canonical_frame,
+                   access_number, driver, wmbus_id, manufacturer_code, medium
+              FROM public.sjv_decode_d5_load_telegram(%s)
             """,
             (raw_telegram_id,),
         ).fetchall()
@@ -263,43 +268,23 @@ def _load_d5_telegram(conn, raw_telegram_id, expected_year, expected_access_numb
     if len(frame) != D5_FRAME_LENGTH:
         raise DecodeError("invalid_telegram")
     access_number = access_number_from_canonical_frame(frame)
-    if access_number != expected_access_number:
+    if access_number != expected_access_number or row[4] != expected_access_number:
+        raise DecodeError("identity_mismatch")
+    driver = row[5]
+    wmbus_id = row[6]
+    if not isinstance(driver, str) or driver.strip() != D5_DRIVER:
+        raise DecodeError("identity_mismatch")
+    if not isinstance(wmbus_id, str) or wmbus_id.strip() != D5_WMBUS_ID:
         raise DecodeError("identity_mismatch")
     return {
         "meter_id": meter_id,
         "partition_month": partition_month,
         "telegram_hex": frame.hex(),
         "access_number": access_number,
-    }
-
-
-def _load_d5_meter(conn, meter_id):
-    if meter_id != D5_METER_ID:
-        raise DecodeError("identity_mismatch")
-    try:
-        row = conn.execute(
-            """
-            SELECT driver, wmbus_id, manufacturer_code, medium
-              FROM public.meters
-             WHERE id = %s
-            """,
-            (meter_id,),
-        ).fetchone()
-    except Exception:
-        raise DecodeError("meter_not_found") from None
-    if row is None:
-        raise DecodeError("meter_not_found")
-    driver = row[0]
-    wmbus_id = row[1]
-    if not isinstance(driver, str) or driver.strip() != D5_DRIVER:
-        raise DecodeError("identity_mismatch")
-    if not isinstance(wmbus_id, str) or wmbus_id.strip() != D5_WMBUS_ID:
-        raise DecodeError("identity_mismatch")
-    return {
         "driver": driver.strip(),
         "wmbus_id": wmbus_id.strip(),
-        "manufacturer_code": row[2],
-        "medium": row[3],
+        "manufacturer_code": row[7],
+        "medium": row[8],
     }
 
 
