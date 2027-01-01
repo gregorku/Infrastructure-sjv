@@ -386,6 +386,13 @@ log="${SJV_DOCKER_ARGV_LOG:?}"
     printf 'ENV:'
     env | awk -F= '/^MQTT_/ {print $1"="}' | sort | tr '\n' ' '
     printf '\n'
+    for key in MQTT_ADMIN_PASSWORD MQTT_COLLECTOR_PASSWORD MQTT_HEALTHCHECK_PASSWORD; do
+        if [[ -n "${!key+x}" ]]; then
+            printf 'ENVSET:%s\n' "${key}"
+        else
+            printf 'ENVUNSET:%s\n' "${key}"
+        fi
+    done
 } >> "${log}"
 exec "${SJV_REAL_FAKE_DOCKER}" "$@"
 EOF
@@ -394,11 +401,20 @@ EOF
     t_expect_ok "bootstrap with argv logger" \
         env NO_COLOR=1 SJV_TEST_BASE_DIR="${T_BASE}" PATH="${T_RUN_DIR}/fake-bin:${PATH}" \
         SJV_REAL_FAKE_DOCKER="${DYNSEC_FAKE_DOCKER}" SJV_DOCKER_ARGV_LOG="${T_RUN_DIR}/docker-argv.log" \
+        MQTT_ADMIN_PASSWORD="CANARY-admin-passwd-0001-do-not-print" \
+        MQTT_COLLECTOR_PASSWORD="CANARY-collector-passwd-0002-do-not-print" \
+        MQTT_HEALTHCHECK_PASSWORD="CANARY-health-passwd-0003-do-not-print" \
         bash "${DYNSEC_INIT}"
     out="$(<"${T_RUN_DIR}/docker-argv.log")"
     t_check "docker argv log omits canary passwords" t_no_secret_in "${out}" "${secrets[@]}"
-    t_check "docker was not given MQTT_* password exports" \
-        bash -c '[[ "$1" != *MQTT_ADMIN_PASSWORD=* && "$1" != *MQTT_COLLECTOR_PASSWORD=* && "$1" != *MQTT_HEALTHCHECK_PASSWORD=* ]]' _ "${out}"
+    t_check "docker CLI process environment omits MQTT password exports" \
+        bash -c '[[ "$1" != *MQTT_ADMIN_PASSWORD=* && "$1" != *MQTT_COLLECTOR_PASSWORD=* && "$1" != *MQTT_HEALTHCHECK_PASSWORD=* && "$1" != *ENVSET:MQTT_ADMIN_PASSWORD* && "$1" != *ENVSET:MQTT_COLLECTOR_PASSWORD* && "$1" != *ENVSET:MQTT_HEALTHCHECK_PASSWORD* ]]' _ "${out}"
+    t_check "docker CLI process environment unset MQTT_ADMIN_PASSWORD" \
+        bash -c '[[ "$1" == *ENVUNSET:MQTT_ADMIN_PASSWORD* ]]' _ "${out}"
+    t_check "docker CLI process environment unset MQTT_COLLECTOR_PASSWORD" \
+        bash -c '[[ "$1" == *ENVUNSET:MQTT_COLLECTOR_PASSWORD* ]]' _ "${out}"
+    t_check "docker CLI process environment unset MQTT_HEALTHCHECK_PASSWORD" \
+        bash -c '[[ "$1" == *ENVUNSET:MQTT_HEALTHCHECK_PASSWORD* ]]' _ "${out}"
     t_check "docker argv uses -U and sha512-pbkdf2" \
         bash -c '[[ "$1" == *"sha512-pbkdf2"* && "$1" == *"-U"* ]]' _ "${out}"
     t_check "docker argv does not use -b" \

@@ -338,6 +338,9 @@ docker_postgres_set_provision_password() {
 # One-shot mosquitto_passwd -U inside the pinned Mosquitto image.
 # Used by dynsec bootstrap only. No -e, no password argv, network none,
 # read-only root, bind-mount limited to an /dev/shm work directory.
+# Inherited MQTT password variables are removed from the Docker CLI
+# environment before the process starts. Passwords stay on the hashed
+# file, not in Docker argv or the Docker process environment.
 docker_mosquitto_passwd_u() {
     local image="$1" work_dir="$2" passwd_file_name="$3"
     local approved_image="docker.io/library/eclipse-mosquitto:2.1.2-alpine@sha256:75d6662dee52c947dc9dd9c29f1d8d7ffef78ddaf38001caa09755681e8bbc98"
@@ -354,7 +357,10 @@ docker_mosquitto_passwd_u() {
     esac
     [[ "${passwd_file_name}" != /* && "${passwd_file_name}" != *..* && "${passwd_file_name}" != */* ]] \
         || fail "Unsafe mosquitto password file name."
-    docker run --rm \
+    env -u MQTT_ADMIN_PASSWORD \
+        -u MQTT_COLLECTOR_PASSWORD \
+        -u MQTT_HEALTHCHECK_PASSWORD \
+        docker run --rm \
         --network none \
         --read-only \
         --user "${EUID}:$(id -g)" \
