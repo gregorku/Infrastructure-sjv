@@ -166,9 +166,16 @@ decode_preflight_user() {
         decode_refuse_docker_group "${name}"
         decode_require_group_set "${name}" "$@"
     fi
-    existing_name="$(getent passwd "${uid}" | awk -F: '{print $1}')"
-    if [[ -n "${existing_name}" && "${existing_name}" != "${name}" ]]; then
-        fail "UID ${uid} already belongs to user ${existing_name}."
+    local uid_entry="" uid_status=0
+    uid_entry="$(getent passwd "${uid}")" || uid_status=$?
+    if [[ "${uid_status}" -eq 0 ]]; then
+        [[ -n "${uid_entry}" ]] || fail "getent passwd ${uid} returned an empty entry."
+        existing_name="$(printf '%s\n' "${uid_entry}" | awk -F: '{print $1}')"
+        [[ -n "${existing_name}" ]] || fail "getent passwd ${uid} returned an empty name."
+        [[ "${existing_name}" == "${name}" ]] \
+            || fail "UID ${uid} already belongs to user ${existing_name}."
+    elif [[ "${uid_status}" -ne 2 ]]; then
+        fail "getent passwd ${uid} failed with status ${uid_status}."
     fi
 }
 
