@@ -252,9 +252,12 @@ Odvozený test Set day `01.01.` vzniká z veřejného telegramu změnou bajtů `
 ## AES
 
 - AES klíče nejsou v Gitu, driveru, Dockerfile, build contextu, Compose, `.env`, build arguments, příkazové řádce, lozích, trvale ukládaných dekódovacích souborech ani firmwaru ESP32.
-- Budoucí předání klíče do wmbusmeters má jít přes `stdin:jsonl`, ne přes argument procesu.
+- Existující AES lookup a dešifrování: `lookup_meter_aes_key_enc()` volá `sjv_meter_aes_key_for_raw_telegram` jako `sjv_worker`. Obálku rozbalí `load_kek()` a `decrypt_meter_key()`. `sjv_worker` tabulku `meter_aes_keys` přímo nečte.
+- Nová projektová vrstva `app/backend/sjv_decode` smí klíč předat jen přes `stdin:jsonl` knihovnou ověřeného připnutého image. Argumenty procesu bez klíče jsou `--silent --format=json stdin:jsonl`. JSONL `format` je `wmbus`, protože připnutý zdroj 3.1.1 tím myslí Wireless M-Bus; `mbus` je drátový M-Bus. Produkční `decode_raw_telegram` načte KEK jen přes `load_kek()` a reálný AES klíč `SubprocessDecoder` nepředá, protože ten image neověřuje. Produkční balíček nemá obecnou funkci pro předání libovolného klíče dekodéru. Izolovaná testovací cesta v `app/backend/tests/sjv_decode_isolated.py` není produkční API, neprovádí produkční AES lookup a používá jen allowlist testovacích klíčů odlišných od potvrzených produkčních klíčů. JSON výstup se validuje. Dekódovaný driver a `id` musí odpovídat `meters.driver` a `meters.wmbus_id`. Výsledek s `warning` je neúplný a není způsobilý k automatickému uložení. Nulový AES klíč zůstává platný produkční klíč a nejde jako `NOKEY`; testovací dekodér ho nedostane. Pole `stateless` zdroj wmbusmeters 3.1.1 nečte, proto se neposílá. `bytearray` klíče se přepisuje; immutable kopie v `bytes` a `str` spolehlivě vynulovat nelze. Deklarovaný image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` není totéž co ověřená identita spuštěného programu. `decoder_identity_verified` a `eligible_for_storage` se nenastaví podle identity dodané volajícím.
+- `scripts/test-wmbusmeters.sh` a `docker_wmbusmeters_run()` dál dekódují jen veřejný `NOKEY` telegram na příkazové řádce. Šifrovaný SJV telegram tudy nejde.
 - ESP32 klíče nemá a telegram nedešifruje.
 - Apator a Sontex mají oddělené dekódovací a ukládací postupy.
+- Budoucí decode worker a ukládání dekódovaných HCA zůstávají **NEIMPLEMENTOVÁNO**. Tato vrstva výsledky do databáze nezapisuje.
 
 ## Compose
 

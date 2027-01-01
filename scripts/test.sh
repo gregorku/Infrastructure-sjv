@@ -164,6 +164,10 @@ run_registry_unit_tests() {
     run_backend_unit_suite "Meter registry unit tests" "meter registry unit tests" "registry"
 }
 
+run_decode_interface_tests() {
+    run_backend_unit_suite "Decode interface unit tests" "decode interface unit tests" "decode"
+}
+
 run_recovery_unit_tests() {
     run_backend_unit_suite "TX1 recovery unit tests" "TX1 recovery unit tests" "recovery"
 }
@@ -211,6 +215,7 @@ main() {
     run_ack_sweep_unit_tests
     run_meter_key_tests
     run_registry_unit_tests
+    run_decode_interface_tests
     local backend_unit_cleanup_ok=1
     if ! cleanup_backend_unit_image; then
         backend_unit_cleanup_ok=0
@@ -230,9 +235,9 @@ case "${1:---static}" in
     --static) main ;;
     --help)
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
-            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep, meter-key and registry unit tests." \
+            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep, meter-key, registry and decode-interface unit tests." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
-            "Recovery, ACK sweep, meter-key and registry unit tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
+            "Recovery, ACK sweep, meter-key, registry and decode-interface unit tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
             "That build may pull the pinned Python and uv images and locked wheels. Host uv and host Python packages are not installed." \
             "Those test images are removed afterwards. They are not installed into production containers."
         ;;

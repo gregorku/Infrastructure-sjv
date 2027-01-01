@@ -29,7 +29,7 @@ OWNED_IMAGE_ID=""
 usage() {
     printf '%s\n' \
         "Usage: isolated-backend-unit-test.sh prepare STATE_DIR" \
-        "       isolated-backend-unit-test.sh run STATE_DIR recovery|ack-sweep|meter-keys|registry" \
+        "       isolated-backend-unit-test.sh run STATE_DIR recovery|ack-sweep|meter-keys|registry|decode" \
         "       isolated-backend-unit-test.sh cleanup STATE_DIR" \
         "Builds a temporary Dockerfile.test image from uv.lock and runs one unit test" \
         "inside it. Host Python packages are not used. Production containers are not touched."
@@ -366,6 +366,7 @@ cmd_run() {
         ack-sweep) test_file="tests/test_ack_sweep.py" ;;
         meter-keys) test_file="tests/test_meter_keys.py" ;;
         registry) test_file="tests/test_sjv_registry.py" ;;
+        decode) test_file="tests/test_sjv_decode.py" ;;
         *) die "Unknown unit suite: ${suite}" ;;
     esac
     require_local_docker || exit 1
@@ -449,7 +450,7 @@ case "${1:-}" in
         cmd_prepare "$2"
         ;;
     run)
-        [[ "$#" -eq 3 ]] || die "Usage: isolated-backend-unit-test.sh run STATE_DIR recovery|ack-sweep|meter-keys|registry"
+        [[ "$#" -eq 3 ]] || die "Usage: isolated-backend-unit-test.sh run STATE_DIR recovery|ack-sweep|meter-keys|registry|decode"
         cmd_run "$3" "$2"
         ;;
     cleanup)
