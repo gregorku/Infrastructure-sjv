@@ -1,25 +1,26 @@
 # wmbusmeters 3.1.1 a driver sontex868
 
-Aktuální evidence k 31. 12. 2026. Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. Tento dokumentační zápis testy, Docker, PostgreSQL ani nasazení nespouštěl. Přebírá doložené výsledky z 31. 12. 2026 na aktuálním produkčním VPS a dřívější laboratorní evidenci základního dekodéru z 26. 12. 2026. Historický stav k 26. 12. 2026 zůstává níže jako historický záznam.
+Aktuální evidence k 1. 1. 2027. Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. Tento zápis testy, Docker, PostgreSQL ani nasazení nespouštěl. Přebírá doložené výsledky z 31. 12. 2026 na aktuálním produkčním VPS, porovnání telegramů měřidla `21771942` z 31. 12. 2026 a 1. 1. 2027 a dřívější laboratorní evidenci základního dekodéru z 26. 12. 2026. Historický stav k 26. 12. 2026 zůstává níže jako historický záznam. Driver se tímto zápisem nevydává za plně ověřený.
 
 Související: [data-ingestion.md](data-ingestion.md) · [project-state.md](project-state.md) · [implementation-status.md](implementation-status.md) · [operations.md](operations.md) · [data-contract.md](data-contract.md)
 
 ## Stav
 
-| Položka | Stav 31. 12. 2026 |
+| Položka | Stav 1. 1. 2027 |
 | --- | --- |
 | Základní wmbusmeters 3.1.1 | laboratorně ověřený v uvedeném rozsahu 26. 12. 2026 |
-| Zdrojový driver `sontex868` | v repozitáři `wmbusmeters/drivers/sontex868.xmq`. Převod Set day a měsíční profil jsou ve zdroji |
+| Zdrojový driver `sontex868` | v repozitáři `wmbusmeters/drivers/sontex868.xmq`. Převod Set day, měsíční profil a zbývajících 23 obsahových bajtů jsou ve zdroji. Image s touto úpravou zatím sestavený není |
 | Vlastní Docker build context | v repozitáři `wmbusmeters/` |
 | Instalační skripty image | `build-wmbusmeters.sh` a `test-wmbusmeters.sh` jsou IMPLEMENTOVÁNO ve zdrojích |
-| Vlastní image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` | **SESTAVENO** 31. 12. 2026 na aktuálním produkčním VPS. Opravy sestavení zahrnovaly závislost Zlib a odstranění chyby SIGPIPE 141 v `wmbusmeters/build.sh`. `build-wmbusmeters.sh` dokončil sestavení včetně upstream testů driveru, které jsou součástí buildu |
+| Vlastní image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868` | **SESTAVENO** 31. 12. 2026 na aktuálním produkčním VPS. Toto sestavení ještě neobsahuje mapování zbývajících 23 bajtů z 1. 1. 2027 |
 | Runtime smoke test | `--help`, `--version` a dostupnost driveru `sontex868` **prošly** v `test-wmbusmeters.sh` 31. 12. 2026 |
-| Samostatný `test-wmbusmeters.sh` | zatím **NEÚSPĚŠNÝ**. Veřejný telegram selhal na `set_date`; výstup obsahoval `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.` |
-| Hexadecimální zápis mapy `SET_DAY` | ve zdroji změněný po neúspěšném testu. Účinek této změny je **NEOVĚŘENO** a nejde o ověřené řešení |
-| Skutečné SJV telegramy | kompletní ověření dekódování zatím **NEOVĚŘENO** |
+| Samostatný `test-wmbusmeters.sh` | **PROŠEL** 31. 12. 2026. Veřejný upstream Sontex telegram byl úspěšně dekódován a driver test skončil **PASS**. Tento výsledek patří image sestavenému 31. 12. 2026. Úplné dekódování 101 obsahových bajtů po nových úpravách driveru z 1. 1. 2027 zůstává **NEOVĚŘENO** |
+| Hexadecimální zápis mapy `SET_DAY` | po dřívějším neúspěšném pokusu s `BAD_RULE_SET_DAY(...)` je ve zdroji. Poslední test 31. 12. 2026 veřejný telegram s `set_date` = `01.07.` úspěšně dekódoval |
+| Skutečné SJV telegramy `21771942` | HCA pole a roční reset jsou porovnané na telegramových vzorcích 31. 12. 2026 a 1. 1. 2027. Bajty těchto telegramů v repozitáři nejsou. Úplnost dekódování 101 obsahových bajtů na sestaveném image je **NEOVĚŘENO** |
+| Částečné dekódování `78 of 101` | příčina je ve zdroji vysvětlená. Ověření, že upravený driver zpracuje všech 101 bajtů, čeká na pozdější sestavení a test |
 | Runtime decode worker | **NEIMPLEMENTOVÁNO** a **NENASAZENO** |
 | Dekódovací provoz | **NENASAZENO**. Samotná image není funkční integrační pipeline |
-| Cesta příjmu | `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue`. Dne 31. 12. 2026 byl produkční příjem a uložení telegramů **PROVOZNĚ OVĚŘENO**. Kompletní dekódování telegramů zůstává **NEIMPLEMENTOVÁNO** |
+| Cesta příjmu | `raw_telegrams` → `decode_queue`. `raw_telegram_daily` není zdroj `decode_queue`. Dne 31. 12. 2026 byl produkční příjem a uložení telegramů **PROVOZNĚ OVĚŘENO**. Runtime ukládání dekódovaných HCA zůstává **NEIMPLEMENTOVÁNO** |
 
 Historický stav 26. 12. 2026: vlastní image tehdy nebyl sestavený ani ověřený. Tento historický záznam nepopisuje aktuální stav po 31. 12. 2026.
 
@@ -110,6 +111,67 @@ Výstup určený pro SJV je JSON. wmbusmeters 3.1.1 skládá JSON ze všech nesk
 
 Mapování storage 48 až 65 odpovídá specifikaci Sontex pro `Date stored at month - 18`, `Units stored at month - 18` a kompaktní profil `8D 88 01, EE 1E`. Dřívější laboratorní evidence uvádí u pěti vzorků `base_date = 2025-07-01`, `base_hca = 0` a 17 měsíčních hodnot od `2025-08-01` do `2026-12-01`. Tyto hodnoty tento zápis znovu neověřoval.
 
+### Úplnost dekódování
+
+wmbusmeters hlásí `telegram only partially decoded (X of Y bytes)` podle obsahových bajtů, tedy hodnot záznamů. Bajty DIF/VIF se do tohoto počtu nepočítají.
+
+Dlouhý Walk-by rámec Sontex 868 má 101 obsahových bajtů. Veřejný upstream telegram i dřívější laboratorní vzorky tento počet mají. Porovnané telegramy `21771942` z 31. 12. 2026 a 1. 1. 2027 také hlásily `78 of 101`.
+
+Dosud zpracovaných 78 bajtů:
+
+| Záznam | Obsahové bajty |
+| --- | ---: |
+| datum a čas `046D` | 4 |
+| aktuální HCA `036E` | 3 |
+| Set day `426C` | 2 |
+| HCA při Set day `436E` | 3 |
+| maximum předchozího období `5259` | 2 |
+| datum storage 48 `8288016C` | 2 |
+| HCA storage 48 `8388016E` | 3 |
+| kompaktní profil `8D8801EE1E`, včetně `33 FE` a 17 hodnot | 53 |
+| teplota radiátoru `0259` | 2 |
+| teplota místnosti `0265` | 2 |
+| maximum aktuálního období `1259` | 2 |
+| součet | 78 |
+
+Zbývajících 23 bajtů nejsou chybějící HCA odečty. Podle specifikace Sontex M-Bus Frames 565-566-868 Rev. 20160121 a podle veřejného Walk-by telegramu jde o tyto záznamy:
+
+| Záznam | DIF/VIF | Obsahové bajty | Význam |
+| --- | --- | ---: | --- |
+| units factor kC | `05 FF 2D` | 4 | koeficient, 32bit real |
+| units factor kQ | `85 20 FF 2D` | 4 | koeficient tarifu 2, 32bit real |
+| fraud duration | `83 10 FD 31` | 3 | doba fraud v minutách |
+| date of the last fraud | `82 10 6C` | 2 | datum posledního fraud |
+| fraud counter | `81 10 FD 61` | 1 | čítač fraud |
+| commissioning date | `82 20 6C` | 2 | datum uvedení do provozu |
+| internal version | `0B FD 0F` | 3 | interní verze, BCD |
+| flags error | `02 FF 2C` | 2 | příznaky chyb |
+| state of parameters | `02 FD 66` | 2 | stav parametrů |
+
+Zdrojový driver tyto záznamy mapuje odděleně od HCA:
+
+| Výstup | Význam |
+| --- | --- |
+| `units_factor_kc_counter` | kC. HCA čítače se jím nenásobí |
+| `units_factor_kq_counter` | kQ. HCA čítače se jím nenásobí |
+| `fraud_duration_counter` | doba fraud v minutách, bez převodu na hodiny |
+| `last_fraud_date` | datum posledního fraud |
+| `fraud_counter_counter` | čítač fraud, nula je platná |
+| `commissioning_date` | datum uvedení do provozu |
+| `software_version` | interní verze jako text BCD |
+| `error_flags_counter` | surová 16bitová hodnota příznaků |
+| `parameter_state_counter` | surová 16bitová hodnota stavu parametrů |
+
+Výrobně specifické VIF `FF2D` a `FF2C` a VIF `FD66` nemají ve wmbusmeters 3.1.1 měřítko. Proto mají `vif_scaling = None`.
+
+Pole `CC` se pro aplikační HCA zpracování nepoužívá. V dlouhém Walk-by rámci není samostatný záznam kontrolního kódu z nabídky displeje. Tento zápis žádné pole `CC` do HCA výstupu nedoplňuje.
+
+Bitový výklad `error_flags_counter` a `parameter_state_counter` driver nepřekládá. Specifikace bity popisuje, sestavený image ale surové hodnoty těchto polí zatím neověřil. Do doby ověření zůstávají surové.
+
+Bajty telegramů `21771942` ID `3082` a `7447` v checkoutu nejsou. Rozbor 23 bajtů proto vychází ze specifikace, z veřejného Walk-by telegramu a ze shodného hlášení `78 of 101`. Není to nové bajtové přehrání těch dvou produkčních telegramů.
+
+Ověření, že upravený zdroj zpracuje všech 101 obsahových bajtů, tento zápis nespouštěl. Dokud image s novým mapováním neprojde kontrolou, driver není plně ověřený.
+
 ### Set day
 
 Pole `426C`, hodnota vzorku `E1 F1`:
@@ -123,7 +185,7 @@ Driver čte surovou hodnotu `426C`, skryje `set_day_raw` a dopočte `set_day_cou
 
 Lookup tabulka jiné kódy roku než 127 nepokrývá. Pro ně se nedoplňuje kalendářní datum ani domnělý rok. Při minutí lookupu wmbusmeters vypíše nepřeložený tvar `SET_DAY_` a hex hodnotu. Vzorky SJV mají kód roku 127.
 
-Veřejný upstream telegram měřidla `27282728` má Set day `E1 F7`, tedy `01.07.` každý rok. Očekávaný JSON tohoto telegramu je ve zdroji driveru. Dne 31. 12. 2026 `test-wmbusmeters.sh` tento telegram dekódoval, ale kontrola `set_date == "01.07."` selhala a výstup obsahoval `BAD_RULE_SET_DAY(...)`. Následná změna hodnot mapy `SET_DAY` z desítkového na hexadecimální zápis zatím ověřená není. Telegramové bajty pěti vzorků `21771943`, `21771944` a `21771961` v repozitáři nejsou a tento zápis je nevymýšlí.
+Veřejný upstream telegram měřidla `27282728` má Set day `E1 F7`, tedy `01.07.` každý rok. Očekávaný JSON tohoto telegramu je ve zdroji driveru. Historicky dřívější běh `test-wmbusmeters.sh` 31. 12. 2026 skončil na `set_date` s výstupem `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.`. To není výsledek posledního testu. Poslední doložený běh téhož dne veřejný upstream telegram úspěšně dekódoval a driver test skončil PASS. Telegramové bajty pěti vzorků `21771943`, `21771944` a `21771961` v repozitáři nejsou a tento zápis je nevymýšlí. Převod `01.01.` na odvozeném telegramu a úplné dekódování 101 obsahových bajtů po úpravách z 1. 1. 2027 tento poslední test neověřoval.
 
 ## Laboratorní evidence základního dekodéru
 
@@ -138,14 +200,54 @@ Tato část zůstává dřívějším laboratorním výsledkem. Není ověření
 - Částečné dekódování `78 of 101` obsahových bajtů. Zbývajících 23 bajtů zahrnuje výrobní a tarifní metadata. Není doložené, že jde o chybějící HCA odečty.
 - Diagnostika 26. 12. 2026: surová hodnota `426C` byla `61921`, text tehdejšího pole byl `E1F1`. Pomocné pole bylo znovu skryté. Laboratorní binárka `wmbusmeters-sontex-profile-setdate-raw` zůstala nedotčená, SHA256 `fbb95950f77660b6bb5656c04d6ba78fc40aee455e614f3ccc71ad45e6055b7c`.
 
+## Ověřené chování na skutečných telegramových vzorcích
+
+Měřidlo Sontex 868, W-MBus ID `21771942`, `meter_id = 75`. Porovnané telegramy: 31. 12. 2026 ID `3082` a 1. 1. 2027 ID `7447`. Tento zápis ty telegramy z databáze znovu nečetl a jejich bajty do repozitáře nedoplnil.
+
+| Pole | 31. 12. 2026 | 1. 1. 2027 |
+| --- | ---: | ---: |
+| `current_consumption_hca` | 221 | 0 |
+| `consumption_at_set_date_hca` | 176 | 221 |
+| `base_hca` | 106 | 106 |
+| `history_17_hca` | 188 | 221 |
+
+Z tohoto porovnání plyne:
+
+- aktuální roční HCA se k 1. 1. 2027 resetoval z `221` na `0`;
+- hodnota `221` přešla do `consumption_at_set_date_hca`;
+- měsíční historie se posunula a `history_17_hca` převzalo předchozí aktuální hodnotu `221`;
+- nula po resetu je platný údaj, ne chybějící hodnota.
+
+Oba telegramy při tehdejším dekódování hlásily `telegram only partially decoded (78 of 101 bytes)`. HCA pole dekodér přesto získal. Částečné dekódování se týká zbývajících 23 obsahových bajtů, ne chybějícího HCA.
+
+Bajtové fixtures těchto telegramů nejsou v repozitáři. Opakovatelný hex test identity, historie a Set day `01.01.` na přesně těchto dvou rámcích proto zatím není.
+
+## Laboratorní výsledky
+
+Laboratorní evidence základního dekodéru z 26. 12. 2026 zůstává výše. Není to ověření vlastního image ani ověření mapování zbývajících 23 bajtů.
+
+Veřejný upstream telegram `27282728` je laboratorní `NOKEY` vzorek. Jeho očekávaný JSON je ve zdroji driveru, včetně nově mapovaných 23 bajtů. Tento zápis ten JSON dekodérem znovu nespouštěl.
+
+Odvozený test Set day `01.01.` vzniká z veřejného telegramu změnou bajtů `E1 F7` na `E1 F1`. Není to SJV vzorek. Očekávaný výstup je `01.01.` bez kalendářního roku.
+
+## Neověřená pole
+
+- surové `error_flags_counter` a `parameter_state_counter` na sestaveném image;
+- bitový překlad těchto příznaků;
+- `units_factor_kc_counter`, `units_factor_kq_counter`, fraud pole, `commissioning_date` a `software_version` na sestaveném image;
+- převod `set_date = 01.01.` ve vlastním image po hexadecimální mapě `SET_DAY`;
+- úplné zpracování 101 obsahových bajtů upraveným driverem;
+- chování neúplného nebo neplatného telegramu v samostatném běhu.
+
 ## Roční čítač HCA
 
-- Uživatel uvádí roční reset HCA k 1. lednu. Provozní potvrzení čeká na telegram po **1. 1. 2027**.
-- Význam `Set day = 01.01. každý rok` sám o sobě reset čítače nedokazuje.
+- Porovnání telegramů `21771942` z 31. 12. 2026 a 1. 1. 2027 potvrdilo reset `current_consumption_hca` z `221` na `0`.
+- Význam `Set day = 01.01. každý rok` sám o sobě reset čítače nedokazoval. Reset dokládá až porovnání telegramů před tímto dnem a po něm.
 - `current_consumption_hca` je roční čítač, ne nepřetržitý monotónní total.
 - `consumption_at_set_date_hca` zůstává samostatná hodnota při Set day.
 - Registry 48–65 se uchovávají samostatně jako historický profil. Profil není měsíční spotřeba a nesmí se použít jako `initial_value` ani jako kumulativní nebo intervalový odečet.
 - Nulové historické hodnoty zůstávají platné údaje.
+- `kC` a `kQ` HCA hodnoty nenásobí.
 
 ## AES
 
@@ -156,7 +258,7 @@ Tato část zůstává dřívějším laboratorním výsledkem. Není ověření
 
 ## Compose
 
-`compose/70-wmbusmeters.yml` pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Služba je jen pod profilem `wmbusmeters`, nemá `build`, nemá port a `deploy.sh` ji nespouští. Výchozí příkaz je `--help`. Include není decode worker. Image je sestavený, ale samostatný test ještě neprošel a decode worker není implementovaný, proto se služba nemá spouštět.
+`compose/70-wmbusmeters.yml` pojmenovává image `infrastructure-sjv/wmbusmeters:3.1.1-sontex868`. Služba je jen pod profilem `wmbusmeters`, nemá `build`, nemá port a `deploy.sh` ji nespouští. Výchozí příkaz je `--help`. Include není decode worker. Image sestavený 31. 12. 2026 prošel samostatným testem veřejného upstream telegramu. Decode worker není implementovaný a úplné dekódování 101 obsahových bajtů po úpravách z 1. 1. 2027 není ověřené, proto se služba nemá spouštět.
 
 ## Sestavení na aktuálním produkčním VPS
 
@@ -213,21 +315,31 @@ Výsledky se rozlišují:
 3. test ovladače na veřejném upstream telegramu;
 4. ověření pěti skutečných SJV telegramů.
 
-Bod 4 zůstává NEOVĚŘENO, dokud nebudou k dispozici skutečné vzorky. Dne 31. 12. 2026 bod 1 prošel. Bod 2 prošel (`--help`, `--version`, dostupnost driveru `sontex868`). Bod 3 selhal na `set_date` s výstupem `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.`. Hexadecimální zápis mapy `SET_DAY` je po této chybě ve zdroji, jeho účinek je NEOVĚŘENO. Tento dokumentační zápis žádný z těchto běhů nespouštěl.
+Bod 4 zůstává NEOVĚŘENO, dokud nebudou k dispozici skutečné vzorky. Dne 31. 12. 2026 bod 1 prošel. Bod 2 prošel (`--help`, `--version`, dostupnost driveru `sontex868`). Poslední doložený běh bodu 3 téhož dne veřejný upstream telegram úspěšně dekódoval a driver test skončil PASS. Historicky dřívější pokus téhož dne skončil na `set_date` s výstupem `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.`; ten pokus není aktuální výsledek posledního testu. Úplné dekódování 101 obsahových bajtů po úpravách driveru z 1. 1. 2027 tento úspěšný test neověřoval. Tento dokumentační zápis žádný z těchto běhů nespouštěl.
 
 ## Nasazení a spuštění služby
 
-Sestavení image a jeho ověření službu nespouštějí. `compose/70-wmbusmeters.yml` službu jen definuje pod profilem `wmbusmeters`. `deploy.sh` image nestaví a wmbusmeters nespouští. Decode worker zůstává neimplementovaný a nenasazený. Image je sestavený na aktuálním produkčním VPS, samostatný test ale ještě neprošel a dekódovací provoz není nasazený, proto se služba nemá spouštět. Samotná image není funkční integrační pipeline.
+Sestavení image a jeho ověření službu nespouštějí. `compose/70-wmbusmeters.yml` službu jen definuje pod profilem `wmbusmeters`. `deploy.sh` image nestaví a wmbusmeters nespouští. Decode worker zůstává neimplementovaný a nenasazený. Image sestavený 31. 12. 2026 prošel samostatným testem veřejného upstream telegramu. Dekódovací provoz není nasazený a úplné dekódování 101 obsahových bajtů po úpravách z 1. 1. 2027 není ověřené, proto se služba nemá spouštět. Samotná image není funkční integrační pipeline.
 
-## Nedokončené části
+## Regresní kontroly
 
-- Instalační skripty jsou ve zdrojích. Vlastní image je sestavený 31. 12. 2026 na aktuálním produkčním VPS. Samostatný `test-wmbusmeters.sh` zatím neprošel.
-- Převod Set day ve vlastním image není ověřený: veřejný telegram selhal na `BAD_RULE_SET_DAY(...)` místo očekávaného `01.07.`. Hexadecimální zápis mapy `SET_DAY` je NEOVĚŘENO. Měsíční profil v samostatném testu zatím také není uzavřený, protože test skončil už na `set_date`.
+Připravené kontroly jsou v `wmbusmeters/drivers/sontex868.xmq` a v `wmbusmeters/tests/sontex868-regression.md`. Tento zápis je nespouštěl.
+
+Driver testy ověřují veřejný telegram, nulové historické hodnoty, data historie, identitu `27282728` a nově mapovaných 23 bajtů. Druhý test ověřuje `set_date = 01.01.` na odvozeném veřejném telegramu.
+
+Očekávané hodnoty `21771942` jsou zapsané bez telegramových bajtů a bez AES klíče. Neúplný nebo neplatný telegram do upstream `testit.sh` nepatří, protože ten spouštěč očekává úspěšný JSON.
+
+## Otevřené body
+
+- Instalační skripty jsou ve zdrojích. Vlastní image sestavený 31. 12. 2026 ještě neobsahuje mapování zbývajících 23 bajtů.
+- Poslední samostatný test 31. 12. 2026 veřejný upstream telegram úspěšně dekódoval a driver test skončil PASS, včetně `set_date` = `01.07.`. Historicky dřívější pokus téhož dne skončil na `BAD_RULE_SET_DAY(...)`; ten pokus není aktuální výsledek. Převod `01.01.` je ve zdroji připravený a v image po úpravách z 1. 1. 2027 zůstává neověřený.
 - Před dalším během `test-wmbusmeters.sh` musí být v Debian prostředí skriptů SJV hostitelský `jq`: `sudo apt-get update` a `sudo apt-get install -y jq`. Skript `jq` sám neinstaluje.
 - Lookup `SET_DAY` pokrývá jen kód roku 127. Jiné kódy roku nemají v driveru kalendářní datum.
-- Telegramy pěti vzorků SJV nejsou v repozitáři.
-- Zbývajících 23 obsahových bajtů není uzavřených.
-- Roční reset HCA není potvrzený telegramem po 1. 1. 2027.
+- Telegramy pěti laboratorních vzorků SJV a bajty telegramů `3082` a `7447` nejsou v repozitáři.
+- Úplnost dekódování 101 obsahových bajtů na sestaveném image zůstává NEOVĚŘENO, dokud neproběhne pozdější kontrola upraveného driveru.
+- Bitový výklad příznaků chyb a stavu parametrů zůstává neověřený. Driver ukládá surové hodnoty.
+- Chování neúplného nebo neplatného telegramu tento zápis nespouštěl.
 - Decode worker není implementovaný.
 - Migrace 0036 je ve zdrojovém kódu a izolovaně ověřená 30. 12. 2026. Poskytuje HCA úložiště, runtime writer dekódovaných Sontex telegramů však stále chybí. Izolované ověření není nasazení na živou databázi.
 - `decoder_version` u odečtů zatím nevzniká, protože worker není.
+- Driver se nevydává za plně ověřený.

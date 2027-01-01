@@ -11,6 +11,13 @@
 // default_fields includes the monthly history and its dates so --format=fields
 // and human-readable output keep those values. JSON prints every non-hidden
 // field and does not use default_fields.
+// Walk-by content is 101 value bytes. The HCA, Set day, temperatures, datetime
+// and compact profile account for 78 of those bytes. The remaining 23 bytes
+// are units factors kC and kQ, fraud duration, last fraud date, fraud counter,
+// commissioning date, internal version, error flags and parameter state.
+// Those records are not HCA consumption. kC and kQ must not scale the HCA
+// counters. Manufacturer-specific VIF FF2D and FF2C cannot use vif_scaling
+// Auto, because wmbusmeters 3.1.1 has no scale for those VIFs.
 driver {
     name           = sontex868
     meter_type     = HeatCostAllocationMeter
@@ -2372,14 +2379,110 @@ driver {
                 vif_range        = DateTime
             }
         }
+        field {
+            name           = units_factor_kc
+            quantity       = Dimensionless
+            info           = 'Sontex units factor kC from manufacturer-specific VIF FF2D. This is not an HCA counter and must not scale HCA values.'
+            vif_scaling    = None
+            match {
+                difvifkey = 05FF2D
+            }
+        }
+        field {
+            name           = units_factor_kq
+            quantity       = Dimensionless
+            info           = 'Sontex units factor kQ from manufacturer-specific VIF FF2D, tariff 2. This is not an HCA counter and must not scale HCA values.'
+            vif_scaling    = None
+            match {
+                difvifkey = 8520FF2D
+            }
+        }
+        field {
+            name           = fraud_duration
+            quantity       = Dimensionless
+            info           = 'Fraud duration stored in minutes. vif_scaling is None so the telegram minute count is kept. This is not an HCA value.'
+            vif_scaling    = None
+            dif_signedness = Unsigned
+            match {
+                difvifkey = 8310FD31
+            }
+        }
+        field {
+            name         = last_fraud
+            quantity     = PointInTime
+            info         = 'Date of the last fraud. Tariff 1. This is not an HCA history date.'
+            display_unit = date
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                tariff_nr        = 1
+            }
+        }
+        field {
+            name           = fraud_counter
+            quantity       = Dimensionless
+            info           = 'Fraud counter. Tariff 1. Zero is a valid value. This is not an HCA counter.'
+            vif_scaling    = None
+            dif_signedness = Unsigned
+            match {
+                difvifkey = 8110FD61
+            }
+        }
+        field {
+            name         = commissioning
+            quantity     = PointInTime
+            info         = 'Commissioning date. Tariff 2. This is not Set day and not an HCA history date.'
+            display_unit = date
+            match {
+                measurement_type = Instantaneous
+                vif_range        = Date
+                tariff_nr        = 2
+            }
+        }
+        field {
+            name     = software_version
+            quantity = Text
+            info     = 'Internal version from VIF FD0F, rendered as reversed BCD text. This is not an HCA value.'
+            match {
+                measurement_type = Instantaneous
+                vif_range        = SoftwareVersion
+            }
+        }
+        field {
+            name           = error_flags
+            quantity       = Dimensionless
+            info           = 'Manufacturer error flags from VIF FF2C. Raw 16-bit value. Bit names are documented separately and are not HCA counters.'
+            vif_scaling    = None
+            dif_signedness = Unsigned
+            match {
+                difvifkey = 02FF2C
+            }
+        }
+        field {
+            name           = parameter_state
+            quantity       = Dimensionless
+            info           = 'State of parameters from VIF FD66. Raw 16-bit value. This is not an HCA counter.'
+            vif_scaling    = None
+            dif_signedness = Unsigned
+            match {
+                difvifkey = 02FD66
+            }
+        }
     }
     tests {
         test {
             comment  = 'Upstream public telegram. Set day bytes E1 F7 are day 1, month 7, year code 127. Compact profile in this telegram is 17 zero slots after base date 2019-05-01. SJV sample telegrams are not included here.'
             args     = 'MyHeatCoster sontex868 27282728 NOKEY'
             telegram = AF46EE4D2827282716087A80000000_046D040A9F2A036E770000426CE1F7436E660000525900008288016C61258388016E0000008D8801EE1E3533FE00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005FF2D0000803F8520FF2D0000803F0259AD0A0265D8041259AD0A8310FD3100000082106C01018110FD610082206C9F2A0BFD0F01030102FF2C000002FD66AC08
-            json     = '{"_":"telegram","media":"heat cost allocation","driver":"sontex868","name":"MyHeatCoster","id":"27282728","current_consumption_hca":119,"set_date":"01.07.","consumption_at_set_date_hca":102,"current_temp_c":27.33,"current_room_temp_c":12.4,"max_temp_c":27.33,"max_temp_previous_period_c":0,"device_datetime":"2020-10-31 10:04","base_date":"2019-05-01","base_hca":0,"history_01_hca":0,"history_01_date":"2019-06-01","history_02_hca":0,"history_02_date":"2019-07-01","history_03_hca":0,"history_03_date":"2019-08-01","history_04_hca":0,"history_04_date":"2019-09-01","history_05_hca":0,"history_05_date":"2019-10-01","history_06_hca":0,"history_06_date":"2019-11-01","history_07_hca":0,"history_07_date":"2019-12-01","history_08_hca":0,"history_08_date":"2020-01-01","history_09_hca":0,"history_09_date":"2020-02-01","history_10_hca":0,"history_10_date":"2020-03-01","history_11_hca":0,"history_11_date":"2020-04-01","history_12_hca":0,"history_12_date":"2020-05-01","history_13_hca":0,"history_13_date":"2020-06-01","history_14_hca":0,"history_14_date":"2020-07-01","history_15_hca":0,"history_15_date":"2020-08-01","history_16_hca":0,"history_16_date":"2020-09-01","history_17_hca":0,"history_17_date":"2020-10-01","set_day_counter":1,"set_month_counter":7,"set_year_code_counter":127,"set_day_repeats_yearly_counter":1,"timestamp":"1111-11-11T11:11:11Z"}'
+            json     = '{"_":"telegram","media":"heat cost allocation","driver":"sontex868","name":"MyHeatCoster","id":"27282728","current_consumption_hca":119,"set_date":"01.07.","consumption_at_set_date_hca":102,"current_temp_c":27.33,"current_room_temp_c":12.4,"max_temp_c":27.33,"max_temp_previous_period_c":0,"device_datetime":"2020-10-31 10:04","base_date":"2019-05-01","base_hca":0,"history_01_hca":0,"history_01_date":"2019-06-01","history_02_hca":0,"history_02_date":"2019-07-01","history_03_hca":0,"history_03_date":"2019-08-01","history_04_hca":0,"history_04_date":"2019-09-01","history_05_hca":0,"history_05_date":"2019-10-01","history_06_hca":0,"history_06_date":"2019-11-01","history_07_hca":0,"history_07_date":"2019-12-01","history_08_hca":0,"history_08_date":"2020-01-01","history_09_hca":0,"history_09_date":"2020-02-01","history_10_hca":0,"history_10_date":"2020-03-01","history_11_hca":0,"history_11_date":"2020-04-01","history_12_hca":0,"history_12_date":"2020-05-01","history_13_hca":0,"history_13_date":"2020-06-01","history_14_hca":0,"history_14_date":"2020-07-01","history_15_hca":0,"history_15_date":"2020-08-01","history_16_hca":0,"history_16_date":"2020-09-01","history_17_hca":0,"history_17_date":"2020-10-01","set_day_counter":1,"set_month_counter":7,"set_year_code_counter":127,"set_day_repeats_yearly_counter":1,"units_factor_kc_counter":1,"units_factor_kq_counter":1,"fraud_duration_counter":0,"last_fraud_date":"2000-01-01","fraud_counter_counter":0,"commissioning_date":"2020-10-31","software_version":"010301","error_flags_counter":0,"parameter_state_counter":2220,"timestamp":"1111-11-11T11:11:11Z"}'
             fields   = 'MyHeatCoster;27282728;119;01.07.;102;2019-05-01;0;0;2019-06-01;0;2019-07-01;0;2019-08-01;0;2019-09-01;0;2019-10-01;0;2019-11-01;0;2019-12-01;0;2020-01-01;0;2020-02-01;0;2020-03-01;0;2020-04-01;0;2020-05-01;0;2020-06-01;0;2020-07-01;0;2020-08-01;0;2020-09-01;0;2020-10-01;1111-11-11 11:11.11'
+        }
+        test {
+            comment  = 'Derived from the public upstream telegram by changing Set day bytes E1 F7 to E1 F1. This is not an SJV sample. Expected set_date is 01.01. without a calendar year. History dates stay tied to base date 2019-05-01. Zero history values remain valid.'
+            args     = 'MyHeatCoster sontex868 27282728 NOKEY'
+            telegram = AF46EE4D2827282716087A80000000_046D040A9F2A036E770000426CE1F1436E660000525900008288016C61258388016E0000008D8801EE1E3533FE00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000005FF2D0000803F8520FF2D0000803F0259AD0A0265D8041259AD0A8310FD3100000082106C01018110FD610082206C9F2A0BFD0F01030102FF2C000002FD66AC08
+            json     = '{"_":"telegram","media":"heat cost allocation","driver":"sontex868","name":"MyHeatCoster","id":"27282728","current_consumption_hca":119,"set_date":"01.01.","consumption_at_set_date_hca":102,"current_temp_c":27.33,"current_room_temp_c":12.4,"max_temp_c":27.33,"max_temp_previous_period_c":0,"device_datetime":"2020-10-31 10:04","base_date":"2019-05-01","base_hca":0,"history_01_hca":0,"history_01_date":"2019-06-01","history_02_hca":0,"history_02_date":"2019-07-01","history_03_hca":0,"history_03_date":"2019-08-01","history_04_hca":0,"history_04_date":"2019-09-01","history_05_hca":0,"history_05_date":"2019-10-01","history_06_hca":0,"history_06_date":"2019-11-01","history_07_hca":0,"history_07_date":"2019-12-01","history_08_hca":0,"history_08_date":"2020-01-01","history_09_hca":0,"history_09_date":"2020-02-01","history_10_hca":0,"history_10_date":"2020-03-01","history_11_hca":0,"history_11_date":"2020-04-01","history_12_hca":0,"history_12_date":"2020-05-01","history_13_hca":0,"history_13_date":"2020-06-01","history_14_hca":0,"history_14_date":"2020-07-01","history_15_hca":0,"history_15_date":"2020-08-01","history_16_hca":0,"history_16_date":"2020-09-01","history_17_hca":0,"history_17_date":"2020-10-01","set_day_counter":1,"set_month_counter":1,"set_year_code_counter":127,"set_day_repeats_yearly_counter":1,"units_factor_kc_counter":1,"units_factor_kq_counter":1,"fraud_duration_counter":0,"last_fraud_date":"2000-01-01","fraud_counter_counter":0,"commissioning_date":"2020-10-31","software_version":"010301","error_flags_counter":0,"parameter_state_counter":2220,"timestamp":"1111-11-11T11:11:11Z"}'
+            fields   = 'MyHeatCoster;27282728;119;01.01.;102;2019-05-01;0;0;2019-06-01;0;2019-07-01;0;2019-08-01;0;2019-09-01;0;2019-10-01;0;2019-11-01;0;2019-12-01;0;2020-01-01;0;2020-02-01;0;2020-03-01;0;2020-04-01;0;2020-05-01;0;2020-06-01;0;2020-07-01;0;2020-08-01;0;2020-09-01;0;2020-10-01;1111-11-11 11:11.11'
         }
     }
 }
