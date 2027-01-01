@@ -1299,6 +1299,14 @@ grant_isolated_database() {
         -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, sjv_decode_d5, pgbackrest" >/dev/null
 }
 
+revoke_decode_d5_connect() {
+    local database="$1"
+    assert_safe_db_name "${database}"
+    require_owned_postgres
+    docker exec "${CONTAINER}" psql -U sjv_bootstrap -d postgres -v ON_ERROR_STOP=1 \
+        -c "REVOKE CONNECT ON DATABASE ${database} FROM sjv_decode_d5" >/dev/null
+}
+
 create_empty_owned_database() {
     local database="$1"
     assert_safe_db_name "${database}"
@@ -2064,6 +2072,7 @@ prepare_template_database() {
     local version
     local fixture_count
     create_empty_owned_database "sjv_tpl"
+    revoke_decode_d5_connect "sjv_tpl"
     write_url "sjv_tpl" "${urlfile}"
     set +e
     run_in_test_image "${upgrade_log}" \
@@ -2157,6 +2166,9 @@ prepare_template_database() {
         printf '%s\n' "Template sjv_tpl contains unexpected catalog or integration fixture rows (${fixture_count})." >&2
         exit 1
     fi
+    # 0042 grants CONNECT on the current database. The template is not the
+    # current database of later clones, so D5 must not keep CONNECT here.
+    revoke_decode_d5_connect "sjv_tpl"
     remove_url_file "${urlfile}"
     printf '%s\n' "PASS template database sjv_tpl at Alembic head without integration fixtures"
 }
