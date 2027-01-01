@@ -34,7 +34,7 @@ def format_b_frame(
         manufacturer = bytes((man_id & 0xFF, (man_id >> 8) & 0xFF))
     wire_id = bytes(wmbus_id)[::-1]
     after_l = bytes([0x44]) + manufacturer + wire_id + bytes([0x01, 0x07, 0x78, acc]) + payload
-    length = len(after_l) + 2
+    length = len(after_l)
     data = bytes([length]) + after_l
     return format_b_frame_with_crc(data)
 
