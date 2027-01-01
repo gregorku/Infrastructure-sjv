@@ -57,7 +57,8 @@ test_decode_d5_password() {
     local saved_user="${RUNTIME_ENV[PG_BOOTSTRAP_USER]-}"
     local saved_db="${RUNTIME_ENV[PG_DB]-}"
     local argv_text="" rc=0 state=""
-    local test_base="${T_RUN_DIR}/base"
+    local test_base="${T_RUN_DIR}/decode-d5-password-base"
+    local test_mode_base="${T_RUN_DIR}/base"
 
     t_check "set-decode-d5-password.sh exists and is executable" test -x "${DECODE_D5_PASSWORD_SH}"
 
@@ -78,7 +79,12 @@ test_decode_d5_password() {
         t_no_secret_in "${T_OUT}" "${secret}"
 
     mkdir -m 700 "${test_base}"
-    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" "${DECODE_D5_PASSWORD_SH}"
+    t_check "the dedicated D5 password test directory is private" \
+        bash -c '[[ -d "$1" && ! -L "$1" && "$(stat -c %a "$1")" == 700 ]]' _ "${test_base}"
+    if [[ ! -d "${test_mode_base}" ]]; then
+        mkdir -m 700 "${test_mode_base}"
+    fi
+    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_mode_base}" "${DECODE_D5_PASSWORD_SH}"
     t_check "test mode cannot set the sjv_decode_d5 password" \
         bash -c '(( $1 != 0 )) && [[ "$2" == *"Test mode cannot set the sjv_decode_d5 password"* ]]' \
         _ "${T_RC}" "${T_OUT}"
@@ -177,7 +183,7 @@ test_decode_d5_password() {
     t_expect_fail "the password helper refuses extra arguments" "accepts no arguments." \
         docker_postgres_set_decode_d5_password sjv-postgresql
 
-    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" \
+    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_mode_base}" \
         bash --noprofile --norc -c '
             source "$1/scripts/config.sh"
             source "$1/scripts/lib/logging.sh"
@@ -188,7 +194,7 @@ test_decode_d5_password() {
         ' _ "${REPO_ROOT}"
     t_check "the password helper refuses test mode" \
         bash -c '(( $1 != 0 )) && [[ "$2" == *"Test mode cannot run docker"* ]]' _ "${T_RC}" "${T_OUT}"
-    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" \
+    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_mode_base}" \
         bash --noprofile --norc -c '
             source "$1/scripts/config.sh"
             source "$1/scripts/lib/logging.sh"
