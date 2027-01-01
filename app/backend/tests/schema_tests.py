@@ -341,7 +341,7 @@ def check_decode_d5(conn):
          WHERE s.stxowner = 'sjv_decode_d5'::regrole
         UNION ALL
         SELECT 'default privileges',
-               pg_get_userbyid(defaclrole) || ' ' || defaclobjtype
+               pg_get_userbyid(defaclrole) || ' ' || defaclobjtype::text
           FROM pg_default_acl
          WHERE defaclrole = 'sjv_decode_d5'::regrole
         """
