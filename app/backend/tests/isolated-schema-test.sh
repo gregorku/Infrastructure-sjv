@@ -2334,6 +2334,7 @@ verify_aes_audit_index_scenarios
 
 create_empty_owned_database "sjv_repeat"
 migrate_schema sjv_repeat
+revoke_decode_d5_connect "sjv_repeat"
 run_integration_branch "_r"
 
 create_empty_owned_database "sjv_t_aes_mig_r"
