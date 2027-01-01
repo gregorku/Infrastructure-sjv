@@ -2046,3 +2046,39 @@ meter_hca_monthly_history = Table(
         name="fk_meter_hca_monthly_history_snapshot",
     ),
 )
+
+# Created by revision 0043. Constraint names follow the SQL migration.
+sjv_decode_d5_telegram_allowlist = Table(
+    "sjv_decode_d5_telegram_allowlist",
+    metadata,
+    Column("raw_telegram_id", BigInteger, primary_key=True, nullable=False),
+    Column("meter_id", BigInteger, nullable=False),
+    Column("wmbus_id", Text, nullable=False),
+    Column("driver", Text, nullable=False),
+    Column("access_number", SmallInteger, nullable=False),
+    Column("expected_year", Integer, nullable=False),
+    CheckConstraint(
+        "raw_telegram_id IN (3082, 7447)",
+        name=conv("ck_sjv_decode_d5_allowlist_ids"),
+    ),
+    CheckConstraint(
+        "meter_id = 75",
+        name=conv("ck_sjv_decode_d5_allowlist_meter"),
+    ),
+    CheckConstraint(
+        "wmbus_id = '21771942'",
+        name=conv("ck_sjv_decode_d5_allowlist_wmbus"),
+    ),
+    CheckConstraint(
+        "driver = 'sontex868'",
+        name=conv("ck_sjv_decode_d5_allowlist_driver"),
+    ),
+    CheckConstraint(
+        "("
+        "(raw_telegram_id = 3082 AND access_number = 13 AND expected_year = 2026)"
+        " OR "
+        "(raw_telegram_id = 7447 AND access_number = 22 AND expected_year = 2027)"
+        ")",
+        name=conv("ck_sjv_decode_d5_allowlist_access"),
+    ),
+)
