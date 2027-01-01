@@ -193,7 +193,7 @@ BEGIN
                    || ' '
                    || coalesce(nsp.nspname, '-')
                    || ' '
-                   || defacl.defaclobjtype
+                   || defacl.defaclobjtype::text
               FROM pg_default_acl AS defacl
               LEFT JOIN pg_namespace AS nsp ON nsp.oid = defacl.defaclnamespace
              WHERE defacl.defaclrole = role_oid
