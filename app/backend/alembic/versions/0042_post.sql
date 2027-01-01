@@ -102,11 +102,11 @@ BEGIN
               CROSS JOIN LATERAL aclexplode(nsp.nspacl) AS acl
              WHERE nsp.nspowner IS DISTINCT FROM owner_oid
                AND acl.grantee = role_oid
-               AND NOT (
-                   nsp.nspname = 'public'
-                   AND acl.grantee = role_oid
-                   AND acl.privilege_type = 'USAGE'
-                   AND acl.is_grantable IS FALSE
+               AND (
+                    nsp.nspname IS DISTINCT FROM 'public'
+                    OR acl.grantee IS DISTINCT FROM role_oid
+                    OR acl.privilege_type IS DISTINCT FROM 'USAGE'
+                    OR acl.is_grantable IS DISTINCT FROM FALSE
                )
             UNION ALL
             SELECT format(
