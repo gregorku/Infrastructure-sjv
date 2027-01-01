@@ -156,7 +156,7 @@ Zdrojový driver tyto záznamy mapuje odděleně od HCA:
 | `units_factor_kq_counter` | kQ. HCA čítače se jím nenásobí |
 | `fraud_duration_counter` | doba fraud v minutách, bez převodu na hodiny |
 | `last_fraud_date` | datum posledního fraud |
-| `fraud_counter_counter` | čítač fraud, nula je platná |
+| `fraud_counter` | čítač fraud, nula je platná |
 | `commissioning_date` | datum uvedení do provozu |
 | `software_version` | interní verze jako text BCD |
 | `error_flags_counter` | surová 16bitová hodnota příznaků |

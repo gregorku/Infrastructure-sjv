@@ -20,7 +20,7 @@ Očekávání:
 - `units_factor_kq_counter` = `1`
 - `fraud_duration_counter` = `0`
 - `last_fraud_date` = `2000-01-01`
-- `fraud_counter_counter` = `0`
+- `fraud_counter` = `0`
 - `commissioning_date` = `2020-10-31`
 - `software_version` = `010301`
 - `error_flags_counter` = `0`
