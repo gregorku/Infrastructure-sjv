@@ -545,7 +545,8 @@ def main():
                     )
             expect_acl_denied(
                 conn,
-                f"INSERT INTO {table} SELECT * FROM {table} WHERE false",
+                f"INSERT INTO {table} ({column}) "
+                f"SELECT {column} FROM {table} WHERE false",
             )
             expect_acl_denied(
                 conn,

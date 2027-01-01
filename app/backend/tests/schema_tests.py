@@ -821,7 +821,7 @@ def check_decode_d5(conn):
         expect_sqlstate(
             conn,
             "sjv_decode_d5",
-            f"INSERT INTO {table} SELECT * FROM {table} WHERE false",
+            f"INSERT INTO {table} ({column}) SELECT {column} FROM {table} WHERE false",
             "42501",
         )
         expect_sqlstate(
