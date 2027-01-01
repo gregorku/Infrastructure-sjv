@@ -159,16 +159,6 @@ BEGIN
               JOIN pg_namespace AS n ON n.oid = d.dictnamespace
              WHERE d.dictowner = role_oid
             UNION ALL
-            SELECT 'text search parser', n.nspname || '.' || p.prsname
-              FROM pg_ts_parser AS p
-              JOIN pg_namespace AS n ON n.oid = p.prsnamespace
-             WHERE p.prsowner = role_oid
-            UNION ALL
-            SELECT 'text search template', n.nspname || '.' || t.tmplname
-              FROM pg_ts_template AS t
-              JOIN pg_namespace AS n ON n.oid = t.tmplnamespace
-             WHERE t.tmplowner = role_oid
-            UNION ALL
             SELECT 'foreign-data wrapper', fdwname
               FROM pg_foreign_data_wrapper
              WHERE fdwowner = role_oid

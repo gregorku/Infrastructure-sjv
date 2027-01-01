@@ -135,6 +135,113 @@ def require_isolated_d5_database(conn):
         fail(f"decode D5 negative checks refuse database {database}")
 
 
+D5_OWNERSHIP_CATALOG_COLUMNS = (
+    ("pg_database", "datname"),
+    ("pg_database", "datdba"),
+    ("pg_tablespace", "spcname"),
+    ("pg_tablespace", "spcowner"),
+    ("pg_namespace", "nspname"),
+    ("pg_namespace", "nspowner"),
+    ("pg_class", "relname"),
+    ("pg_class", "relnamespace"),
+    ("pg_class", "relowner"),
+    ("pg_proc", "proname"),
+    ("pg_proc", "pronamespace"),
+    ("pg_proc", "proowner"),
+    ("pg_type", "typname"),
+    ("pg_type", "typnamespace"),
+    ("pg_type", "typowner"),
+    ("pg_language", "lanname"),
+    ("pg_language", "lanowner"),
+    ("pg_extension", "extname"),
+    ("pg_extension", "extowner"),
+    ("pg_collation", "collname"),
+    ("pg_collation", "collnamespace"),
+    ("pg_collation", "collowner"),
+    ("pg_conversion", "conname"),
+    ("pg_conversion", "connamespace"),
+    ("pg_conversion", "conowner"),
+    ("pg_operator", "oprname"),
+    ("pg_operator", "oprnamespace"),
+    ("pg_operator", "oprowner"),
+    ("pg_opclass", "opcname"),
+    ("pg_opclass", "opcnamespace"),
+    ("pg_opclass", "opcowner"),
+    ("pg_opfamily", "opfname"),
+    ("pg_opfamily", "opfnamespace"),
+    ("pg_opfamily", "opfowner"),
+    ("pg_ts_config", "cfgname"),
+    ("pg_ts_config", "cfgnamespace"),
+    ("pg_ts_config", "cfgowner"),
+    ("pg_ts_dict", "dictname"),
+    ("pg_ts_dict", "dictnamespace"),
+    ("pg_ts_dict", "dictowner"),
+    ("pg_foreign_data_wrapper", "fdwname"),
+    ("pg_foreign_data_wrapper", "fdwowner"),
+    ("pg_foreign_server", "srvname"),
+    ("pg_foreign_server", "srvowner"),
+    ("pg_largeobject_metadata", "oid"),
+    ("pg_largeobject_metadata", "lomowner"),
+    ("pg_event_trigger", "evtname"),
+    ("pg_event_trigger", "evtowner"),
+    ("pg_publication", "pubname"),
+    ("pg_publication", "pubowner"),
+    ("pg_subscription", "subname"),
+    ("pg_subscription", "subowner"),
+    ("pg_statistic_ext", "stxname"),
+    ("pg_statistic_ext", "stxnamespace"),
+    ("pg_statistic_ext", "stxowner"),
+    ("pg_default_acl", "defaclrole"),
+    ("pg_default_acl", "defaclnamespace"),
+    ("pg_default_acl", "defaclobjtype"),
+    ("pg_default_acl", "defaclacl"),
+)
+
+
+def check_decode_d5_ownership_catalogs(conn):
+    missing = conn.execute(
+        """
+        SELECT expected.relname, expected.attname
+          FROM unnest(%s::text[], %s::text[]) AS expected(relname, attname)
+          LEFT JOIN pg_catalog.pg_class AS catalog
+            ON catalog.relname = expected.relname
+           AND catalog.relnamespace = 'pg_catalog'::regnamespace
+          LEFT JOIN pg_catalog.pg_attribute AS attribute
+            ON attribute.attrelid = catalog.oid
+           AND attribute.attname = expected.attname
+           AND attribute.attnum > 0
+           AND NOT attribute.attisdropped
+         WHERE attribute.attnum IS NULL
+         ORDER BY expected.relname, expected.attname
+        """,
+        (
+            [item[0] for item in D5_OWNERSHIP_CATALOG_COLUMNS],
+            [item[1] for item in D5_OWNERSHIP_CATALOG_COLUMNS],
+        ),
+    ).fetchall()
+    if missing:
+        fail(f"0042 ownership catalogs are missing columns: {missing}")
+    parser_template_owners = conn.execute(
+        """
+        SELECT catalog.relname, attribute.attname
+          FROM pg_catalog.pg_class AS catalog
+          JOIN pg_catalog.pg_attribute AS attribute
+            ON attribute.attrelid = catalog.oid
+         WHERE catalog.relnamespace = 'pg_catalog'::regnamespace
+           AND catalog.relname IN ('pg_ts_parser', 'pg_ts_template')
+           AND attribute.attnum > 0
+           AND NOT attribute.attisdropped
+           AND attribute.attname IN ('prsowner', 'tmplowner')
+         ORDER BY catalog.relname, attribute.attname
+        """
+    ).fetchall()
+    if parser_template_owners:
+        fail(
+            "pg_ts_parser or pg_ts_template unexpectedly has an owner column: "
+            f"{parser_template_owners}"
+        )
+
+
 def check_decode_d5(conn):
     decode_d5_role = conn.execute(
         """
@@ -1029,6 +1136,10 @@ def main():
         print("PASS sjv_decode_d5 is denied AES table, decode_queue and writes")
         require_isolated_d5_database(conn)
         conn.execute("RESET ROLE")
+        check_decode_d5_ownership_catalogs(conn)
+        reapply_decode_d5_migration(conn)
+        check_decode_d5(conn)
+        print("PASS sjv_decode_d5 ownership check uses existing catalog columns")
         conn.execute(
             "CREATE TABLE public.sjv_d5_foreign_grant_probe (id integer, note text)"
         )
