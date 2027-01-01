@@ -2,12 +2,14 @@
 
 The helper does not trust Image ID, identity path, mode or run binding
 from the launcher. It loads the mode evidence itself and records every
-created container.
+created container. The launcher authenticates the helper socket and the
+helper process credentials before sending a request.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import select
 import socket
@@ -38,9 +40,18 @@ from decode_launcher.errors import (
 from decode_launcher.identity import IdentityPolicy, is_image_id, load_mode_image_id
 from decode_launcher.peercred import require_peer
 from decode_launcher.policy import MODE_POLICIES, ModePolicy
-from decode_launcher.protocol import MAX_REQUEST_BYTES, encode_frame, read_frame
+from decode_launcher.protocol import (
+    MAX_REQUEST_BYTES,
+    encode_frame,
+    read_frame,
+    validate_jsonl,
+)
 from decode_launcher.safe_log import configure_logging, log_event
-from decode_launcher.sockets import prepare_unix_socket, verify_unix_socket
+from decode_launcher.sockets import (
+    prepare_unix_socket,
+    require_safe_directory,
+    verify_unix_socket,
+)
 
 HELPER_OPS = frozenset(
     (
@@ -94,8 +105,19 @@ class RunRecord:
 
 
 class HelperClient:
-    def __init__(self, socket_path, mode, timeout_s=HELPER_CONTROL_TIMEOUT_S):
+    def __init__(
+        self,
+        socket_path,
+        mode,
+        timeout_s=HELPER_CONTROL_TIMEOUT_S,
+        policy=None,
+    ):
         if mode not in ALLOWED_MODES:
+            raise LauncherError(PROTOCOL_INVALID)
+        self.policy = policy or MODE_POLICIES[mode]
+        if not isinstance(self.policy, ModePolicy) or self.policy.mode != mode:
+            raise LauncherError(PROTOCOL_INVALID)
+        if socket_path != self.policy.helper_socket:
             raise LauncherError(PROTOCOL_INVALID)
         self.socket_path = socket_path
         self.mode = mode
@@ -157,10 +179,9 @@ class HelperClient:
 
     def _call(self, payload, jsonl=None, expect_stdout=False, timeout_s=None):
         timeout_s = self.timeout_s if timeout_s is None else timeout_s
-        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        conn = None
         try:
-            conn.settimeout(timeout_s)
-            conn.connect(self.socket_path)
+            conn = self._connect(timeout_s)
             conn.sendall(encode_frame(json.dumps(payload, separators=(",", ":"))))
             if jsonl is not None:
                 conn.sendall(encode_frame(jsonl.encode("ascii")))
@@ -180,7 +201,37 @@ class HelperClient:
         except OSError:
             raise LauncherError(DOCKER_UNAVAILABLE) from None
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
+
+    def _connect(self, timeout_s):
+        directory = os.path.dirname(self.socket_path)
+        try:
+            require_safe_directory(
+                directory,
+                self.policy.helper_dir_uid,
+                self.policy.helper_dir_gid,
+                self.policy.helper_dir_mode,
+            )
+            verify_unix_socket(
+                self.socket_path,
+                self.policy.helper_socket_uid,
+                self.policy.helper_socket_gid,
+                self.policy.helper_socket_mode,
+            )
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                conn.settimeout(timeout_s)
+                conn.connect(self.socket_path)
+                require_peer(conn, self.policy.helper_uid, self.policy.helper_gid)
+                return conn
+            except Exception:
+                conn.close()
+                raise
+        except LauncherError:
+            raise LauncherError(DOCKER_UNAVAILABLE) from None
+        except OSError:
+            raise LauncherError(DOCKER_UNAVAILABLE) from None
 
 
 class HelperServer:
@@ -305,8 +356,21 @@ class HelperServer:
             jsonl = None
             if op == "run_decode":
                 jsonl = read_frame(
-                    conn, self.control_timeout_s, MAX_REQUEST_BYTES, reject_extra=False
+                    conn, self.control_timeout_s, MAX_REQUEST_BYTES, reject_extra=True
                 ).decode("ascii")
+                validate_jsonl(jsonl)
+            else:
+                conn.settimeout(0.2)
+                try:
+                    extra = conn.recv(1)
+                except TimeoutError:
+                    extra = b""
+                except OSError:
+                    extra = b""
+                finally:
+                    conn.settimeout(self.control_timeout_s)
+                if extra:
+                    raise LauncherError(PROTOCOL_INVALID)
                 record = self._require_run(
                     mode, payload["container_id"], payload["run_id"], peer_uid
                 )

@@ -4,13 +4,23 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
+import os
 import pathlib
+import socket
+import struct
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date
+from unittest.mock import patch
 
-from sjv_decode.decode import DecodeError, decode_raw_telegram
+from sjv_decode.decode import DecodeError, assemble_decode_result, decode_raw_telegram
+from sjv_decode.launcher_client import (
+    ProductionLauncherClient,
+    _isolated_launcher_client,
+)
 from sjv_decode.decoder import (
     DECODER_ARGV_TAIL,
     DECLARED_DECODER_IMAGE,
@@ -196,7 +206,7 @@ class DecodeInterfaceTest(unittest.TestCase):
     def test_production_path_rejects_unverified_decoder_before_lookup(self):
         conn = FakeConn()
         self.assertEqual(
-            _error_code(decode_raw_telegram, conn, 3082, MONTH, self._subprocess()),
+            _error_code(decode_raw_telegram, conn, 3082, MONTH),
             "decoder_unverified",
         )
         self.assertEqual([item[0] for item in conn.statements], ["SELECT current_user"])
@@ -210,8 +220,11 @@ class DecodeInterfaceTest(unittest.TestCase):
         parameters = inspect.signature(decode_raw_telegram).parameters
         self.assertEqual(
             tuple(parameters),
-            ("conn", "raw_telegram_id", "partition_month", "decoder"),
+            ("conn", "raw_telegram_id", "partition_month"),
         )
+        self.assertNotIn("decoder", parameters)
+        self.assertNotIn("socket", parameters)
+        self.assertNotIn("socket_path", parameters)
         self.assertNotIn("kek", parameters)
         self.assertNotIn("kek_path", parameters)
         source = (REPO_ROOT / "app/backend/sjv_decode/decode.py").read_text(encoding="utf-8")
@@ -323,15 +336,11 @@ class DecodeInterfaceTest(unittest.TestCase):
         self.assertEqual(result.declared_decoder_image, DECLARED_DECODER_IMAGE)
         conn = FakeConn()
         self.assertEqual(
-            _error_code(
-                decode_raw_telegram,
-                conn,
-                3082,
-                MONTH,
-                LyingIdentityDecoder(),
-            ),
+            _error_code(decode_raw_telegram, conn, 3082, MONTH),
             "decoder_unverified",
         )
+        with self.assertRaises(TypeError):
+            decode_raw_telegram(conn, 3082, MONTH, LyingIdentityDecoder())
         self.assertFalse(
             any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
         )
@@ -339,9 +348,11 @@ class DecodeInterfaceTest(unittest.TestCase):
     def test_isolated_test_decoder_is_refused_on_production_path(self):
         conn = FakeConn()
         self.assertEqual(
-            _error_code(decode_raw_telegram, conn, 3082, MONTH, self._decoder()),
+            _error_code(decode_raw_telegram, conn, 3082, MONTH),
             "decoder_unverified",
         )
+        with self.assertRaises(TypeError):
+            decode_raw_telegram(conn, 3082, MONTH, self._decoder())
         self.assertFalse(self.stdin_path.exists())
 
     def test_stdin_jsonl_and_no_key_in_arguments(self):
@@ -403,7 +414,7 @@ class DecodeInterfaceTest(unittest.TestCase):
     def test_wrong_database_role_is_rejected(self):
         conn = FakeConn(role="sjv_bootstrap")
         self.assertEqual(
-            _error_code(decode_raw_telegram, conn, 3082, MONTH, self._decoder()),
+            _error_code(decode_raw_telegram, conn, 3082, MONTH),
             "permission_denied",
         )
         self.assertFalse(
@@ -501,6 +512,547 @@ class DecodeInterfaceTest(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertNotIn("build_decode_request", init_source)
+        self.assertFalse(hasattr(sjv_decode, "ProductionLauncherClient"))
+        self.assertFalse(hasattr(sjv_decode, "_isolated_launcher_client"))
+        self.assertNotIn("ProductionLauncherClient", sjv_decode.__all__)
+
+
+TEST_IMAGE_ID = "sha256:" + ("ab" * 32)
+OTHER_IMAGE_ID = "sha256:" + ("cd" * 32)
+_LENGTH = struct.Struct(">I")
+
+
+class FakeLauncherServer:
+    """IPC-only fake launcher. Its identity cannot satisfy production checks."""
+
+    def __init__(self, directory, pin_path, image_id, mode="ok", stdout=None):
+        self.directory = pathlib.Path(directory)
+        self.directory.chmod(0o750)
+        self.socket_path = str(self.directory / "launcher.sock")
+        self.pin_path = pin_path
+        self.image_id = image_id
+        self.mode = mode
+        self.stdout = stdout or json.dumps(
+            {"_": "telegram", "driver": "sontex868", "id": SONTEX_ID},
+            separators=(",", ":"),
+        )
+        self.requests = []
+        self._stop = threading.Event()
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(self.socket_path)
+        os.chmod(self.socket_path, 0o660)
+        self._server.listen(8)
+        self._server.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self._server.close()
+        try:
+            os.unlink(self.socket_path)
+        except OSError:
+            pass
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _addr = self._server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                self._handle(conn)
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def _handle(self, conn):
+        conn.settimeout(1)
+        try:
+            header = _recv_exact(conn, 4)
+        except (OSError, TimeoutError, ConnectionError):
+            return
+        if header is None:
+            return
+        (length,) = _LENGTH.unpack(header)
+        body = _recv_exact(conn, length)
+        if body is None:
+            return
+        self.requests.append(body)
+        try:
+            request = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            request = {}
+        request_id = request.get("request_id") if isinstance(request, dict) else ""
+        is_preflight = (
+            isinstance(request, dict)
+            and request.get("op") == "preflight"
+            and "jsonl" not in request
+            and "telegram" not in request
+            and "key" not in request
+        )
+        if is_preflight:
+            identity = (
+                OTHER_IMAGE_ID if self.mode == "mismatch_preflight" else self.image_id
+            )
+            response = {
+                "protocol": "sjv-decode/1",
+                "request_id": request_id or "",
+                "status": "ok",
+                "code": "ok",
+                "verified_image_identity": identity,
+            }
+            raw = json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode(
+                "utf-8"
+            )
+            conn.sendall(_LENGTH.pack(len(raw)) + raw)
+            return
+        if self.mode == "timeout":
+            self._stop.wait(30)
+            return
+        if self.mode == "drop":
+            return
+        if self.mode == "bad_framing":
+            conn.sendall(b"ab")
+            return
+        if self.mode == "bad_json":
+            payload = b"{not-json"
+            conn.sendall(_LENGTH.pack(len(payload)) + payload)
+            return
+        if self.mode == "oversized":
+            conn.sendall(_LENGTH.pack(65537) + b"{}")
+            return
+        identity = OTHER_IMAGE_ID if self.mode == "mismatch_image" else self.image_id
+        response = {
+            "protocol": "sjv-decode/1",
+            "request_id": request_id or "",
+            "status": "ok",
+            "code": "ok",
+            "verified_image_identity": identity,
+            "decoder_returncode": 0,
+            "decoder_stdout": self.stdout,
+        }
+        raw = json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        conn.sendall(_LENGTH.pack(len(raw)) + raw)
+
+
+def _recv_exact(conn, size):
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = conn.recv(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _write_pin(directory, image_id, mode=0o640):
+    directory = pathlib.Path(directory)
+    directory.chmod(0o750)
+    pin_path = directory / "wmbusmeters-approved-image"
+    pin_path.write_text(image_id + "\n", encoding="ascii")
+    os.chmod(pin_path, mode)
+    return str(pin_path)
+
+
+class LauncherClientTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.socket_dir = self.root / "decode"
+        self.pin_dir = self.root / "decode-pin"
+        self.socket_dir.mkdir()
+        self.socket_dir.chmod(0o750)
+        self.pin_dir.mkdir()
+        self.pin_dir.chmod(0o750)
+        self.pin_path = _write_pin(self.pin_dir, TEST_IMAGE_ID)
+        self.server = None
+        self.jsonl = _build_decode_request(TELEGRAM.hex(), METER_KEY, "sontex868")
+
+    def tearDown(self):
+        if self.server is not None:
+            self.server.close()
+
+    def _start_server(self, mode="ok", stdout=None, image_id=TEST_IMAGE_ID):
+        self.server = FakeLauncherServer(
+            self.socket_dir,
+            self.pin_path,
+            image_id,
+            mode=mode,
+            stdout=stdout,
+        )
+        return self.server
+
+    def _client(self, **overrides):
+        uid = os.getuid()
+        gid = os.getgid()
+        values = {
+            "socket_path": str(self.socket_dir / "launcher.sock"),
+            "pin_path": self.pin_path,
+            "launcher_uid": uid,
+            "launcher_gid": gid,
+            "socket_uid": uid,
+            "socket_gid": gid,
+            "pin_uid": uid,
+            "pin_gid": gid,
+        }
+        values.update(overrides)
+        return _isolated_launcher_client(**values)
+
+    def test_missing_production_socket_is_unverified_before_lookup(self):
+        conn = FakeConn()
+        self.assertEqual(
+            _error_code(decode_raw_telegram, conn, 3082, MONTH),
+            "decoder_unverified",
+        )
+        self.assertEqual([item[0] for item in conn.statements], ["SELECT current_user"])
+        self.assertFalse(
+            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+        )
+        self.assertFalse(
+            any("FROM public.raw_telegrams" in item[0] for item in conn.statements)
+        )
+
+    def test_fake_launcher_cannot_satisfy_production_verification(self):
+        self._start_server()
+        conn = FakeConn()
+        self.assertEqual(
+            _error_code(ProductionLauncherClient().verify_ready),
+            "decoder_unverified",
+        )
+        self.assertEqual(
+            _error_code(decode_raw_telegram, conn, 3082, MONTH),
+            "decoder_unverified",
+        )
+        self.assertFalse(
+            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+        )
+        with self.assertRaises(DecodeError) as raised:
+            _isolated_launcher_client(
+                socket_path="/docker-data/infrastructure-sjv/decode/launcher.sock",
+                pin_path=self.pin_path,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                pin_uid=os.getuid(),
+                pin_gid=os.getgid(),
+            )
+        self.assertEqual(raised.exception.code, "decoder_unverified")
+        with self.assertRaises(DecodeError) as raised:
+            _isolated_launcher_client(
+                socket_path=str(self.socket_dir / "launcher.sock"),
+                pin_path=self.pin_path,
+                launcher_uid=11001,
+                launcher_gid=11001,
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                pin_uid=os.getuid(),
+                pin_gid=os.getgid(),
+            )
+        self.assertEqual(raised.exception.code, "decoder_unverified")
+
+    def test_missing_socket_is_refused(self):
+        client = self._client()
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+
+    def test_wrong_server_uid_is_refused(self):
+        self._start_server()
+        client = self._client(launcher_uid=os.getuid() + 1)
+        self.assertEqual(_error_code(client.verify_ready), "client_unauthorized")
+
+    def test_wrong_socket_path_is_refused(self):
+        regular = self.socket_dir / "not-a-socket"
+        regular.write_text("nope", encoding="utf-8")
+        client = self._client(socket_path=str(regular))
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        source = (REPO_ROOT / "app/backend/sjv_decode/launcher_client.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("PRODUCTION_POLICY", source)
+        self.assertNotIn("OFFLINE_POLICY", source)
+        self.assertNotIn("decode-offline", source)
+
+    def test_missing_pin_is_refused(self):
+        self._start_server()
+        missing = str(self.pin_dir / "missing-pin")
+        client = self._client(pin_path=missing)
+        self.assertEqual(_error_code(client.verify_ready), "image_identity_unapproved")
+
+    def test_invalid_pin_is_refused(self):
+        self._start_server()
+        bad = _write_pin(self.pin_dir, "not-an-image-id")
+        client = self._client(pin_path=bad)
+        self.assertEqual(_error_code(client.verify_ready), "image_identity_unapproved")
+        _write_pin(self.pin_dir, TEST_IMAGE_ID, mode=0o644)
+        client = self._client()
+        self.assertEqual(_error_code(client.verify_ready), "image_identity_unapproved")
+
+    def test_image_identity_mismatch_is_refused(self):
+        self._start_server(mode="mismatch_image")
+        client = self._client()
+        verified = client.verify_ready()
+        self.assertEqual(verified.image_id, TEST_IMAGE_ID)
+        self.assertEqual(
+            _error_code(client.decode, self.jsonl, verified),
+            "image_identity_mismatch",
+        )
+
+    def test_preflight_identity_mismatch_is_refused_before_key_handoff(self):
+        server = self._start_server(mode="mismatch_preflight")
+        client = self._client()
+        self.assertEqual(_error_code(client.verify_ready), "image_identity_mismatch")
+        self.assertTrue(server.requests)
+        preflight = json.loads(server.requests[0].decode("utf-8"))
+        self.assertEqual(preflight.get("op"), "preflight")
+        self.assertNotIn("jsonl", preflight)
+        self.assertNotIn("telegram", preflight)
+        self.assertNotIn("key", preflight)
+        self.assertNotIn(METER_KEY.hex().upper(), server.requests[0].decode("utf-8"))
+        self.assertEqual(len(server.requests), 1)
+
+    def test_bad_framing_and_json_are_refused(self):
+        self._start_server(mode="bad_framing")
+        client = self._client()
+        verified = client.verify_ready()
+        self.assertEqual(
+            _error_code(client.decode, self.jsonl, verified),
+            "connection_lost",
+        )
+        self.server.close()
+        self.server = None
+        self._start_server(mode="bad_json")
+        client = self._client()
+        verified = client.verify_ready()
+        self.assertEqual(
+            _error_code(client.decode, self.jsonl, verified),
+            "protocol_invalid",
+        )
+
+    def test_request_and_response_limits_are_enforced(self):
+        self._start_server()
+        client = self._client()
+        verified = client.verify_ready()
+        huge = self.jsonl + ("A" * 5000)
+        self.assertEqual(_error_code(client.decode, huge, verified), "request_too_large")
+        self.server.close()
+        self.server = None
+        self._start_server(mode="oversized")
+        client = self._client()
+        verified = client.verify_ready()
+        self.assertEqual(
+            _error_code(client.decode, self.jsonl, verified),
+            "decoder_output_too_large",
+        )
+
+    def test_timeout_and_connection_loss_are_refused(self):
+        self._start_server(mode="timeout")
+        client = self._client(decode_timeout_s=0.2, response_timeout_s=0.2)
+        verified = client.verify_ready()
+        self.assertEqual(
+            _error_code(client.decode, self.jsonl, verified),
+            "decoder_timeout",
+        )
+        self.server.close()
+        self.server = None
+        self._start_server(mode="drop")
+        client = self._client()
+        verified = client.verify_ready()
+        self.assertEqual(
+            _error_code(client.decode, self.jsonl, verified),
+            "connection_lost",
+        )
+
+    def test_isolated_fake_launcher_round_trip(self):
+        server = self._start_server()
+        client = self._client()
+        verified = client.verify_ready()
+        returncode, stdout, decoded = client.decode(self.jsonl, verified)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(verified.image_id, TEST_IMAGE_ID)
+        self.assertEqual(decoded.image_id, TEST_IMAGE_ID)
+        payload = json.loads(stdout)
+        self.assertEqual(payload["driver"], "sontex868")
+        self.assertEqual(payload["id"], SONTEX_ID)
+        self.assertGreaterEqual(len(server.requests), 2)
+        preflight = json.loads(server.requests[0].decode("utf-8"))
+        self.assertEqual(preflight["protocol"], "sjv-decode/1")
+        self.assertEqual(set(preflight), {"protocol", "request_id", "op"})
+        self.assertEqual(preflight["op"], "preflight")
+        self.assertNotIn("jsonl", preflight)
+        self.assertNotIn("telegram", preflight)
+        self.assertNotIn("key", preflight)
+        request = json.loads(server.requests[1].decode("utf-8"))
+        self.assertEqual(request["protocol"], "sjv-decode/1")
+        self.assertEqual(set(request), {"protocol", "request_id", "jsonl"})
+        self.assertNotIn("image", request)
+        self.assertNotIn("image_id", request)
+        jsonl = json.loads(request["jsonl"])
+        self.assertEqual(jsonl["format"], "wmbus")
+        self.assertEqual(jsonl["_"], "decode")
+        self.assertEqual(set(jsonl), {"_", "telegram", "key", "driver", "format"})
+
+    def test_assemble_decode_result_cannot_authorize_identity(self):
+        meter = {"driver": "sontex868", "wmbus_id": SONTEX_ID}
+        payload = {"driver": "sontex868", "id": SONTEX_ID}
+        result = assemble_decode_result(
+            raw_telegram_id=3082,
+            partition_month=MONTH,
+            meter_id=75,
+            meter=meter,
+            family="sontex",
+            decoder=LyingIdentityDecoder(),
+            payload=payload,
+            warning=None,
+            complete=True,
+        )
+        self.assertFalse(result.decoder_identity_verified)
+        self.assertIsNone(result.verified_decoder_image)
+        self.assertIsNone(result.verified_decoder_version)
+        self.assertFalse(result.eligible_for_storage)
+        parameters = inspect.signature(assemble_decode_result).parameters
+        self.assertNotIn("production_authorized", parameters)
+        self.assertNotIn("verified_image_identity", parameters)
+        with self.assertRaises(TypeError):
+            assemble_decode_result(
+                raw_telegram_id=3082,
+                partition_month=MONTH,
+                meter_id=75,
+                meter=meter,
+                family="sontex",
+                decoder=None,
+                payload=payload,
+                warning=None,
+                complete=True,
+                production_authorized=True,
+                verified_image_identity=TEST_IMAGE_ID,
+            )
+        warning = assemble_decode_result(
+            raw_telegram_id=3082,
+            partition_month=MONTH,
+            meter_id=75,
+            meter=meter,
+            family="sontex",
+            decoder=None,
+            payload=payload,
+            warning="telegram only partially decoded (78 of 101 bytes)",
+            complete=False,
+        )
+        self.assertFalse(warning.complete)
+        self.assertFalse(warning.eligible_for_storage)
+
+    def test_mocked_client_cannot_authorize_production_result(self):
+        class ClaimedClient:
+            def verify_ready(self):
+                return TEST_IMAGE_ID
+
+            def decode(self, jsonl_line, expected_image_id):
+                return 0, "{}", expected_image_id
+
+        conn = FakeConn()
+        with patch("sjv_decode.decode.ProductionLauncherClient", return_value=ClaimedClient()):
+            with patch("sjv_decode.decode.lookup_meter_aes_key_enc") as lookup:
+                with patch("sjv_decode.decode.load_kek") as load_kek:
+                    self.assertEqual(
+                        _error_code(decode_raw_telegram, conn, 3082, MONTH),
+                        "decoder_unverified",
+                    )
+                    lookup.assert_not_called()
+                    load_kek.assert_not_called()
+        self.assertFalse(
+            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+        )
+
+    def test_preflight_failure_does_not_lookup_aes_or_load_kek(self):
+        conn = FakeConn(envelope=(9, b"wrapped", None, None))
+        with patch("sjv_decode.decode.lookup_meter_aes_key_enc") as lookup:
+            with patch("sjv_decode.decode.load_kek") as load_kek:
+                with patch("sjv_decode.decode._build_decode_request") as build:
+                    self.assertEqual(
+                        _error_code(decode_raw_telegram, conn, 3082, MONTH),
+                        "decoder_unverified",
+                    )
+                    lookup.assert_not_called()
+                    load_kek.assert_not_called()
+                    build.assert_not_called()
+        with patch(
+            "sjv_decode.decode.ProductionLauncherClient.verify_ready",
+            side_effect=DecodeError("image_identity_mismatch"),
+        ):
+            with patch("sjv_decode.decode.lookup_meter_aes_key_enc") as lookup:
+                with patch("sjv_decode.decode.load_kek") as load_kek:
+                    with patch("sjv_decode.decode._build_decode_request") as build:
+                        self.assertEqual(
+                            _error_code(decode_raw_telegram, conn, 3082, MONTH),
+                            "decoder_unverified",
+                        )
+                        lookup.assert_not_called()
+                        load_kek.assert_not_called()
+                        build.assert_not_called()
+        self.assertEqual([item[0] for item in conn.statements], ["SELECT current_user", "SELECT current_user"])
+
+    def test_launcher_refusal_does_not_lookup_aes_or_leak_key(self):
+        conn = FakeConn(envelope=(9, b"wrapped", None, None))
+        log = []
+
+        class ListHandler(logging.Handler):
+            def emit(self, record):
+                log.append(record.getMessage())
+
+        handler = ListHandler()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        self.addCleanup(root.removeHandler, handler)
+        code = _error_code(decode_raw_telegram, conn, 3082, MONTH)
+        self.assertEqual(code, "decoder_unverified")
+        self.assertFalse(
+            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+        )
+        blob = "\n".join(log)
+        self.assertNotIn(METER_KEY.hex(), blob)
+        self.assertNotIn(METER_KEY.hex().upper(), blob)
+        self.assertNotIn(self.jsonl, blob)
+
+    def test_key_never_appears_in_client_errors(self):
+        self._start_server(mode="bad_json")
+        client = self._client()
+        verified = client.verify_ready()
+        try:
+            client.decode(self.jsonl, verified)
+        except DecodeError as exc:
+            text = str(exc)
+            self.assertNotIn(METER_KEY.hex(), text)
+            self.assertNotIn(METER_KEY.hex().upper(), text)
+            self.assertNotIn(self.jsonl, text)
+        else:
+            self.fail("expected DecodeError")
+        source = (REPO_ROOT / "app/backend/sjv_decode/launcher_client.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("logging", source)
+        self.assertNotIn("docker.sock", source)
+        self.assertNotIn("docker run", source)
+        self.assertNotIn("stderr", source)
+        isolated = (REPO_ROOT / "app/backend/tests/sjv_decode_isolated.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("load_kek", isolated)
+        self.assertNotIn("ProductionLauncherClient", isolated)
+        self.assertNotIn("lookup_meter_aes_key_enc", isolated)
+
+    def test_production_client_constructor_takes_no_socket(self):
+        parameters = inspect.signature(ProductionLauncherClient.__init__).parameters
+        self.assertEqual(tuple(parameters), ("self",))
+        with self.assertRaises(TypeError):
+            ProductionLauncherClient(socket_path="/tmp/other.sock")
 
 
 if __name__ == "__main__":

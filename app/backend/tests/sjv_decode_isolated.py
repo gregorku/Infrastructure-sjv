@@ -114,7 +114,6 @@ def decode_isolated_test(sample, decoder):
             payload=payload,
             warning=warning,
             complete=complete,
-            production_authorized=False,
         )
     finally:
         wipe_meter_key(meter_key)

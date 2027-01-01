@@ -33,7 +33,11 @@ DEFAULT_PRODUCTION_HELPER_SOCKET = (
 DEFAULT_OFFLINE_HELPER_SOCKET = (
     "/docker-data/infrastructure-sjv/decode-helper/offline.sock"
 )
-DEFAULT_LOCK_FILE = "/docker-data/infrastructure-sjv/decode/concurrency.lock"
+DEFAULT_LOCK_DIR = "/docker-data/infrastructure-sjv/decode-lock"
+DEFAULT_LOCK_FILE = "/docker-data/infrastructure-sjv/decode-lock/concurrency.lock"
+LOCK_FILE_MODE = 0o660
+LOCK_DIR_MODE = 0o750
+LOCK_OWNER_UID = 0
 IDENTITY_FILE_MODE = 0o640
 IDENTITY_OWNER_UID = 0
 PIN_BASENAME = "wmbusmeters-approved-image"

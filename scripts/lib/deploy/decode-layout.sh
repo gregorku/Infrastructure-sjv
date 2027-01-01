@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# Host accounts, directories and the shared decode lock for D3.
+# Does not install systemd units, start services, write a pin or a candidate,
+# or call Docker. Existing accounts are never rewritten.
+
+readonly DECODE_CHECKOUT_APP="/incus-dir/git/Infrastructure-sjv/app"
+readonly DECODE_HOME_DIR="/nonexistent"
+
+readonly DECODE_LAUNCHER_USER="sjv-decode-launcher"
+readonly DECODE_OFFLINE_USER="sjv-decode-offline"
+readonly DECODE_WORKER_USER="sjv-decode-worker"
+readonly DECODE_D5_USER="sjv-decode-d5"
+readonly DECODE_PIN_GROUP="sjv-decode-pin"
+readonly DECODE_CANDIDATE_GROUP="sjv-decode-candidate"
+readonly DECODE_HELPER_GROUP="sjv-decode-helper"
+
+readonly DECODE_LAUNCHER_UID=11001
+readonly DECODE_OFFLINE_UID=11002
+readonly DECODE_WORKER_UID=11011
+readonly DECODE_D5_UID=11012
+readonly DECODE_PIN_GID=11021
+readonly DECODE_CANDIDATE_GID=11022
+readonly DECODE_HELPER_GID=11030
+
+DECODE_HELPER_DIR="${DATA_DIR}/decode-helper"
+DECODE_PRODUCTION_DIR="${DATA_DIR}/decode"
+DECODE_OFFLINE_DIR="${DATA_DIR}/decode-offline"
+DECODE_PIN_DIR="${DATA_DIR}/decode-pin"
+DECODE_CANDIDATE_DIR="${DATA_DIR}/decode-candidate"
+DECODE_LOCK_DIR="${DATA_DIR}/decode-lock"
+DECODE_LOCK_FILE="${DECODE_LOCK_DIR}/concurrency.lock"
+DECODE_PIN_FILE="${DECODE_PIN_DIR}/wmbusmeters-approved-image"
+DECODE_CANDIDATE_FILE="${DECODE_CANDIDATE_DIR}/wmbusmeters-candidate-image"
+
+decode_nologin_shell() {
+    if [[ -x /usr/sbin/nologin ]]; then
+        printf '%s\n' "/usr/sbin/nologin"
+        return 0
+    fi
+    if [[ -x /sbin/nologin ]]; then
+        printf '%s\n' "/sbin/nologin"
+        return 0
+    fi
+    fail "A nologin shell is required at /usr/sbin/nologin or /sbin/nologin."
+}
+
+decode_user_groups() {
+    local user="$1"
+    id -nG "${user}"
+}
+
+decode_has_group() {
+    local user="$1" group="$2" item
+    for item in $(decode_user_groups "${user}"); do
+        [[ "${item}" == "${group}" ]] && return 0
+    done
+    return 1
+}
+
+decode_refuse_docker_group() {
+    local user="$1"
+    if getent group docker >/dev/null 2>&1 && decode_has_group "${user}" docker; then
+        fail "${user} is a member of group docker. Decode accounts must stay outside docker."
+    fi
+}
+
+decode_group_gid() {
+    getent group "$1" | awk -F: '{print $3}'
+}
+
+decode_user_field() {
+    local user="$1" field="$2"
+    getent passwd "${user}" | awk -F: -v field="${field}" '{print $field}'
+}
+
+# Refuse before any mutation when a reserved name or numeric ID is already used
+# by a different account or group.
+decode_preflight_group() {
+    local name="$1" gid="$2" existing_gid existing_name
+    if getent group "${name}" >/dev/null 2>&1; then
+        existing_gid="$(decode_group_gid "${name}")"
+        [[ "${existing_gid}" == "${gid}" ]] \
+            || fail "Group ${name} exists with GID ${existing_gid}, expected ${gid}."
+    fi
+    existing_name="$(getent group "${gid}" | awk -F: '{print $1}')"
+    if [[ -n "${existing_name}" && "${existing_name}" != "${name}" ]]; then
+        fail "GID ${gid} already belongs to group ${existing_name}."
+    fi
+}
+
+decode_preflight_user() {
+    local name="$1" uid="$2" gid="$3" shell="$4"
+    local existing_uid existing_gid existing_shell existing_home existing_name
+    if getent passwd "${name}" >/dev/null 2>&1; then
+        existing_uid="$(decode_user_field "${name}" 3)"
+        existing_gid="$(decode_user_field "${name}" 4)"
+        existing_shell="$(decode_user_field "${name}" 7)"
+        existing_home="$(decode_user_field "${name}" 6)"
+        [[ "${existing_uid}" == "${uid}" ]] \
+            || fail "User ${name} exists with UID ${existing_uid}, expected ${uid}."
+        [[ "${existing_gid}" == "${gid}" ]] \
+            || fail "User ${name} exists with GID ${existing_gid}, expected ${gid}."
+        [[ "${existing_shell}" == "${shell}" ]] \
+            || fail "User ${name} exists with shell ${existing_shell}, expected ${shell}."
+        [[ "${existing_home}" == "${DECODE_HOME_DIR}" ]] \
+            || fail "User ${name} exists with home ${existing_home}, expected ${DECODE_HOME_DIR}."
+        decode_refuse_docker_group "${name}"
+    fi
+    existing_name="$(getent passwd "${uid}" | awk -F: '{print $1}')"
+    if [[ -n "${existing_name}" && "${existing_name}" != "${name}" ]]; then
+        fail "UID ${uid} already belongs to user ${existing_name}."
+    fi
+}
+
+decode_preflight_identities() {
+    local shell
+    shell="$(decode_nologin_shell)"
+    print_section "Reserved decode identities"
+    decode_preflight_group "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}"
+    decode_preflight_group "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}"
+    decode_preflight_group "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}"
+    decode_preflight_group "${DECODE_D5_USER}" "${DECODE_D5_UID}"
+    decode_preflight_group "${DECODE_PIN_GROUP}" "${DECODE_PIN_GID}"
+    decode_preflight_group "${DECODE_CANDIDATE_GROUP}" "${DECODE_CANDIDATE_GID}"
+    decode_preflight_group "${DECODE_HELPER_GROUP}" "${DECODE_HELPER_GID}"
+    decode_preflight_user "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}" "${DECODE_LAUNCHER_UID}" "${shell}"
+    decode_preflight_user "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}" "${DECODE_OFFLINE_UID}" "${shell}"
+    decode_preflight_user "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}" "${DECODE_WORKER_UID}" "${shell}"
+    decode_preflight_user "${DECODE_D5_USER}" "${DECODE_D5_UID}" "${DECODE_D5_UID}" "${shell}"
+    ok "Reserved UID and GID values are available or already match."
+}
+
+decode_ensure_group() {
+    local name="$1" gid="$2"
+    if getent group "${name}" >/dev/null 2>&1; then
+        info "Group ${name} already exists with GID ${gid}."
+        return 0
+    fi
+    groupadd --system --gid "${gid}" "${name}"
+    info "Created group ${name} (${gid})."
+}
+
+decode_ensure_user() {
+    local name="$1" uid="$2" gid="$3" comment="$4" shell
+    shell="$(decode_nologin_shell)"
+    if getent passwd "${name}" >/dev/null 2>&1; then
+        passwd -l "${name}" >/dev/null
+        info "User ${name} already exists with UID ${uid}."
+        return 0
+    fi
+    useradd --system \
+        --uid "${uid}" \
+        --gid "${gid}" \
+        --home-dir "${DECODE_HOME_DIR}" \
+        --no-create-home \
+        --shell "${shell}" \
+        --comment "${comment}" \
+        "${name}"
+    passwd -l "${name}" >/dev/null
+    info "Created system user ${name} (${uid}:${gid})."
+}
+
+decode_ensure_membership() {
+    local user="$1"
+    shift
+    local group
+    for group in "$@"; do
+        if decode_has_group "${user}" "${group}"; then
+            continue
+        fi
+        usermod -a -G "${group}" "${user}"
+        info "Added ${user} to group ${group}."
+    done
+    decode_refuse_docker_group "${user}"
+}
+
+decode_assert_allowed_groups() {
+    local user="$1"
+    shift
+    local item allowed
+    for item in $(decode_user_groups "${user}"); do
+        allowed=0
+        if [[ "${item}" == "${user}" ]]; then
+            allowed=1
+        fi
+        for group in "$@"; do
+            [[ "${item}" == "${group}" ]] && allowed=1
+        done
+        [[ "${allowed}" -eq 1 ]] || fail "${user} has unexpected group ${item}."
+    done
+}
+
+decode_prepare_accounts() {
+    local shell
+    shell="$(decode_nologin_shell)"
+    print_section "Decode accounts and groups"
+    decode_ensure_group "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}"
+    decode_ensure_group "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}"
+    decode_ensure_group "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}"
+    decode_ensure_group "${DECODE_D5_USER}" "${DECODE_D5_UID}"
+    decode_ensure_group "${DECODE_PIN_GROUP}" "${DECODE_PIN_GID}"
+    decode_ensure_group "${DECODE_CANDIDATE_GROUP}" "${DECODE_CANDIDATE_GID}"
+    decode_ensure_group "${DECODE_HELPER_GROUP}" "${DECODE_HELPER_GID}"
+    decode_ensure_user "${DECODE_LAUNCHER_USER}" "${DECODE_LAUNCHER_UID}" "${DECODE_LAUNCHER_UID}" "SJV decode launcher"
+    decode_ensure_user "${DECODE_OFFLINE_USER}" "${DECODE_OFFLINE_UID}" "${DECODE_OFFLINE_UID}" "SJV offline decode launcher"
+    decode_ensure_user "${DECODE_WORKER_USER}" "${DECODE_WORKER_UID}" "${DECODE_WORKER_UID}" "SJV decode worker client"
+    decode_ensure_user "${DECODE_D5_USER}" "${DECODE_D5_UID}" "${DECODE_D5_UID}" "SJV D5 decode client"
+    decode_ensure_membership "${DECODE_LAUNCHER_USER}" "${DECODE_PIN_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_WORKER_USER}"
+    decode_ensure_membership "${DECODE_OFFLINE_USER}" "${DECODE_CANDIDATE_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_D5_USER}"
+    decode_ensure_membership "${DECODE_WORKER_USER}" "${DECODE_PIN_GROUP}"
+    decode_ensure_membership "${DECODE_D5_USER}" "${DECODE_CANDIDATE_GROUP}"
+    decode_assert_allowed_groups "${DECODE_LAUNCHER_USER}" "${DECODE_PIN_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_WORKER_USER}"
+    decode_assert_allowed_groups "${DECODE_OFFLINE_USER}" "${DECODE_CANDIDATE_GROUP}" "${DECODE_HELPER_GROUP}" "${DECODE_D5_USER}"
+    decode_assert_allowed_groups "${DECODE_WORKER_USER}" "${DECODE_PIN_GROUP}"
+    decode_assert_allowed_groups "${DECODE_D5_USER}" "${DECODE_CANDIDATE_GROUP}"
+    [[ "$(decode_user_field "${DECODE_LAUNCHER_USER}" 7)" == "${shell}" ]] \
+        || fail "${DECODE_LAUNCHER_USER} shell changed during installation."
+    ok "Decode accounts and groups are in place."
+}
+
+decode_ensure_owned_dir() {
+    local path="$1" owner="$2" group="$3" mode="$4"
+    local current_owner current_group current_mode
+    [[ "${path}" == /* && "${path}" != "/" && "${path}" != *..* ]] || fail "Unsafe directory path: ${path}"
+    [[ ! -L "${path}" ]] || fail "${path} is a symlink. Refusing to use it."
+    if [[ ! -e "${path}" ]]; then
+        install -d -m "${mode}" -o "${owner}" -g "${group}" "${path}"
+        info "Created ${path} (${owner}:${group} mode ${mode})."
+        return 0
+    fi
+    [[ -d "${path}" ]] || fail "${path} exists and is not a directory."
+    [[ "$(cd -- "${path}" && pwd -P)" == "${path}" ]] || fail "${path} is not a canonical path."
+    current_owner="$(file_owner "${path}")"
+    current_group="$(stat -c '%g' "${path}")"
+    current_mode="$(file_mode "${path}")"
+    [[ "${current_owner}" == "${owner}" ]] \
+        || fail "${path} is owned by uid ${current_owner}, expected ${owner}."
+    [[ "${current_group}" == "${group}" ]] \
+        || fail "${path} has group ${current_group}, expected ${group}."
+    if [[ "${current_mode}" != "${mode}" ]]; then
+        if (( (8#${current_mode} & ~8#${mode}) != 0 )); then
+            chmod "${mode}" "${path}"
+            warn "${path} had mode ${current_mode}. Tightened to ${mode}."
+        else
+            chmod "${mode}" "${path}"
+            info "Mode of ${path} set to ${mode}."
+        fi
+    fi
+}
+
+decode_prepare_directories() {
+    print_section "Decode directories"
+    decode_ensure_owned_dir "${DECODE_HELPER_DIR}" 0 "${DECODE_HELPER_GID}" 750
+    decode_ensure_owned_dir "${DECODE_PRODUCTION_DIR}" "${DECODE_LAUNCHER_UID}" "${DECODE_WORKER_UID}" 750
+    decode_ensure_owned_dir "${DECODE_OFFLINE_DIR}" "${DECODE_OFFLINE_UID}" "${DECODE_D5_UID}" 750
+    decode_ensure_owned_dir "${DECODE_PIN_DIR}" 0 "${DECODE_PIN_GID}" 750
+    decode_ensure_owned_dir "${DECODE_CANDIDATE_DIR}" 0 "${DECODE_CANDIDATE_GID}" 750
+    decode_ensure_owned_dir "${DECODE_LOCK_DIR}" 0 "${DECODE_HELPER_GID}" 750
+    if path_present "${DECODE_PIN_FILE}"; then
+        info "Production pin file already exists and was not changed."
+    else
+        info "Production pin file was not created. Production decode stays fail-closed."
+    fi
+    if path_present "${DECODE_CANDIDATE_FILE}"; then
+        info "Candidate image file already exists and was not changed."
+    else
+        info "Candidate image file was not created. D2 writes it later."
+    fi
+    ok "Decode directories are in place."
+}
+
+decode_verify_lock_file() {
+    local path="$1" owner group mode nlink
+    [[ ! -L "${path}" ]] || fail "${path} is a symlink. Refusing to replace it."
+    [[ -f "${path}" ]] || fail "${path} is not a regular file."
+    [[ "$(cd -- "$(dirname "${path}")" && pwd -P)/$(basename "${path}")" == "${path}" ]] \
+        || fail "${path} is not a canonical path."
+    owner="$(file_owner "${path}")"
+    group="$(stat -c '%g' "${path}")"
+    mode="$(file_mode "${path}")"
+    nlink="$(stat -c '%h' "${path}")"
+    [[ "${owner}" == "0" ]] || fail "${path} is owned by uid ${owner}, expected 0."
+    [[ "${group}" == "${DECODE_HELPER_GID}" ]] \
+        || fail "${path} has group ${group}, expected ${DECODE_HELPER_GID}."
+    [[ "${mode}" == "660" ]] || fail "${path} has mode ${mode}, expected 660."
+    [[ "${nlink}" == "1" ]] || fail "${path} has ${nlink} links, expected 1."
+}
+
+decode_prepare_lock() {
+    print_section "Shared decode lock"
+    if path_present "${DECODE_LOCK_FILE}"; then
+        decode_verify_lock_file "${DECODE_LOCK_FILE}"
+        info "Lock ${DECODE_LOCK_FILE} already matches root:${DECODE_HELPER_GID} mode 660."
+        return 0
+    fi
+    if ! (umask 117 && set -o noclobber && : > "${DECODE_LOCK_FILE}"); then
+        decode_verify_lock_file "${DECODE_LOCK_FILE}"
+        return 0
+    fi
+    chown "0:${DECODE_HELPER_GID}" "${DECODE_LOCK_FILE}"
+    chmod 660 "${DECODE_LOCK_FILE}"
+    decode_verify_lock_file "${DECODE_LOCK_FILE}"
+    info "Created ${DECODE_LOCK_FILE} (root:${DECODE_HELPER_GID} mode 660)."
+}
+
+decode_require_checkout() {
+    local app="${DECODE_CHECKOUT_APP}"
+    [[ -d "${app}" && ! -L "${app}" ]] \
+        || fail "Decode launcher sources are missing at ${app}."
+    [[ "$(cd -- "${app}" && pwd -P)" == "${app}" ]] \
+        || fail "${app} is not a canonical path."
+    [[ -f "${app}/decode_launcher/__main__.py" && ! -L "${app}/decode_launcher/__main__.py" ]] \
+        || fail "decode_launcher is missing under ${app}."
+    [[ -x /usr/bin/python3 ]] || fail "/usr/bin/python3 is required to run the decode units."
+}
+
+decode_layout_prepare() {
+    decode_preflight_identities
+    decode_prepare_accounts
+    decode_prepare_directories
+    decode_prepare_lock
+}

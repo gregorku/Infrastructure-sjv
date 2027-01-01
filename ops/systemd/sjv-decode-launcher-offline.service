@@ -1,0 +1,33 @@
+# Debian Incus container only. Not for the physical NixOS host.
+# This unit has no [Install] section. It must not be enabled for ordinary
+# production operation. Start it only for an explicit D5 validation run.
+[Unit]
+Description=Infrastructure-sjv offline decode launcher
+Documentation=file:///incus-dir/git/Infrastructure-sjv/docs/decode-launcher-helper.md
+After=sjv-decode-helper.service
+Requires=sjv-decode-helper.service
+
+[Service]
+Type=simple
+User=sjv-decode-offline
+Group=sjv-decode-offline
+SupplementaryGroups=sjv-decode-candidate sjv-decode-helper sjv-decode-d5
+WorkingDirectory=/incus-dir/git/Infrastructure-sjv/app
+Environment=PYTHONPATH=/incus-dir/git/Infrastructure-sjv/app
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m decode_launcher launcher --mode offline-validation
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/docker-data/infrastructure-sjv/decode-offline /docker-data/infrastructure-sjv/decode-lock /docker-data/infrastructure-sjv/decode-helper
+ReadOnlyPaths=/docker-data/infrastructure-sjv/decode-candidate
+InaccessiblePaths=/run/docker.sock /var/run/docker.sock
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0007

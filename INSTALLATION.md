@@ -589,7 +589,32 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | `scripts/check-mosquitto-dynsec.sh` | offline kontrola Dynsec JSON; `--expect-from-env` = usernames z `.env` | po init, před nebo bez brokeru | ano |
 | `scripts/reload.sh` | totéž co `deploy.sh` | místo dalšího `deploy.sh` | ano |
 | `scripts/rotate-traefik-logs.sh` | copytruncate `access.log` | ručně, dokud timer není nasazený | ano, prázdný soubor nerotuje |
+| `scripts/install-decode-host.sh` | účty, skupiny, adresáře a společný zámek decode launcheru | až po `init.sh`, v Debian Incus kontejneru SJV | ano, existující účty nepřepisuje; jednotky nespouští a pin nevytváří |
 | `scripts/test.sh` | vývojové testy | vývoj, před změnou; na VPS s Dockerem | ano, produkční stack nemění. Debian 13: `python3`, `shellcheck`; recovery/ACK sweep/meter-key potřebují Docker |
 | `scripts/shellcheck.sh` | ShellCheck skriptů | spolu s `test.sh`, nebo samostatně | ano, kód 3 doporučí `apt-get install shellcheck` |
 
 `upgrade.sh`, `restore.sh` a `maintenance.sh` v této tabulce nejsou, protože v `scripts/` nejsou. `scripts/backup.sh` vytváří jen lokální přípravu a denní Restic snapshot nespouští.
+
+## Hostitelský decode launcher
+
+Tento krok není součástí první instalace stacku a nespouští produkční dekódování. Patří jen do Debian Incus kontejneru SJV. Fyzický NixOS hostitel se jím nemění.
+
+`sudo ./scripts/install-decode-host.sh` vyžaduje root a existující `/docker-data/infrastructure-sjv`. Založí system účty bez hesla a bez přihlašovacího shellu:
+
+| Účet nebo skupina | UID/GID | Doplňkové skupiny |
+| --- | --- | --- |
+| `sjv-decode-launcher` | 11001:11001 | `sjv-decode-pin`, `sjv-decode-helper`, `sjv-decode-worker` |
+| `sjv-decode-offline` | 11002:11002 | `sjv-decode-candidate`, `sjv-decode-helper`, `sjv-decode-d5` |
+| `sjv-decode-worker` | 11011:11011 | `sjv-decode-pin` |
+| `sjv-decode-d5` | 11012:11012 | `sjv-decode-candidate` |
+| `sjv-decode-pin` | GID 11021 | — |
+| `sjv-decode-candidate` | GID 11022 | — |
+| `sjv-decode-helper` | GID 11030 | — |
+
+Adresáře: `decode-helper/` `root:11030` `750`, `decode/` `11001:11011` `750`, `decode-offline/` `11002:11012` `750`, `decode-pin/` `root:11021` `750`, `decode-candidate/` `root:11022` `750`, `decode-lock/` `root:11030` `750`. Soubor `decode-lock/concurrency.lock` je `root:11030` mód `0660`. Pin ani kandidátní Image ID skript nevytváří. `state/`, `secrets/` a Compose sítě nemění. Žádný účet nedává do skupiny `docker`.
+
+Jednotky jsou `ops/systemd/sjv-decode-helper.service`, `sjv-decode-launcher.service` a `sjv-decode-launcher-offline.service`. Instalační skript je nekopíruje a `systemctl` nevolá. Operátor je nainstaluje až po kontrole. Pořadí spuštění: helper, potom produkční launcher. Offline jednotka se v běžném provozu nespouští. Helper běží jako root a jako jediný otevírá Docker Engine socket. Launchery běží pod svými účty a k `docker.sock` přístup nemají.
+
+`ExecStart` používá `/incus-dir/git/Infrastructure-sjv/app`. `DEPLOY_ITEMS` `app/decode_launcher/` do stacku nekopíruje. Po změně kódu v checkoutu restartovat běžící jednotky. Po změně jednotky soubor znovu zkopírovat, `systemctl daemon-reload` a službu restartovat.
+
+Produkční pin zůstává prázdný, dokud neproběhne D2, D5 a samostatné schválení. Do té doby produkční launcher požadavek odmítne a produkční dekódování zůstane fail-closed.

@@ -29,6 +29,8 @@ OFFLINE_CLIENT_UID = 11012
 OFFLINE_CLIENT_GID = 11012
 PIN_GROUP_GID = 11021
 CANDIDATE_GROUP_GID = 11022
+HELPER_UID = 0
+HELPER_GID = 0
 HELPER_SOCKET_UID = 0
 HELPER_DIR_UID = 0
 HELPER_DIR_GID = 11030
@@ -55,6 +57,8 @@ class ModePolicy:
     launcher_socket_mode: int
     launcher_dir_mode: int
     helper_socket: str
+    helper_uid: int
+    helper_gid: int
     helper_socket_uid: int
     helper_socket_gid: int
     helper_socket_mode: int
@@ -80,6 +84,8 @@ PRODUCTION_POLICY = ModePolicy(
     launcher_socket_mode=SOCKET_MODE,
     launcher_dir_mode=SOCKET_DIR_MODE,
     helper_socket=DEFAULT_PRODUCTION_HELPER_SOCKET,
+    helper_uid=HELPER_UID,
+    helper_gid=HELPER_GID,
     helper_socket_uid=HELPER_SOCKET_UID,
     helper_socket_gid=PRODUCTION_LAUNCHER_GID,
     helper_socket_mode=SOCKET_MODE,
@@ -105,6 +111,8 @@ OFFLINE_POLICY = ModePolicy(
     launcher_socket_mode=SOCKET_MODE,
     launcher_dir_mode=SOCKET_DIR_MODE,
     helper_socket=DEFAULT_OFFLINE_HELPER_SOCKET,
+    helper_uid=HELPER_UID,
+    helper_gid=HELPER_GID,
     helper_socket_uid=HELPER_SOCKET_UID,
     helper_socket_gid=OFFLINE_LAUNCHER_GID,
     helper_socket_mode=SOCKET_MODE,

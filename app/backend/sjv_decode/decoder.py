@@ -56,9 +56,9 @@ UNVERIFIED_SUBPROCESS_IDENTITY = DecoderIdentity(
 def library_decoder_identity(decoder):
     """Return identity decided by this library, not by the caller.
 
-    Caller-supplied objects cannot mark a run as verified. No production
-    launcher currently verifies the pinned image, so the result stays
-    unverified.
+    Caller-supplied objects cannot mark a run as verified. Isolated and
+    subprocess runs stay unverified. Production verification belongs to
+    the library launcher client.
     """
     del decoder
     return UNVERIFIED_SUBPROCESS_IDENTITY
@@ -68,8 +68,8 @@ def production_decoder_is_verified(decoder):
     """True only for a library-verified pinned decoder.
 
     ``SubprocessDecoder`` and any caller-supplied object are unverified.
-    Verified launch of the pinned image is not implemented, so this
-    currently always returns False.
+    Production verification is performed by the library launcher client,
+    not by a decoder object.
     """
     del decoder
     return False

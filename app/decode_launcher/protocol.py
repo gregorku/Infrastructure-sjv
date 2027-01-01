@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+from dataclasses import dataclass
 
 from decode_launcher import PROTOCOL
 from decode_launcher.errors import (
@@ -21,10 +22,20 @@ MAX_RESPONSE_BYTES = 65536
 MAX_STDOUT_BYTES = 65536
 MAX_STDERR_BYTES = 8192
 REQUEST_FIELDS = frozenset(("protocol", "request_id", "jsonl"))
+PREFLIGHT_REQUEST_FIELDS = frozenset(("protocol", "request_id", "op"))
+OP_PREFLIGHT = "preflight"
+OP_DECODE = "decode"
 JSONL_FIELDS = frozenset(("_", "telegram", "key", "driver", "format"))
 ALLOWED_DRIVERS = frozenset(
     ("sontex868", "apator08", "apator162", "apator172", "apatorna1")
 )
+@dataclass(frozen=True)
+class ParsedRequest:
+    request_id: str
+    operation: str
+    jsonl: str | None
+
+
 _HEX = re.compile(r"^[0-9A-Fa-f]+$")
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _FORBIDDEN_REQUEST_FIELDS = frozenset(
@@ -106,19 +117,24 @@ def parse_request(body):
         raise LauncherError(PROTOCOL_INVALID)
     if _FORBIDDEN_REQUEST_FIELDS.intersection(payload):
         raise LauncherError(PROTOCOL_INVALID)
-    if set(payload) != REQUEST_FIELDS:
-        raise LauncherError(PROTOCOL_INVALID)
     protocol = payload.get("protocol")
     if protocol != PROTOCOL:
         raise LauncherError(PROTOCOL_UNSUPPORTED)
     request_id = payload.get("request_id")
     if not isinstance(request_id, str) or not _REQUEST_ID.fullmatch(request_id):
         raise LauncherError(PROTOCOL_INVALID)
+    fields = set(payload)
+    if fields == PREFLIGHT_REQUEST_FIELDS:
+        if payload.get("op") != OP_PREFLIGHT:
+            raise LauncherError(PROTOCOL_INVALID)
+        return ParsedRequest(request_id, OP_PREFLIGHT, None)
+    if fields != REQUEST_FIELDS:
+        raise LauncherError(PROTOCOL_INVALID)
     jsonl = payload.get("jsonl")
     if not isinstance(jsonl, str) or jsonl == "":
         raise LauncherError(PROTOCOL_INVALID)
     validate_jsonl(jsonl)
-    return request_id, jsonl
+    return ParsedRequest(request_id, OP_DECODE, jsonl)
 
 
 def validate_jsonl(jsonl):
@@ -146,6 +162,18 @@ def validate_jsonl(jsonl):
             raise LauncherError(PROTOCOL_INVALID)
 
 
+def _safe_request_id(request_id):
+    if isinstance(request_id, str):
+        return request_id
+    return ""
+
+
+def _safe_code(code):
+    if isinstance(code, str) and code != "":
+        return code
+    return PROTOCOL_INVALID
+
+
 def build_response(
     request_id,
     status,
@@ -156,30 +184,89 @@ def build_response(
 ):
     payload = {
         "protocol": PROTOCOL,
-        "request_id": request_id or "",
-        "status": status,
-        "code": code,
-        "decoder_returncode": decoder_returncode,
+        "request_id": _safe_request_id(request_id),
+        "status": status if isinstance(status, str) else "error",
+        "code": _safe_code(code),
+        "decoder_returncode": decoder_returncode
+        if isinstance(decoder_returncode, int) and not isinstance(decoder_returncode, bool)
+        else None,
     }
-    if verified_image_identity is not None:
+    if isinstance(verified_image_identity, str):
         payload["verified_image_identity"] = verified_image_identity
-    if status == "ok":
-        payload["decoder_stdout"] = decoder_stdout
-    body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    if payload["status"] == "ok":
+        if isinstance(decoder_stdout, str):
+            payload["decoder_stdout"] = decoder_stdout
+        else:
+            payload["status"] = "error"
+            payload["code"] = INVALID_DECODER_OUTPUT
+            payload.pop("decoder_stdout", None)
+    try:
+        body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode(
+            "utf-8"
+        )
+    except (TypeError, ValueError):
+        body = json.dumps(
+            {
+                "protocol": PROTOCOL,
+                "request_id": _safe_request_id(request_id),
+                "status": "error",
+                "code": PROTOCOL_INVALID,
+                "decoder_returncode": None,
+            },
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
     if len(body) > MAX_RESPONSE_BYTES:
         payload = {
             "protocol": PROTOCOL,
-            "request_id": request_id or "",
+            "request_id": _safe_request_id(request_id),
             "status": "error",
             "code": "decoder_output_too_large",
-            "decoder_returncode": decoder_returncode,
+            "decoder_returncode": payload.get("decoder_returncode"),
         }
-        if verified_image_identity is not None:
+        if isinstance(verified_image_identity, str):
             payload["verified_image_identity"] = verified_image_identity
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode(
             "utf-8"
         )
     return body
+
+
+def build_preflight_response(
+    request_id,
+    status,
+    code=None,
+    verified_image_identity=None,
+):
+    """Preflight reply. Never includes JSONL, stdout or a decoder return code."""
+    payload = {
+        "protocol": PROTOCOL,
+        "request_id": _safe_request_id(request_id),
+        "status": status if isinstance(status, str) else "error",
+    }
+    if payload["status"] == "ok" and isinstance(verified_image_identity, str):
+        payload["verified_image_identity"] = verified_image_identity
+    elif payload["status"] != "ok":
+        payload["status"] = "error"
+        payload["code"] = _safe_code(code)
+    else:
+        payload["status"] = "error"
+        payload["code"] = PROTOCOL_INVALID
+    try:
+        return json.dumps(payload, separators=(",", ":"), ensure_ascii=True).encode(
+            "utf-8"
+        )
+    except (TypeError, ValueError):
+        return json.dumps(
+            {
+                "protocol": PROTOCOL,
+                "request_id": "",
+                "status": "error",
+                "code": PROTOCOL_INVALID,
+            },
+            separators=(",", ":"),
+            ensure_ascii=True,
+        ).encode("utf-8")
 
 
 def inspect_decoder_stdout(stdout):

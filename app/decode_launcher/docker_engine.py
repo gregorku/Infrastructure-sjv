@@ -40,8 +40,70 @@ from decode_launcher.protocol import MAX_STDERR_BYTES, MAX_STDOUT_BYTES
 DOCKER_SOCK = "/var/run/docker.sock"
 _CONTAINER_ID = re.compile(r"^[0-9a-f]{12,64}$")
 _RUN_ID = re.compile(r"^[0-9a-f]{16}$")
+_IMAGE_INSPECT = re.compile(r"^/images/sha256:[0-9a-f]{64}/json$")
+_CONTAINER_INSPECT = re.compile(r"^/containers/[0-9a-f]{12,64}/json$")
+_CONTAINER_ATTACH = re.compile(
+    r"^/containers/[0-9a-f]{12,64}/attach\?stream=1&stdin=1&stdout=1&stderr=1$"
+)
+_CONTAINER_START = re.compile(r"^/containers/[0-9a-f]{12,64}/start$")
+_CONTAINER_WAIT = re.compile(r"^/containers/[0-9a-f]{12,64}/wait$")
+_CONTAINER_KILL = re.compile(r"^/containers/[0-9a-f]{12,64}/kill$")
+_CONTAINER_DELETE = re.compile(r"^/containers/[0-9a-f]{12,64}\?force=1$")
+_CONTAINER_CREATE = re.compile(
+    r"^/containers/create\?name=sjv-decode-(?:production|offline-validation)-[0-9a-f]{16}$"
+)
+_LIST_MODE_CONTAINERS = re.compile(r"^/containers/json\?all=1&filters=.+$")
 MIN_DECODE_TIMEOUT_S = 1
 MAX_DECODE_TIMEOUT_S = 30
+
+
+def require_allowed_engine_request(method, path):
+    """Refuse any Engine call outside the closed decode allowlist."""
+    if not isinstance(method, str) or not isinstance(path, str):
+        raise LauncherError(CONTAINER_CONFIG_REJECTED)
+    if method == "GET" and _IMAGE_INSPECT.fullmatch(path):
+        return
+    if method == "GET" and _CONTAINER_INSPECT.fullmatch(path):
+        return
+    if method == "GET" and _list_filters_are_mode_scoped(path):
+        return
+    if method == "POST" and _CONTAINER_CREATE.fullmatch(path):
+        return
+    if method == "POST" and _CONTAINER_ATTACH.fullmatch(path):
+        return
+    if method == "POST" and _CONTAINER_START.fullmatch(path):
+        return
+    if method == "POST" and _CONTAINER_WAIT.fullmatch(path):
+        return
+    if method == "POST" and _CONTAINER_KILL.fullmatch(path):
+        return
+    if method == "DELETE" and _CONTAINER_DELETE.fullmatch(path):
+        return
+    raise LauncherError(CONTAINER_CONFIG_REJECTED)
+
+
+def _list_filters_are_mode_scoped(path):
+    if not _LIST_MODE_CONTAINERS.fullmatch(path):
+        return False
+    from urllib.parse import parse_qs, urlparse
+
+    query = parse_qs(urlparse("http://localhost" + path).query, strict_parsing=True)
+    if set(query) != {"all", "filters"} or query["all"] != ["1"]:
+        return False
+    try:
+        filters = json.loads(query["filters"][0])
+    except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+        return False
+    if not isinstance(filters, dict) or set(filters) != {"label"}:
+        return False
+    labels = filters.get("label")
+    if not isinstance(labels, list) or len(labels) != 2:
+        return False
+    if labels[0] != f"{LAUNCHER_LABEL}=1":
+        return False
+    if labels[1] not in {f"{MODE_LABEL}={mode}" for mode in ALLOWED_MODES}:
+        return False
+    return True
 
 
 def require_decode_timeout(timeout_s):
@@ -79,7 +141,10 @@ class DockerEngine:
     def list_mode_containers(self, mode):
         self._require_mode(mode)
         filters = quote(
-            json.dumps({"label": [f"{LAUNCHER_LABEL}=1", f"{MODE_LABEL}={mode}"]}),
+            json.dumps(
+                {"label": [f"{LAUNCHER_LABEL}=1", f"{MODE_LABEL}={mode}"]},
+                separators=(",", ":"),
+            ),
             safe="",
         )
         payload = self._json("GET", f"/containers/json?all=1&filters={filters}")
@@ -220,12 +285,11 @@ class DockerEngine:
             return lock
 
     def _attach(self, container_id, timeout_s):
+        path = f"/containers/{container_id}/attach?stream=1&stdin=1&stdout=1&stderr=1"
+        require_allowed_engine_request("POST", path)
         conn = UnixHTTPConnection(self.sock_path, timeout_s)
         try:
-            conn.request(
-                "POST",
-                f"/containers/{container_id}/attach?stream=1&stdin=1&stdout=1&stderr=1",
-            )
+            conn.request("POST", path)
             response = conn.getresponse()
             if response.status not in (101, 200):
                 raise LauncherError(DOCKER_UNAVAILABLE)
@@ -251,6 +315,7 @@ class DockerEngine:
             raise LauncherError(DOCKER_UNAVAILABLE) from None
 
     def _request(self, method, path, body=None):
+        require_allowed_engine_request(method, path)
         conn = UnixHTTPConnection(self.sock_path, self.timeout_s)
         encoded = None
         headers = {}

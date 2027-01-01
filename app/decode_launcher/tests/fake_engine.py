@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 
 from decode_launcher.container import (
     EXPECTED_CMD,
@@ -94,6 +95,8 @@ class FakeEngine(EngineClient):
         self.killed = []
         self.stdin_payloads = []
         self.inspect_container_error = None
+        self.inspect_image_error = None
+        self.inspect_image_delay_s = 0
         self.container_mutator = None
         self.image_inspect_id = image_id
         self.image_user = "wmbusmeters"
@@ -120,6 +123,10 @@ class FakeEngine(EngineClient):
         ]
 
     def inspect_image(self, image_id):
+        if self.inspect_image_error is not None:
+            raise self.inspect_image_error
+        if self.inspect_image_delay_s:
+            time.sleep(self.inspect_image_delay_s)
         known = {self.image_id, self.image_inspect_id}
         extra = getattr(self, "extra_image_ids", ())
         known.update(extra)

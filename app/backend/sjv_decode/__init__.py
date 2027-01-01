@@ -1,11 +1,13 @@
 """Pass encrypted W-MBus telegrams to the pinned decoder.
 
 This package looks up and unwraps a meter AES key. Production decoding
-refuses to send that key to an unverified program. JSONL construction
-that includes an AES key is an internal detail of the decode layer and
-is not part of this public API. Isolated tests are not part of this
-production API. It does not dequeue ``decode_queue`` and it does not
-store decoded readings. The decode worker remains unimplemented.
+creates the launcher client itself and refuses to send that key until
+preflight verifies the production socket, launcher identity, pin and the
+image identity returned by the launcher. JSONL
+construction that includes an AES key is an internal detail of the
+decode layer and is not part of this public API. Isolated tests are not
+part of this production API. It does not dequeue ``decode_queue`` and it
+does not store decoded readings. The decode worker remains unimplemented.
 """
 
 from sjv_decode.decode import (

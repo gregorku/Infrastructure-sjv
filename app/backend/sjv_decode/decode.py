@@ -5,14 +5,13 @@ after use. Immutable ``bytes`` and ``str`` copies, including the JSONL
 line, cannot be reliably wiped. This module does not claim that every
 copy of the key is erased.
 
-``decode_raw_telegram`` is the production entry point. It loads the
-production KEK only through ``load_kek()``. It must not pass a decrypted
-AES key to an unverified program. Until a library-verified launch of the
-pinned image exists, that production path refuses with
-``decoder_unverified`` before AES envelope lookup and before decryption.
-This module does not provide a general helper that accepts an arbitrary
-AES key and an arbitrary decoder. Isolated tests live in the test tree
-and are not a production API.
+``decode_raw_telegram`` is the production entry point. It creates the
+launcher client itself, loads the production pin and KEK, and must not
+pass a decrypted AES key to an unverified program. Preflight of the
+launcher and of the image it actually verified happens before AES
+envelope lookup, before KEK load and before JSONL construction. JSONL
+construction that includes an AES key is an internal detail of this
+library.
 """
 
 from __future__ import annotations
@@ -24,9 +23,13 @@ from sjv_decode.decoder import (
     DECLARED_DECODER_IMAGE,
     DECLARED_DECODER_VERSION,
     library_decoder_identity,
-    production_decoder_is_verified,
 )
 from sjv_decode.errors import DecodeError
+from sjv_decode.launcher_client import (
+    ProductionLauncherClient,
+    VerifiedLauncherImage,
+    require_verified_launcher_image,
+)
 from sjv_decode.request import _build_decode_request, telegram_family
 from sjv_decode.validate import interpret_decoder_output
 from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
@@ -54,22 +57,19 @@ class DecodeResult:
     eligible_for_storage: bool
 
 
-def decode_raw_telegram(
-    conn,
-    raw_telegram_id,
-    partition_month,
-    decoder,
-):
+def decode_raw_telegram(conn, raw_telegram_id, partition_month):
     """Look up, unwrap and decode one telegram for production use.
 
-    The production KEK is loaded only by this library through ``load_kek()``.
-    An unverified decoder is refused before envelope lookup and before
-    unwrap. A real AES key is passed only to a library-verified decoder.
-    Returning JSON is not proof that the pinned image ran.
+    The library creates the production launcher client. The production
+    KEK is loaded only through ``load_kek()``. A failed preflight refuses
+    before envelope lookup, before KEK load and before unwrap.
     """
     _require_worker_role(conn)
-    if not production_decoder_is_verified(decoder):
-        raise DecodeError("decoder_unverified")
+    client = ProductionLauncherClient()
+    try:
+        verified = require_verified_launcher_image(client.verify_ready())
+    except DecodeError:
+        raise DecodeError("decoder_unverified") from None
     telegram = _load_telegram(conn, raw_telegram_id, partition_month)
     meter = _load_meter(conn, telegram["meter_id"])
     family = telegram_family(meter["driver"])
@@ -89,30 +89,28 @@ def decode_raw_telegram(
             meter_key = bytearray(decrypt_meter_key(opened_kek, envelope["aes_key_enc"]))
         except MeterKeyError as exc:
             raise DecodeError(exc.code) from None
-        if not production_decoder_is_verified(decoder):
-            raise DecodeError("decoder_unverified")
         jsonl_line = _build_decode_request(
             telegram["telegram_hex"],
             meter_key,
             meter["driver"],
         )
-        run = decoder.run(jsonl_line)
+        returncode, stdout, decoded_image = client.decode(jsonl_line, verified)
+        verified = require_verified_launcher_image(decoded_image)
         payload, warning, complete = interpret_decoder_output(
-            run.returncode,
-            run.stdout,
+            returncode,
+            stdout,
             meter,
         )
-        return assemble_decode_result(
+        return _assemble_production_result(
             raw_telegram_id=raw_telegram_id,
             partition_month=partition_month,
             meter_id=telegram["meter_id"],
             meter=meter,
             family=family,
-            decoder=decoder,
             payload=payload,
             warning=warning,
             complete=complete,
-            production_authorized=True,
+            verified_image=verified,
         )
     finally:
         wipe_meter_key(meter_key)
@@ -131,24 +129,16 @@ def assemble_decode_result(
     payload,
     warning,
     complete,
-    production_authorized,
 ):
-    """Build a result from validated decoder output. Does not accept an AES key.
+    """Build an unverified result from validated decoder output.
 
-    ``production_authorized`` is decided by the caller path, not by decoder
-    identity claims. Isolated tests must pass False.
+    This helper cannot mark decoder identity as verified. Isolated tests
+    use it. A verified production result is assembled only from a sealed
+    identity returned by the production launcher client.
     """
-    identity = library_decoder_identity(decoder)
-    verified = bool(identity.verified) and production_decoder_is_verified(decoder)
-    if not verified:
-        identity_verified = False
-        verified_image = None
-        verified_version = None
-    else:
-        identity_verified = True
-        verified_image = identity.verified_image
-        verified_version = identity.verified_version
-    eligible = bool(production_authorized) and complete and identity_verified
+    del decoder
+    identity = library_decoder_identity(None)
+    del identity
     return DecodeResult(
         raw_telegram_id=raw_telegram_id,
         partition_month=partition_month,
@@ -158,8 +148,42 @@ def assemble_decode_result(
         family=family,
         declared_decoder_image=DECLARED_DECODER_IMAGE,
         declared_decoder_version=DECLARED_DECODER_VERSION,
-        verified_decoder_image=verified_image,
-        verified_decoder_version=verified_version,
+        verified_decoder_image=None,
+        verified_decoder_version=None,
+        decoder_identity_verified=False,
+        payload=payload,
+        warning=warning,
+        complete=complete,
+        eligible_for_storage=False,
+    )
+
+
+def _assemble_production_result(
+    *,
+    raw_telegram_id,
+    partition_month,
+    meter_id,
+    meter,
+    family,
+    payload,
+    warning,
+    complete,
+    verified_image,
+):
+    verified = require_verified_launcher_image(verified_image)
+    identity_verified = type(verified) is VerifiedLauncherImage
+    eligible = bool(identity_verified) and bool(complete)
+    return DecodeResult(
+        raw_telegram_id=raw_telegram_id,
+        partition_month=partition_month,
+        meter_id=meter_id,
+        driver=meter["driver"],
+        wmbus_id=meter["wmbus_id"],
+        family=family,
+        declared_decoder_image=DECLARED_DECODER_IMAGE,
+        declared_decoder_version=DECLARED_DECODER_VERSION,
+        verified_decoder_image=verified.image_id if identity_verified else None,
+        verified_decoder_version=None,
         decoder_identity_verified=identity_verified,
         payload=payload,
         warning=warning,

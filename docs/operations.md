@@ -80,6 +80,12 @@ Další kopie na domácím disku mimo rest-server (rozhodnutí 4) Infrastructure
 | `/docker-data/infrastructure-sjv/backup-locks` | 700 | zámky `sjv-backup` a budoucí lokální zálohy |
 | `/docker-data/infrastructure-sjv/secrets/restic-key-password` | 600 | heslo klíče restic, až ho správce vytvoří |
 | `/docker-data/infrastructure-sjv/secrets/restic-rest-server.crt` | 644 | TLS certifikát domácího `rest-server`, až ho správce uloží |
+| `/docker-data/infrastructure-sjv/decode-helper` | 750, `root:11030` | helper sockety; zakládá `install-decode-host.sh`, ne `init.sh` |
+| `/docker-data/infrastructure-sjv/decode` | 750, `11001:11011` | produkční socket launcheru |
+| `/docker-data/infrastructure-sjv/decode-offline` | 750, `11002:11012` | offline socket launcheru |
+| `/docker-data/infrastructure-sjv/decode-pin` | 750, `root:11021` | adresář produkčního pinu; soubor pinu instalace nevytváří |
+| `/docker-data/infrastructure-sjv/decode-candidate` | 750, `root:11022` | adresář kandidáta; soubor kandidáta zapisuje až D2 |
+| `/docker-data/infrastructure-sjv/decode-lock` | 750, `root:11030` | společný zámek `concurrency.lock` (`root:11030`, mód `0660`) |
 
 `init.sh`, `update-env.sh` i `check-env.sh` nejdřív ověří, že `/docker-data` i `/docker-zaloha` jsou mountpointy. Když některý není, skončí chybou a nezaloží adresář ani `.env`. Záložní strom se nezakládá na kořenovém souborovém systému kontejneru. `init.sh` adresáře vytvoří, příliš otevřená práva zúží a odmítne symlinky nebo adresáře jiného vlastníka. Adresář, ve kterém leží `.env`, `update-env.sh` odmítne, když je zapisovatelný pro skupinu nebo ostatní, a práva mu nemění. Datové adresáře PostgreSQL a pgBackRest mají záměrně mód 2770. Nic nemaže. Opakované spuštění `init.sh` existující adresáře nemaže a práva neuvolňuje.
 
@@ -390,6 +396,15 @@ Následující kroky zůstávají samostatné. Tento zápis je nepopisuje jako d
 3. runtime decode worker;
 4. ukládání dekódovaných odečtů a Sontex HCA;
 5. ověření Alembic headu produkční databáze.
+
+Hostitelská příprava D3, až k ní dojde, není start produkčního dekódování:
+
+1. `sudo ./scripts/install-decode-host.sh` založí účty, skupiny, adresáře a `concurrency.lock`. Jednotky nespustí a pin nevytvoří.
+2. Operátor po kontrole zkopíruje `ops/systemd/sjv-decode-helper.service` a `ops/systemd/sjv-decode-launcher.service` do `/etc/systemd/system/`, provede `systemctl daemon-reload` a spustí helper, potom produkční launcher.
+3. `sjv-decode-launcher-offline.service` se v běžném provozu nepovoluje. Patří jen k explicitnímu D5.
+4. Bez souboru `decode-pin/wmbusmeters-approved-image` zůstane produkční dekódování fail-closed (`image_identity_unapproved` / `decoder_unverified`).
+
+Instalace patří jen do Debian Incus kontejneru SJV, ne na fyzický NixOS hostitel. `ExecStart` čte `/incus-dir/git/Infrastructure-sjv/app`, protože `DEPLOY_ITEMS` `app/decode_launcher/` nekopíruje. Po změně kódu v checkoutu stačí restartovat běžící jednotky. Po změně souboru jednotky ho znovu nainstalovat a `daemon-reload`.
 
 ### Stav `esp32-test`
 

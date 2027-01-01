@@ -343,7 +343,7 @@ Při jakékoli nejistotě inspectu, timeoutu Docker API nebo neúplné odpovědi
 
 ### 5.1 Sockety a oprávnění
 
-Navrhované cesty, dnes v layoutu `init.sh` nejsou.
+Cesty zakládá `scripts/install-decode-host.sh`. Layout `init.sh` je nezakládá.
 
 Produkční socket:
 
@@ -368,7 +368,26 @@ Společná pravidla:
 - socket ani adresář nesmí být symlink;
 - jeden socket neslouží oběma režimům.
 
-Přesné UID a GID workeru, testovacího účtu, mapování těchto hodnot z kontejneru na hostitele a název OS účtu launcheru D1 neurčuje, protože worker image, testovací účet ani účet launcheru v repozitáři nejsou. Konkrétní hodnoty a mapování musí ověřit D3, D5 a D6 připojením z oprávněného klienta a čtením `SO_PEERCRED`. Do té doby platí jen pravidlo: peer UID musí být právě schválené UID klienta daného socketu, jak ho vidí hostitel launcheru.
+Společný zámek souběhu:
+
+- adresář `/docker-data/infrastructure-sjv/decode-lock`: vlastník root, skupina `11030`, mód `750`;
+- soubor `/docker-data/infrastructure-sjv/decode-lock/concurrency.lock`: vlastník root (UID `0`), skupina `11030`, mód `0660`, běžný soubor;
+- zámek připravuje root; launchery ho jen otevírají a nevytvářejí, nenahrazují ani neodstraňují;
+- mód `750` dovolí skupině `11030` adresář projít a soubor otevřít, ale nedovolí soubor smazat ani přepsat.
+
+Hostitelské identity, které instalace zakládá:
+
+| Role | Účet nebo skupina | UID/GID |
+| --- | --- | --- |
+| produkční launcher | `sjv-decode-launcher` | 11001:11001 |
+| offline launcher | `sjv-decode-offline` | 11002:11002 |
+| worker klient | `sjv-decode-worker` | 11011:11011 |
+| offline klient D5 | `sjv-decode-d5` | 11012:11012 |
+| skupina pinu | `sjv-decode-pin` | GID 11021 |
+| skupina kandidáta | `sjv-decode-candidate` | GID 11022 |
+| skupina helperu a zámku | `sjv-decode-helper` | GID 11030 |
+
+Doplňková členství: produkční launcher `11021`, `11030`, `11011`; offline launcher `11022`, `11030`, `11012`; worker `11021`; D5 `11022`. Mapování UID workeru z aplikačního kontejneru na hostitele ověří až D6 připojením a `SO_PEERCRED`. Do té doby platí: peer UID musí být právě schválené UID klienta daného socketu, jak ho vidí hostitel launcheru.
 
 ### 5.2 Autentizace klienta
 
@@ -507,7 +526,7 @@ Pořadí je stejné v obou režimech. Liší se jen socket, klient a zdroj Image
 13. **Odstranění kontejneru.** Launcher kontejner zastaví, pokud běží, a odstraní ho. Selhání odstranění se zapíše jako provozní chyba bez payloadu a další požadavek se nepustí, dokud osiřelý kontejner téhož launcheru nezmizí.
 14. **Úklid po pádu.** Při startu launcheru a po návratu Docker Engine launcher najde kontejnery s labelem `sjv.decode-launcher=1` a odstraní je. Cizí kontejnery bez tohoto labelu nemění.
 
-Souběh: jeden aktivní dekódovací kontejner, jeden zámek launcheru. Worker souběh fronty řeší `FOR UPDATE SKIP LOCKED` a zámkem řádku. Dva workery by vyžadovaly stejný socketový allowlist; D1 počítá s jedním worker procesem, dokud D6 nerozhodne jinak. D5 běží jen když produkční dekódování neběží, nebo až produkční launcher souběh uvolní.
+Souběh: jeden aktivní dekódovací kontejner, jeden zámek launcheru. Produkční i offline launcher sdílejí `/docker-data/infrastructure-sjv/decode-lock/concurrency.lock`. Adresář `decode-lock/` připravuje root jako `root:11030` mód `750`. Soubor zámku připravuje root jako vlastník UID `0`, skupina `11030`, mód `0660`. Launchery zámek jen otevírají; nevytvářejí ho, nenahrazují ani neodstraňují. Worker souběh fronty řeší `FOR UPDATE SKIP LOCKED` a zámkem řádku. Dva workery by vyžadovaly stejný socketový allowlist; D1 počítá s jedním worker procesem, dokud D6 nerozhodne jinak. D5 běží jen když produkční dekódování neběží, nebo až produkční launcher souběh uvolní.
 
 Ochrana proti osiřelým kontejnerům: label, startovní úklid, úklid po timeoutu, úklid po ztrátě klienta, zákaz `--restart`. Kontejner bez labelu launcheru se decode cestou nespouští.
 
@@ -789,7 +808,7 @@ Tyto body nejsou v repozitáři vyřešené. D1 je zapisuje, existující dokume
 - Plánovaný worker má stejný image jako collector. Collector image `sjv_decode` ani `sjv_keys` nekopíruje.
 - `docker.sh` je dnes jediné místo Docker příkazů ve skriptech. Hostitelský launcher a jeho root helper jsou nová privilegovaná bezpečnostní hranice. Členství ve skupině `docker` by tuto hranici neomezilo.
 - Současné migrace workerovi nedávají zápis `decode_status`, `meter_readings` ani HCA. D6 ukládání bez doplnění grantů udělat nemůže.
-- Layout `init.sh` adresáře `decode/`, `decode-offline/`, `decode-candidate/` a `decode-pin/` ani soubory kandidáta a schváleného image pinu nezakládá.
+- Layout `init.sh` adresáře `decode/`, `decode-offline/`, `decode-helper/`, `decode-lock/`, `decode-candidate/` a `decode-pin/` ani soubory kandidáta, schváleného image pinu a společného zámku nezakládá. Ty připraví samostatný `scripts/install-decode-host.sh`.
 - `/docker-data/infrastructure-sjv/state` má dnes mód `700`. Pin ani kandidátní evidence v tomto adresáři by neprivilegovaný čtenář nepřečetl.
 - `load_kek()` umí číst cestu; produkční decode volá `load_kek()` bez cesty od volajícího. Worker kontejner bude potřebovat schválený mount `app-kek`. Ten dnes má jen popis cesty, ne běžící worker.
 - `docs/architecture.md` v tabulce prostředí stále nese starší větu o neúspěšném samostatném testu. D1 z toho provozní pin neodvozuje.

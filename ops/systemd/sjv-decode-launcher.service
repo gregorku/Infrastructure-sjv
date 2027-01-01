@@ -1,0 +1,35 @@
+# Debian Incus container only. Not for the physical NixOS host.
+# Install and start are a separate operator step. This unit is not enabled here.
+[Unit]
+Description=Infrastructure-sjv production decode launcher
+Documentation=file:///incus-dir/git/Infrastructure-sjv/docs/decode-launcher-helper.md
+After=sjv-decode-helper.service
+Requires=sjv-decode-helper.service
+
+[Service]
+Type=simple
+User=sjv-decode-launcher
+Group=sjv-decode-launcher
+SupplementaryGroups=sjv-decode-pin sjv-decode-helper sjv-decode-worker
+WorkingDirectory=/incus-dir/git/Infrastructure-sjv/app
+Environment=PYTHONPATH=/incus-dir/git/Infrastructure-sjv/app
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 -m decode_launcher launcher --mode production
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/docker-data/infrastructure-sjv/decode /docker-data/infrastructure-sjv/decode-lock /docker-data/infrastructure-sjv/decode-helper
+ReadOnlyPaths=/docker-data/infrastructure-sjv/decode-pin
+InaccessiblePaths=/run/docker.sock /var/run/docker.sock
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target
