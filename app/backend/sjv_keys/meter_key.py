@@ -21,6 +21,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 APP_KEK_PATH = "/docker-data/infrastructure-sjv/secrets/app-kek"
+D5_KEK_CREDENTIAL_NAME = "app-kek"
 FORMAT_VERSION = 1
 KEK_LENGTH = 32
 NONCE_LENGTH = 12
@@ -113,6 +114,20 @@ def load_kek(path=APP_KEK_PATH):
     if len(kek) != KEK_LENGTH:
         raise MeterKeyError("invalid_kek")
     return kek
+
+
+def load_d5_kek():
+    """Read the D5 KEK from the systemd credential. Never uses APP_KEK_PATH.
+
+    CREDENTIALS_DIRECTORY must be set by the service manager. The KEK itself
+    is not accepted from arguments or from an environment variable.
+    """
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not isinstance(directory, str) or directory == "":
+        raise MeterKeyError("missing_kek")
+    if not os.path.isabs(directory):
+        raise MeterKeyError("missing_kek")
+    return load_kek(os.path.join(directory, D5_KEK_CREDENTIAL_NAME))
 
 
 def _require_kek(kek):

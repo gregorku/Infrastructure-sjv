@@ -1,9 +1,10 @@
 """Offline D5 validation of the two Sontex telegrams.
 
 This module is not the production decode API. It opens the D5 database
-role, the offline launcher client and ``load_kek()``. It does not write
+role, the offline launcher client and ``load_d5_kek()``. It does not write
 raw telegrams, the decode queue, readings or HCA history. Telegram bytes
-and AES keys stay in memory and are never logged.
+and AES keys stay in memory and are never logged. The KEK is read only
+from the systemd credential ``app-kek``.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from sjv_decode.request import SONTEX_DRIVER, _build_decode_request, telegram_fa
 from sjv_decode.validate import interpret_decoder_output
 from sjv_ingest.wmbus_frame import access_number_from_canonical_frame
 from sjv_keys.lookup import MeterAesLookupError, lookup_decode_d5_meter_aes_key_enc
-from sjv_keys.meter_key import MeterKeyError, decrypt_meter_key, load_kek
+from sjv_keys.meter_key import MeterKeyError, decrypt_meter_key, load_d5_kek
 
 D5_ROLE = "sjv_decode_d5"
 D5_METER_ID = 75
@@ -175,7 +176,7 @@ def _validate_one_telegram(conn, client, verified, spec):
         except MeterAesLookupError as exc:
             raise DecodeError(exc.code) from None
         try:
-            opened_kek = load_kek()
+            opened_kek = load_d5_kek()
         except MeterKeyError as exc:
             raise DecodeError(exc.code) from None
         try:

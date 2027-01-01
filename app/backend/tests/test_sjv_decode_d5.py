@@ -22,6 +22,7 @@ from sjv_decode.d5 import (
     require_d5_login_url,
     validate_offline_sontex_telegrams,
 )
+from sjv_keys.meter_key import APP_KEK_PATH, MeterKeyError, load_d5_kek, load_kek
 from sjv_decode.errors import DecodeError
 from sjv_decode.offline_client import (
     OfflineLauncherClient,
@@ -507,7 +508,19 @@ class D5ClientTest(unittest.TestCase):
         self.assertNotIn("docker.sock", offline)
         self.assertNotIn("logging", offline)
         d5_source = (REPO_ROOT / "app/backend/sjv_decode/d5.py").read_text(encoding="utf-8")
-        self.assertIn("load_kek()", d5_source)
+        self.assertIn("load_d5_kek()", d5_source)
+        self.assertIn("load_d5_kek", d5_source)
+        self.assertNotIn("load_kek()", d5_source)
+        self.assertNotIn(", load_kek", d5_source)
+        self.assertNotIn("import load_kek", d5_source)
+        self.assertNotIn("APP_KEK_PATH", d5_source)
+        self.assertNotIn("/docker-data/infrastructure-sjv/secrets/app-kek", d5_source)
+        decode_source = (REPO_ROOT / "app/backend/sjv_decode/decode.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("load_kek()", decode_source)
+        self.assertNotIn("load_d5_kek", decode_source)
+        self.assertNotIn("CREDENTIALS_DIRECTORY", decode_source)
         lookup_source = (REPO_ROOT / "app/backend/sjv_keys/lookup.py").read_text(
             encoding="utf-8"
         )
@@ -539,7 +552,16 @@ class D5ClientTest(unittest.TestCase):
 
 
 class D5ValidationTest(unittest.TestCase):
+    def setUp(self):
+        self.env_patch = patch.dict(os.environ)
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+
     def _run(self, conn, client):
+        def forbid_production_kek(path=APP_KEK_PATH):
+            raise AssertionError("D5 validation must mock load_d5_kek()")
+
         with patch("sjv_decode.d5.OfflineLauncherClient", return_value=client), patch(
             "sjv_decode.offline_client.require_verified_offline_image",
             side_effect=lambda value: value,
@@ -547,13 +569,18 @@ class D5ValidationTest(unittest.TestCase):
             "sjv_decode.d5.require_verified_offline_image",
             side_effect=lambda value: value,
         ), patch(
-            "sjv_decode.d5.load_kek",
+            "sjv_decode.d5.load_d5_kek",
             return_value=b"k" * 32,
+        ) as load_d5_kek_mock, patch(
+            "sjv_keys.meter_key.load_kek",
+            side_effect=forbid_production_kek,
         ), patch(
             "sjv_decode.d5.decrypt_meter_key",
             return_value=TEST_METER_KEY,
         ):
-            return validate_offline_sontex_telegrams(conn)
+            result = validate_offline_sontex_telegrams(conn)
+            self.assertTrue(load_d5_kek_mock.called)
+            return result
 
     def test_read_only_is_set_before_any_sql(self):
         conn = FakeConn()
@@ -800,6 +827,149 @@ class D5ValidationTest(unittest.TestCase):
                 _error_code(load_database_url, url_file=str(path)),
                 "database_url_permissions",
             )
+
+
+def _meter_key_code(function, *args, **kwargs):
+    try:
+        function(*args, **kwargs)
+    except MeterKeyError as exc:
+        text = str(exc)
+        if "\x11" * 8 in text:
+            raise AssertionError("secret material leaked into an error") from None
+        return exc.code
+    return None
+
+
+def _forbid_production_kek_path(path=APP_KEK_PATH):
+    if os.fspath(path) == APP_KEK_PATH:
+        raise AssertionError("test opened the production KEK path")
+    return load_kek(path)
+
+
+class D5KekCredentialTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.env_patch = patch.dict(os.environ)
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        self.cred_dir = pathlib.Path(self.temp.name) / "credentials"
+        self.cred_dir.mkdir()
+        self.fallback_dir = pathlib.Path(self.temp.name) / "secrets"
+        self.fallback_dir.mkdir()
+        self.kek = b"\x11" * 32
+        self.other_kek = b"\x22" * 32
+
+    def _write_credential(self, data, mode=0o400):
+        path = self.cred_dir / "app-kek"
+        path.write_bytes(data)
+        os.chmod(path, mode)
+        return path
+
+    def _write_fallback(self):
+        path = self.fallback_dir / "app-kek"
+        path.write_bytes(self.other_kek)
+        os.chmod(path, 0o600)
+        return path
+
+    def test_missing_credentials_directory_is_refused(self):
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        with patch("sjv_keys.meter_key.load_kek", side_effect=_forbid_production_kek_path):
+            self.assertEqual(_meter_key_code(load_d5_kek), "missing_kek")
+
+    def test_empty_credentials_directory_is_refused(self):
+        os.environ["CREDENTIALS_DIRECTORY"] = ""
+        with patch("sjv_keys.meter_key.load_kek", side_effect=_forbid_production_kek_path):
+            self.assertEqual(_meter_key_code(load_d5_kek), "missing_kek")
+
+    def test_missing_credential_is_refused(self):
+        os.environ["CREDENTIALS_DIRECTORY"] = str(self.cred_dir)
+        self.assertEqual(_meter_key_code(load_d5_kek), "missing_kek")
+
+    def test_symlink_size_and_mode_are_refused(self):
+        target = self.cred_dir / "real-kek"
+        target.write_bytes(self.kek)
+        os.chmod(target, 0o400)
+        link = self.cred_dir / "app-kek"
+        link.symlink_to(target)
+        os.environ["CREDENTIALS_DIRECTORY"] = str(self.cred_dir)
+        self.assertEqual(_meter_key_code(load_d5_kek), "kek_not_file")
+        link.unlink()
+        self._write_credential(b"\x11" * 31, 0o400)
+        self.assertEqual(_meter_key_code(load_d5_kek), "invalid_kek")
+        self._write_credential(self.kek, 0o644)
+        self.assertEqual(_meter_key_code(load_d5_kek), "kek_permissions")
+
+    def test_valid_credential_is_loaded(self):
+        os.environ["CREDENTIALS_DIRECTORY"] = str(self.cred_dir)
+        self._write_credential(self.kek, 0o400)
+        self.assertTrue(load_d5_kek() == self.kek)
+        self._write_credential(self.kek, 0o600)
+        self.assertTrue(load_d5_kek() == self.kek)
+
+    def test_d5_does_not_fall_back_to_app_kek_path(self):
+        fallback = self._write_fallback()
+        self.assertTrue(load_kek(fallback) == self.other_kek)
+        self.assertEqual(APP_KEK_PATH, "/docker-data/infrastructure-sjv/secrets/app-kek")
+        opened = []
+        real_open = os.open
+
+        def tracking_open(path, flags, *args, **kwargs):
+            opened.append(os.fspath(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        with patch("sjv_keys.meter_key.os.open", side_effect=tracking_open):
+            os.environ.pop("CREDENTIALS_DIRECTORY", None)
+            self.assertEqual(_meter_key_code(load_d5_kek), "missing_kek")
+            os.environ["CREDENTIALS_DIRECTORY"] = str(self.cred_dir)
+            self.assertEqual(_meter_key_code(load_d5_kek), "missing_kek")
+            self._write_credential(self.kek, 0o400)
+            loaded = load_d5_kek()
+        self.assertTrue(loaded == self.kek)
+        self.assertFalse(loaded == self.other_kek)
+        self.assertNotIn(APP_KEK_PATH, opened)
+        self.assertNotIn(str(fallback), opened)
+
+    def _validate_without_kek_mock(self, conn, client):
+        with patch("sjv_decode.d5.OfflineLauncherClient", return_value=client), patch(
+            "sjv_decode.offline_client.require_verified_offline_image",
+            side_effect=lambda value: value,
+        ), patch(
+            "sjv_decode.d5.require_verified_offline_image",
+            side_effect=lambda value: value,
+        ), patch(
+            "sjv_decode.d5.decrypt_meter_key",
+            return_value=TEST_METER_KEY,
+        ), patch(
+            "sjv_keys.meter_key.load_kek",
+            side_effect=_forbid_production_kek_path,
+        ):
+            return _error_code(validate_offline_sontex_telegrams, conn)
+
+    def test_validation_without_credentials_directory_fails_closed(self):
+        conn = FakeConn()
+        client = FakeD5Client()
+        os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        self.assertEqual(self._validate_without_kek_mock(conn, client), "missing_kek")
+        self.assertEqual(client.jsonl_lines, [])
+
+    def test_validation_without_credential_file_fails_closed(self):
+        conn = FakeConn()
+        client = FakeD5Client()
+        os.environ["CREDENTIALS_DIRECTORY"] = str(self.cred_dir)
+        self.assertEqual(self._validate_without_kek_mock(conn, client), "missing_kek")
+        self.assertEqual(client.jsonl_lines, [])
+
+    def test_production_load_kek_keeps_existing_file_checks(self):
+        missing = self.fallback_dir / "missing-kek"
+        self.assertEqual(_meter_key_code(load_kek, missing), "missing_kek")
+        path = self._write_fallback()
+        os.chmod(path, 0o644)
+        self.assertEqual(_meter_key_code(load_kek, path), "kek_permissions")
+        os.chmod(path, 0o600)
+        self.assertTrue(load_kek(path) == self.other_kek)
+        self.assertEqual(APP_KEK_PATH, "/docker-data/infrastructure-sjv/secrets/app-kek")
 
 
 if __name__ == "__main__":

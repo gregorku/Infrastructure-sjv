@@ -180,6 +180,13 @@ class KekFileTest(unittest.TestCase):
 
     def test_default_path_is_the_production_file(self):
         self.assertEqual(APP_KEK_PATH, "/docker-data/infrastructure-sjv/secrets/app-kek")
+        source = (REPO_ROOT / "app/backend/sjv_keys/meter_key.py").read_text(encoding="utf-8")
+        self.assertIn("def load_kek(path=APP_KEK_PATH):", source)
+        decode_source = (REPO_ROOT / "app/backend/sjv_decode/decode.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("load_kek()", decode_source)
+        self.assertNotIn("load_d5_kek", decode_source)
 
 
 class CreateAppKekScriptTest(unittest.TestCase):

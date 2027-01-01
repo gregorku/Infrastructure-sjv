@@ -231,6 +231,12 @@ class DecodeInterfaceTest(unittest.TestCase):
         self.assertIn("load_kek()", source)
         self.assertNotIn("load_kek(kek_path)", source)
         self.assertNotIn("kek_path", source)
+        self.assertNotIn("load_d5_kek", source)
+        self.assertNotIn("CREDENTIALS_DIRECTORY", source)
+        d5_source = (REPO_ROOT / "app/backend/sjv_decode/d5.py").read_text(encoding="utf-8")
+        self.assertIn("load_d5_kek()", d5_source)
+        self.assertNotIn("load_kek()", d5_source)
+        self.assertNotIn("APP_KEK_PATH", d5_source)
 
     def test_isolated_path_does_not_perform_production_aes_lookup(self):
         result = self._isolated()
