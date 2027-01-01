@@ -617,6 +617,54 @@ class DecodeLauncherTests(unittest.TestCase):
         self.assertNotIn(production_id, engine.containers)
         self.assertIn(offline_id, engine.containers)
 
+    def test_helper_cleanup_mode_returns_ok_without_run_record(self):
+        engine = FakeEngine(PIN_ID)
+        helper = self.start_helper(engine)
+        response = self.helper_raw_request(helper, {"op": "cleanup_mode"})
+        self.assertEqual(response, {"ok": True})
+        self.assertEqual(engine.created, [])
+
+    def test_helper_inspect_and_create_do_not_require_existing_run(self):
+        engine = FakeEngine(PIN_ID)
+        helper = self.start_helper(engine)
+        client = self.helper_client(helper)
+        inspect = client.inspect_image(PIN_ID)
+        self.assertEqual(inspect["Id"], PIN_ID)
+        container_id = client.create_decode_container(PIN_ID, RUN_ID, MODE_PRODUCTION)
+        self.assertIn(container_id, engine.containers)
+        self.assertEqual(engine.created, [PIN_ID])
+
+    def test_helper_container_ops_require_existing_run_record(self):
+        engine = FakeEngine(PIN_ID)
+        helper = self.start_helper(engine)
+        client = self.helper_client(helper)
+        container_id = engine.create_decode_container(PIN_ID, RUN_ID, MODE_PRODUCTION)
+        with self.assertRaises(LauncherError) as raised:
+            client.inspect_container(container_id, MODE_PRODUCTION, RUN_ID)
+        self.assertEqual(raised.exception.code, "container_config_rejected")
+        with self.assertRaises(LauncherError) as raised:
+            client.kill_container(container_id, MODE_PRODUCTION, RUN_ID)
+        self.assertEqual(raised.exception.code, "container_config_rejected")
+        with self.assertRaises(LauncherError) as raised:
+            client.remove_container(container_id, MODE_PRODUCTION, RUN_ID)
+        self.assertEqual(raised.exception.code, "container_config_rejected")
+        self.assertIn(container_id, engine.containers)
+        self.assertEqual(engine.killed, [])
+        self.assertEqual(engine.removed, [])
+
+    def test_helper_invalid_request_is_safely_rejected(self):
+        engine = FakeEngine(PIN_ID)
+        helper = self.start_helper(engine)
+        response = self.helper_raw_request(
+            helper, {"op": "cleanup_mode", "container_id": CONTAINER_ID}
+        )
+        self.assertEqual(response, {"ok": False, "code": "protocol_invalid"})
+        response = self.helper_raw_request(helper, {"op": "inspect_image"})
+        self.assertEqual(response, {"ok": False, "code": "protocol_invalid"})
+        self.assertEqual(engine.created, [])
+        self.assertNotIn(JSONL, self.log_stream.getvalue())
+        self.assertNotIn(TEST_KEY, self.log_stream.getvalue())
+
     def test_launcher_start_cleans_only_its_own_mode(self):
         engine = FakeEngine(PIN_ID)
         leftover = engine.create_decode_container(

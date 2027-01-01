@@ -76,6 +76,9 @@ HELPER_REQUEST_FIELDS = {
 HELPER_CONTROL_TIMEOUT_S = 5
 HELPER_MAX_CONNECTIONS = 8
 HELPER_INSPECT_BYTES = 65536
+EXISTING_RUN_OPS = frozenset(
+    ("inspect_container", "kill_container", "remove_container")
+)
 STATE_CREATED = "created"
 STATE_RUNNING = "running"
 STATE_REMOVED = "removed"
@@ -371,10 +374,11 @@ class HelperServer:
                     conn.settimeout(self.control_timeout_s)
                 if extra:
                     raise LauncherError(PROTOCOL_INVALID)
-                record = self._require_run(
-                    mode, payload["container_id"], payload["run_id"], peer_uid
-                )
-                self._require_decode_config(record)
+                if op in EXISTING_RUN_OPS:
+                    record = self._require_run(
+                        mode, payload["container_id"], payload["run_id"], peer_uid
+                    )
+                    self._require_decode_config(record)
             result, stdout = self._dispatch(conn, mode, payload, jsonl, peer_uid, record)
             conn.sendall(encode_frame(json.dumps(result, separators=(",", ":"))))
             if stdout is not None:
@@ -403,6 +407,21 @@ class HelperServer:
                     encode_frame(
                         json.dumps(
                             {"ok": False, "code": PROTOCOL_INVALID},
+                            separators=(",", ":"),
+                        )
+                    )
+                )
+            except OSError:
+                return
+        except Exception:
+            log_event(CONTAINER_CONFIG_REJECTED, mode=mode)
+            if op == "run_decode" and record is not None:
+                self._safe_kill_remove(record)
+            try:
+                conn.sendall(
+                    encode_frame(
+                        json.dumps(
+                            {"ok": False, "code": CONTAINER_CONFIG_REJECTED},
                             separators=(",", ":"),
                         )
                     )
