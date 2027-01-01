@@ -1104,6 +1104,149 @@ EOF
     fi
 }
 
+static_decode_d5_password_helper_properties() {
+    local docker_sh="$1"
+    local body pipeline docker_argv
+    body="$(awk '/^docker_postgres_set_decode_d5_password\(\)/,/^}/' "${docker_sh}" | grep -v '^[[:space:]]*#')"
+    pipeline="$(printf '%s\n' "${body}" | static_collapse_shell_continuations | awk '/docker exec / { print; exit }')"
+    [[ -n "${pipeline}" ]] || return 1
+    [[ "${pipeline}" == *'| docker exec '* ]] || return 1
+    docker_argv="docker exec ${pipeline#*| docker exec }"
+    [[ "${docker_argv}" == "docker exec -i "* ]] || return 1
+    [[ "${docker_argv}" != *" -t"* && "${docker_argv}" != *" -it"* && "${docker_argv}" != *" -ti"* ]] || return 1
+    [[ "${docker_argv}" == *" sjv-postgresql "* ]] || return 1
+    [[ "${docker_argv}" == *"psql -d \"\${db}\" -U \"\${user}\""* ]] || return 1
+    [[ "${docker_argv}" == *"-c '\\password sjv_decode_d5'"* ]] || return 1
+    [[ "${docker_argv}" != *"\${first}"* && "${docker_argv}" != *"\${second}"* ]] || return 1
+    [[ "${docker_argv}" != *"PASSWORD"* && "${docker_argv}" != *"PGPASSWORD"* ]] || return 1
+    [[ "${docker_argv}" != *decode_d5_secret* ]] || return 1
+    [[ "${body}" != *'^[A-Za-z0-9_-]+$'* ]] || return 1
+    [[ "${body}" != *'${1}'* && "${body}" != *'$@'* && "${body}" != *'$*'* ]] || return 1
+    [[ "${body}" == *"IFS= read -r first"* && "${body}" == *"IFS= read -r second"* ]] || return 1
+    [[ "${body}" == *'printf '\''%s\n%s\n'\'' "${first}" "${second}"'* ]] || return 1
+    [[ "${body}" == *'| docker exec -i '* ]] || return 1
+    return 0
+}
+
+static_decode_d5_role_state_helper_properties() {
+    local docker_sh="$1"
+    local body
+    body="$(awk '/^docker_postgres_decode_d5_role_state\(\)/,/^}/' "${docker_sh}" | grep -v '^[[:space:]]*#')"
+    [[ "${body}" == *"sjv-postgresql"* ]] || return 1
+    [[ "${body}" == *"sjv_decode_d5"* ]] || return 1
+    [[ "${body}" == *"rolcanlogin"* && "${body}" == *"NOT rolsuper"* ]] || return 1
+    [[ "${body}" == *"NOT rolcreatedb"* && "${body}" == *"NOT rolcreaterole"* ]] || return 1
+    [[ "${body}" == *"NOT rolinherit"* && "${body}" == *"NOT rolbypassrls"* ]] || return 1
+    [[ "${body}" == *"member.rolname = 'sjv_decode_d5'"* ]] || return 1
+    [[ "${body}" == *"granted.rolname = 'sjv_decode_d5'"* ]] || return 1
+    [[ "${body}" == *"rolpassword IS NOT NULL"* ]] || return 1
+    [[ "${body}" != *'${1}'* && "${body}" != *'$@'* && "${body}" != *'$*'* ]] || return 1
+    [[ "${body}" != *" -t"* && "${body}" != *" -it"* && "${body}" != *" -ti"* ]] || return 1
+    return 0
+}
+
+static_decode_d5_password_script_properties() {
+    local script="$1"
+    local body help_block
+    body="$(grep -v '^[[:space:]]*#' "${script}")"
+    help_block="$(awk '/^case "\$\{1:-\}" in$/,/^esac$/' "${script}")"
+    [[ "${body}" == *"env_load_runtime"* ]] || return 1
+    [[ "${body}" == *'RUNTIME_ENV[PG_DECODE_D5_PASSWORD]'* ]] || return 1
+    [[ "${body}" != *"ENV_GENERATED_SECRET_RE"* && "${body}" != *"ENV_MIN_GENERATED_LENGTH"* ]] || return 1
+    [[ "${help_block}" == *'[[ $# -eq 1 ]] || fail "--help takes no additional arguments."'* ]] || return 1
+    printf '%s\n' "${body}" | awk '
+        /env_load_runtime/ { loaded = 1 }
+        /decode_d5_secret=/ { if (!loaded) exit 1 }
+        /docker_postgres_set_decode_d5_password/ { called = 1 }
+        END { exit !(loaded && called) }
+    ' || return 1
+    printf '%s\n' "${body}" | grep -Eq '^[[:space:]]*docker([[:space:]]|$)' && return 1
+    printf '%s\n' "${body}" | grep -Eq '(echo|info|ok|warn|error|fail).*decode_d5_secret' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_set_decode_d5_password[[:space:]]+"\$@"' || return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_decode_d5_role_state[[:space:]]+"\$@"' || return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_set_decode_d5_password[[:space:]]+.*decode_d5_secret' && return 1
+    printf '%s\n' "${body}" | grep -Eq 'docker_postgres_decode_d5_role_state[[:space:]]+.*decode_d5_secret' && return 1
+    return 0
+}
+
+static_test_decode_d5_password() {
+    print_section "Decode D5 role password"
+    local docker_sh="${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+    local script="${REPO_ROOT}/scripts/set-decode-d5-password.sh"
+    local exec_body allow_body
+    local migration_pre="${REPO_ROOT}/app/backend/alembic/versions/0042_pre.sql"
+    local migration_post="${REPO_ROOT}/app/backend/alembic/versions/0042_post.sql"
+    local migration_py="${REPO_ROOT}/app/backend/alembic/versions/0042_decode_d5_role.py"
+
+    t_check "set-decode-d5-password.sh exists and is executable" test -x "${script}"
+    t_check "set-decode-d5-password.sh keeps format validation in env_load_runtime" \
+        static_decode_d5_password_script_properties "${script}"
+    t_check "D5 password helper forwards two stdin lines and keeps the secret out of argv" \
+        static_decode_d5_password_helper_properties "${docker_sh}"
+    t_check "D5 role-state helper checks 0042 attributes and both membership directions" \
+        static_decode_d5_role_state_helper_properties "${docker_sh}"
+    t_check "migration 0042 still creates sjv_decode_d5 without a password" \
+        bash -c '! grep -Eq "PASSWORD '\''|PASSWORD \\\\|\\\\password|PG_DECODE_D5_PASSWORD" "$1" "$2" "$3" "$4" "$5" "$6"' \
+        _ "${migration_pre}" "${migration_post}" "${migration_py}" \
+          "${REPO_ROOT}/app/backend/alembic/versions/0043_pre.sql" \
+          "${REPO_ROOT}/app/backend/alembic/versions/0043_post.sql" \
+          "${REPO_ROOT}/app/backend/alembic/versions/0043_decode_d5_allowlist.py"
+
+    exec_body="$(awk '/^docker_postgres_exec\(\)/,/^}/' "${docker_sh}")"
+    allow_body="$(awk '/^docker_require_service\(\)/,/^}/' "${docker_sh}")"
+    t_check "general postgres exec still refuses extra psql arguments" \
+        bash -c 'printf "%s\n" "$1" | grep -q "Refusing psql arguments" && ! printf "%s\n" "$1" | grep -q "\\\\password"' _ "${exec_body}"
+    t_check "postgresql stays off the general container allow-list" \
+        bash -c '[[ "$1" == *"sjv-traefik|sjv-crowdsec|sjv-backup"* && "$1" != *"sjv-postgresql"* ]]' _ "${allow_body}"
+
+    local canary_dir="${T_RUN_DIR}/decode-d5-password-static"
+    mkdir -p "${canary_dir}"
+    cat > "${canary_dir}/helper-argv.sh" <<'EOF'
+docker_postgres_set_decode_d5_password() {
+    IFS= read -r first
+    IFS= read -r second
+    docker exec -i -u postgres sjv-postgresql \
+        psql -d "${db}" -U "${user}" -c '\password sjv_decode_d5' "${first}"
+}
+EOF
+    if static_decode_d5_password_helper_properties "${canary_dir}/helper-argv.sh"; then
+        t_fail "a D5 password helper that puts the secret in argv is refused"
+    else
+        t_pass "a D5 password helper that puts the secret in argv is refused"
+    fi
+    cat > "${canary_dir}/helper-format.sh" <<'EOF'
+docker_postgres_set_decode_d5_password() {
+    IFS= read -r first
+    IFS= read -r second
+    [[ "${first}" =~ ^[A-Za-z0-9_-]+$ ]] || fail "bad"
+    printf '%s\n%s\n' "${first}" "${second}" \
+        | docker exec -i -u postgres sjv-postgresql \
+            psql -d "${db}" -U "${user}" -c '\password sjv_decode_d5'
+}
+EOF
+    if static_decode_d5_password_helper_properties "${canary_dir}/helper-format.sh"; then
+        t_fail "a D5 password helper with its own format regex is refused"
+    else
+        t_pass "a D5 password helper with its own format regex is refused"
+    fi
+    cat > "${canary_dir}/script-help.sh" <<'EOF'
+case "${1:-}" in
+    --help|-h)
+        usage
+        exit 0
+        ;;
+esac
+env_load_runtime
+decode_d5_secret="${RUNTIME_ENV[PG_DECODE_D5_PASSWORD]-}"
+docker_postgres_set_decode_d5_password "$@"
+EOF
+    if static_decode_d5_password_script_properties "${canary_dir}/script-help.sh"; then
+        t_fail "a D5 help handler that ignores extra arguments is refused"
+    else
+        t_pass "a D5 help handler that ignores extra arguments is refused"
+    fi
+}
+
 static_collector_deploy_script_properties() {
     local file="$1" body
     [[ -f "${file}" && ! -L "${file}" ]] || return 1
@@ -1446,5 +1589,6 @@ run_static_tests() {
     static_test_tool_packages
     static_test_backup_init
     static_test_provision_password
+    static_test_decode_d5_password
     static_test_collector_deploy
 }

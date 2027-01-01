@@ -9,6 +9,12 @@
 # sjv-postgresql, the database PG_DB, the bootstrap user PG_BOOTSTRAP_USER
 # and the role sjv_provision fixed. They do not widen docker_require_service
 # or docker_postgres_exec.
+# Setting the sjv_decode_d5 password uses only the dedicated helpers
+# docker_postgres_decode_d5_role_state and
+# docker_postgres_set_decode_d5_password. Those helpers keep the container
+# sjv-postgresql, the database PG_DB, the bootstrap user PG_BOOTSTRAP_USER
+# and the role sjv_decode_d5 fixed. They do not widen docker_require_service
+# or docker_postgres_exec.
 # Dynsec bootstrap may call docker_mosquitto_passwd_u (network-none,
 # read-only, digest-pinned mosquitto_passwd -U). ESP account administration
 # may call docker_mqtt_users: one-shot sjv-collector:local on sjv-mqtt-admin,
@@ -330,6 +336,59 @@ docker_postgres_set_provision_password() {
         | docker exec -i -u postgres -e LC_ALL=C -e PSQL_HISTORY=/dev/null sjv-postgresql \
             psql -d "${db}" -U "${user}" --no-psqlrc --no-password \
             -v ON_ERROR_STOP=1 -c '\password sjv_provision' || rc=$?
+    first=""
+    second=""
+    return "${rc}"
+}
+
+# Live PostgreSQL stays outside docker_require_service. These helpers never
+# accept a container name, a role name, SQL text or extra Docker options.
+# The password itself is not an argument: docker_postgres_set_decode_d5_password
+# reads two stdin lines and forwards them to psql \password.
+# docker exec uses -i and never -t, so this helper does not allocate a
+# pseudo-TTY. Role readiness follows migration 0042: LOGIN, NOSUPERUSER,
+# NOCREATEDB, NOCREATEROLE, NOINHERIT, NOBYPASSRLS, and no membership in
+# either direction.
+
+# Prints missing, unready, unset or set. Never prints a password verifier.
+docker_postgres_decode_d5_role_state() {
+    local user="" db="" state=""
+    [[ $# -eq 0 ]] || fail "Decode D5 role state helper accepts no arguments."
+    docker_postgres_require_running
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    state="$(
+        docker exec -u postgres -e LC_ALL=C sjv-postgresql \
+            psql -d "${db}" -U "${user}" --no-psqlrc --no-password \
+            -v ON_ERROR_STOP=1 -Atqc \
+            "SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sjv_decode_d5') THEN 'missing' WHEN NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'sjv_decode_d5' AND rolcanlogin AND NOT rolsuper AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolinherit AND NOT rolbypassrls) THEN 'unready' WHEN EXISTS (SELECT 1 FROM pg_auth_members AS membership JOIN pg_roles AS member ON member.oid = membership.member WHERE member.rolname = 'sjv_decode_d5') OR EXISTS (SELECT 1 FROM pg_auth_members AS membership JOIN pg_roles AS granted ON granted.oid = membership.roleid WHERE granted.rolname = 'sjv_decode_d5') THEN 'unready' WHEN EXISTS (SELECT 1 FROM pg_authid WHERE rolname = 'sjv_decode_d5' AND rolpassword IS NOT NULL) THEN 'set' ELSE 'unset' END"
+    )" || fail "Unable to read the sjv_decode_d5 role state."
+    case "${state}" in
+        missing|unready|unset|set)
+            printf '%s\n' "${state}"
+            ;;
+        *)
+            fail "sjv_decode_d5 role state is unusable."
+            ;;
+    esac
+}
+
+# Sets only sjv_decode_d5. stdin must carry the new password twice.
+# Extra arguments are refused. Success is the psql exit status, not a log line.
+docker_postgres_set_decode_d5_password() {
+    local user="" db="" first="" second="" rc=0
+    [[ $# -eq 0 ]] || fail "Decode D5 password helper accepts no arguments."
+    docker_postgres_require_running
+    user="$(docker_postgres_client_user)"
+    db="$(docker_postgres_client_db)"
+    IFS= read -r first || fail "Decode D5 password input is incomplete."
+    IFS= read -r second || fail "Decode D5 password confirmation is incomplete."
+    [[ -n "${first}" && "${first}" == "${second}" ]] \
+        || fail "Decode D5 password confirmation failed."
+    printf '%s\n%s\n' "${first}" "${second}" \
+        | docker exec -i -u postgres -e LC_ALL=C -e PSQL_HISTORY=/dev/null sjv-postgresql \
+            psql -d "${db}" -U "${user}" --no-psqlrc --no-password \
+            -v ON_ERROR_STOP=1 -c '\password sjv_decode_d5' || rc=$?
     first=""
     second=""
     return "${rc}"
