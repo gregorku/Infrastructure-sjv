@@ -142,14 +142,26 @@ class IsolatedHarnessSourceTests(unittest.TestCase):
         source = SCHEMA_TESTS.read_text(encoding="utf-8")
         tree = ast.parse(source)
         url_assign = None
+        url_validated = False
         connect_line = None
         reapply_line = None
         isolated_line = None
-        for node in ast.walk(tree):
+        main_fn = None
+        for node in tree.body:
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     if isinstance(target, ast.Name) and target.id == "URL":
                         url_assign = node.lineno
+                        if (
+                            isinstance(node.value, ast.Call)
+                            and isinstance(node.value.func, ast.Name)
+                            and node.value.func.id == "isolated_schema_url"
+                        ):
+                            url_validated = True
+            if isinstance(node, ast.FunctionDef) and node.name == "main":
+                main_fn = node
+        self.assertIsNotNone(main_fn)
+        for node in ast.walk(main_fn):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 if node.func.attr == "connect" and connect_line is None:
                     connect_line = node.lineno
@@ -165,6 +177,7 @@ class IsolatedHarnessSourceTests(unittest.TestCase):
                 ):
                     isolated_line = node.lineno
         self.assertIsNotNone(url_assign)
+        self.assertTrue(url_validated)
         self.assertIsNotNone(connect_line)
         self.assertIsNotNone(reapply_line)
         self.assertIsNotNone(isolated_line)
