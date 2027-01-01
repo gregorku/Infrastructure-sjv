@@ -6,7 +6,11 @@ from pathlib import Path
 
 from sjv_ingest.wmbus_crc import crc16_en13757
 from sjv_ingest.wmbus_dll import encode_manufacturer_code, meter_key_from_manufacturer
-from sjv_ingest.wmbus_frame import NORMALIZER_VERSION, canonicalize_crc_valid_frame
+from sjv_ingest.wmbus_frame import (
+    NORMALIZER_VERSION,
+    access_number_from_canonical_frame,
+    canonicalize_crc_valid_frame,
+)
 from wmbus_crc_ref import format_a_frame_with_crc, format_b_frame_with_crc
 
 _LILYGO_FIXTURE = (
@@ -70,6 +74,10 @@ class WmbusFrameTests(unittest.TestCase):
         self.assertEqual(parsed.canonical_frame[0], len(parsed.canonical_frame) - 1)
         self.assertEqual(parsed.frame_hash, hashlib.sha256(parsed.canonical_frame).digest())
         self.assertEqual(parsed.access_number, 0x11)
+        self.assertEqual(
+            access_number_from_canonical_frame(parsed.canonical_frame),
+            0x11,
+        )
         self.assertEqual(parsed.manufacturer_code, "TST")
         self.assertEqual(parsed.wmbus_id, "a1b2c3d4")
         self.assertEqual(parsed.meter_key, encode_manufacturer_code("TST") + b"\xa1\xb2\xc3\xd4")
@@ -129,6 +137,33 @@ class WmbusFrameTests(unittest.TestCase):
         self.assertEqual(soft.meter_key, expected)
         self.assertEqual(len(soft.meter_key), 6)
         self.assertNotEqual(soft.original_frame[2:4], hard.original_frame[2:4])
+
+    def test_canonical_short_header_access_number_uses_byte_11(self):
+        frame = bytearray(32)
+        frame[10] = 0x7A
+        frame[11] = 13
+        frame[15] = 99
+        self.assertEqual(access_number_from_canonical_frame(bytes(frame)), 13)
+
+    def test_canonical_long_header_access_number_uses_byte_15(self):
+        for ci_field in (0x72, 0x5B, 0x7C):
+            frame = bytearray(32)
+            frame[10] = ci_field
+            frame[11] = 99
+            frame[15] = 22
+            self.assertEqual(
+                access_number_from_canonical_frame(bytes(frame)),
+                22,
+                msg=f"CI {ci_field:#04x} must read ACC from byte 15",
+            )
+
+    def test_canonical_long_header_does_not_use_short_header_offset(self):
+        frame = bytearray(32)
+        frame[10] = 0x72
+        frame[11] = 13
+        frame[15] = 22
+        self.assertEqual(access_number_from_canonical_frame(bytes(frame)), 22)
+        self.assertNotEqual(access_number_from_canonical_frame(bytes(frame)), 13)
 
     def test_normalizer_version_is_canonical_v2(self):
         self.assertEqual(NORMALIZER_VERSION, "wmbus-canonical-v2")

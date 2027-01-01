@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs the repository test suite. Recovery, ACK sweep, meter-key and
-# registry unit tests build a temporary Dockerfile.test image from uv.lock.
+# Runs the repository test suite. Recovery, ACK sweep, meter-key,
+# registry, decode and D5 unit tests build a temporary Dockerfile.test image from uv.lock.
 # Other steps write only to .test-tmp inside this checkout (removed afterwards).
 set -Eeuo pipefail
 shopt -s inherit_errexit
@@ -168,6 +168,10 @@ run_decode_interface_tests() {
     run_backend_unit_suite "Decode interface unit tests" "decode interface unit tests" "decode"
 }
 
+run_decode_d5_unit_tests() {
+    run_backend_unit_suite "Decode D5 unit tests" "decode D5 unit tests" "decode-d5"
+}
+
 run_recovery_unit_tests() {
     run_backend_unit_suite "TX1 recovery unit tests" "TX1 recovery unit tests" "recovery"
 }
@@ -216,6 +220,7 @@ main() {
     run_meter_key_tests
     run_registry_unit_tests
     run_decode_interface_tests
+    run_decode_d5_unit_tests
     local backend_unit_cleanup_ok=1
     if ! cleanup_backend_unit_image; then
         backend_unit_cleanup_ok=0
@@ -235,9 +240,9 @@ case "${1:---static}" in
     --static) main ;;
     --help)
         printf '%s\n' "Usage: ./scripts/test.sh [--static]" \
-            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep, meter-key, registry and decode-interface unit tests." \
+            "Runs syntax, static, environment-library, script, dynsec-contract, dynsec-bootstrap, ingest-contract, recovery, ACK sweep, meter-key, registry, decode-interface and D5 unit tests." \
             "A complete run on Debian 13 needs the python3 and shellcheck packages: apt-get install python3 shellcheck." \
-            "Recovery, ACK sweep, meter-key, registry and decode-interface unit tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
+            "Recovery, ACK sweep, meter-key, registry, decode-interface and D5 unit tests need a local Docker daemon. They build a temporary image from app/backend/Dockerfile.test and uv.lock." \
             "That build may pull the pinned Python and uv images and locked wheels. Host uv and host Python packages are not installed." \
             "Those test images are removed afterwards. They are not installed into production containers."
         ;;

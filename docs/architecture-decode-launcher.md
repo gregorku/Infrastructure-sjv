@@ -596,6 +596,8 @@ Porovnání:
 
 Neúplný, neplatný nebo neshodný výsledek znamená zamítnutí kandidáta. Úspěšné D5 samo kandidátní Image ID neschválí a produkční pin nezapíše.
 
+Zdrojový D5 klient je v `app/backend/sjv_decode/offline_client.py` a `d5.py`. Používá existující offline launcher a protokol `sjv-decode/1`, ne nový launcher a ne Docker Engine. Role musí být `sjv_decode_d5`. Spojení se nejdřív nastaví jako read-only, teprve potom běží `SELECT current_user`. Preflight předchází AES lookupu. Lookup jde jen přes `sjv_meter_aes_key_for_raw_telegram()`. KEK jen přes `load_kek()`. Výsledek se nezapisuje. Runtime běh D5 na skutečných telegramech tento zápis nedokládá; stav zůstává **NEPROVEDENO**, dokud ověření neproběhne. Role D5 nemá `SELECT` na `raw_telegrams.access_number`. Access number se proto nečte ze sloupce. Bere se z uloženého `canonical_frame` stejným pravidlem jako ingest v `sjv_ingest.wmbus_frame`: CI je bajt 10, u dlouhé TPL hlavičky `0x72`/`0x5B`/`0x7C` je ACC bajt 15, jinak bajt 11. D5 cílové hodnoty jsou `13` pro telegram `3082` a `22` pro telegram `7447`. HCA porovnání `221`/`0`, `176`/`221`, `base_hca = 106` a `history_17_hca` `188`/`221` přebírá tabulku v [wmbusmeters-sontex.md](wmbusmeters-sontex.md#ověřené-chování-na-skutečných-telegramových-vzorcích) a oddíl 8 tohoto dokumentu. Bajty telegramů v Gitu nejsou. Tento zápis je znovu nedekódoval.
+
 ## 9. Chybové a provozní scénáře
 
 Dočasné chyby nechají telegram ve frontě k dalšímu pokusu. Trvalé chyby po vyčerpání pokusů vedou k `decode_status = failed` a smazání řádku fronty, až na to bude mít worker grant a runtime. Neúplný výsledek se jako úspěšné dekódování neoznačí. D5 frontu ani `decode_status` nemění.
@@ -822,8 +824,7 @@ Z repozitáře nelze rozhodnout:
 - zda pozdější provozní image bude sestavení z 31. 12. 2026, nebo až image s mapováním 23 bajtů z 1. 1. 2027;
 - UID a GID budoucího workeru, testovacího účtu D5, mapování těchto hodnot z kontejneru na hostitele a OS účty launcheru a root helperu; ověří je D3, D5 a D6;
 - konkrétní skupiny a GID pro read-only čtení kandidáta a pinu, včetně mapování identity worker kontejneru; ověří je D2, D3 a D6;
-- jak D5 získá AES klíč telegramů 3082 a 7447 bez zápisu do produkčních tabulek a bez uložení klíče na disk;
-- zda D5 čte telegramy read-only z produkční databáze, nebo z oddělené testovací kopie mimo Git;
+- provozní dostupnost KEK a databázového endpointu pro účet a roli D5 zůstává mimo zdrojový klient; klient sám KEK práva ani publikaci PostgreSQL portu nemění;
 - zda root helper interně volá nové funkce v `docker.sh`, nebo má vlastní Engine klienta se stejným allowlistem;
 - zda produkční databáze už má head potřebný pro `sjv_worker` a AES lookup; head produkční DB je **NEOVĚŘENO**;
 - číselné prahy alertů fronty a stáří;

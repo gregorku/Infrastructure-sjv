@@ -8,8 +8,8 @@ Pracovní postup: ChatGPT analyzuje, navrhuje změny a kontroluje výsledky. Cur
 
 | Příkaz | Kde | Mění soubory | Účel |
 | --- | --- | --- | --- |
-| `./scripts/test.sh` | VPS s Dockerem; `python3` a `shellcheck` na hostiteli | jen `.test-tmp/` a vlastní dočasné backend unit-test objekty | statika, env, skripty, dynsec, backup logika, ingest kontrakt, recovery, ACK sweep, meter-key |
-| `app/backend/tests/isolated-backend-unit-test.sh` | volané z `test.sh`; VPS s Dockerem | jen objekty s labely tohoto běhu | dočasný `Dockerfile.test` image pro `test_recovery.py`, `test_ack_sweep.py`, `test_meter_keys.py` |
+| `./scripts/test.sh` | VPS s Dockerem; `python3` a `shellcheck` na hostiteli | jen `.test-tmp/` a vlastní dočasné backend unit-test objekty | statika, env, skripty, dynsec, backup logika, ingest kontrakt, recovery, ACK sweep, meter-key, registry, decode, D5 |
+| `app/backend/tests/isolated-backend-unit-test.sh` | volané z `test.sh`; VPS s Dockerem | jen objekty s labely tohoto běhu | dočasný `Dockerfile.test` image pro recovery, ACK sweep, meter keys, registry, decode a `test_sjv_decode_d5.py` |
 | `app/backend/tests/isolated-schema-test.sh` | VPS s Dockerem; technicky i jiný stroj s Dockerem | jen vlastní dočasné Docker objekty a `sjv-alembic-itest.*` | jednorázový integrační test migrací a recovery |
 | `app/backend/tests/isolated-mqtt-collector-test.sh` | VPS s Dockerem; technicky i jiný stroj s Dockerem | jen vlastní dočasné Docker objekty, image a `/tmp/sjv-mqtt-collector-*` | jednorázový izolovaný test MQTT collectoru proti disposable PostgreSQL a Mosquitto |
 | `./scripts/shellcheck.sh` | kde je ShellCheck | ne | lint Bash |

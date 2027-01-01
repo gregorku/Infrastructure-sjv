@@ -1,0 +1,739 @@
+"""Isolated D5 client checks. Uses throwaway frames and a fake launcher."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import os
+import pathlib
+import socket
+import struct
+import tempfile
+import threading
+import unittest
+from datetime import date
+from unittest.mock import patch
+
+from sjv_decode.d5 import (
+    D5_FRAME_LENGTH,
+    TELEGRAM_SPECS,
+    load_database_url,
+    public_result,
+    require_d5_login_url,
+    validate_offline_sontex_telegrams,
+)
+from sjv_decode.errors import DecodeError
+from sjv_decode.offline_client import (
+    OfflineLauncherClient,
+    VerifiedOfflineLauncherImage,
+    _isolated_d5_launcher_client,
+    require_verified_offline_image,
+)
+from sjv_decode.request import _build_decode_request
+from sjv_decode_isolated import TEST_METER_KEY
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+TEST_IMAGE_ID = "sha256:" + ("ab" * 32)
+OTHER_IMAGE_ID = "sha256:" + ("cd" * 32)
+_LENGTH = struct.Struct(">I")
+SONTEX_ID = "21771942"
+def _canonical_frame(*, access_number, fill, ci_field=0x7A):
+    frame = bytearray([fill]) * D5_FRAME_LENGTH
+    frame[0] = D5_FRAME_LENGTH - 1
+    frame[10] = ci_field
+    if ci_field in (0x72, 0x5B, 0x7C):
+        frame[15] = access_number
+    else:
+        frame[11] = access_number
+    return bytes(frame)
+
+
+FRAME_3082 = _canonical_frame(access_number=13, fill=0x11)
+FRAME_7447 = _canonical_frame(access_number=22, fill=0x22)
+MONTH_2026 = date(2026, 12, 1)
+MONTH_2027 = date(2027, 1, 1)
+
+
+def _sontex_payload(spec):
+    payload = {
+        "_": "telegram",
+        "driver": "sontex868",
+        "id": SONTEX_ID,
+        "current_consumption_hca": spec["expected"]["current_consumption_hca"],
+        "consumption_at_set_date_hca": spec["expected"]["consumption_at_set_date_hca"],
+        "base_hca": spec["expected"]["base_hca"],
+    }
+    for index in range(1, 18):
+        field = f"history_{index:02d}_hca"
+        payload[field] = spec["expected"].get(field, 0)
+    return payload
+
+
+PAYLOAD_3082 = _sontex_payload(TELEGRAM_SPECS[0])
+PAYLOAD_7447 = _sontex_payload(TELEGRAM_SPECS[1])
+
+
+class FakeCursor:
+    def __init__(self, row=None, rows=None):
+        self._row = row
+        self._rows = rows if rows is not None else ([] if row is None else [row])
+
+    def fetchone(self):
+        return self._row
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class FakeConn:
+    def __init__(
+        self,
+        *,
+        role="sjv_decode_d5",
+        envelope=("key", b"envelope", None, None),
+        driver="sontex868",
+        wmbus_id=SONTEX_ID,
+        meter_id=75,
+        frame_3082=FRAME_3082,
+        frame_7447=FRAME_7447,
+        month_3082=MONTH_2026,
+        month_7447=MONTH_2027,
+    ):
+        self.role = role
+        self.envelope = envelope
+        self.driver = driver
+        self.wmbus_id = wmbus_id
+        self.meter_id = meter_id
+        self.frame_3082 = frame_3082
+        self.frame_7447 = frame_7447
+        self.month_3082 = month_3082
+        self.month_7447 = month_7447
+        self._read_only = False
+        self.statements = []
+        self.events = []
+
+    @property
+    def read_only(self):
+        return self._read_only
+
+    @read_only.setter
+    def read_only(self, value):
+        self.events.append(("read_only", bool(value)))
+        self._read_only = bool(value)
+
+    def execute(self, sql, params=None):
+        text = " ".join(sql.split())
+        self.statements.append((text, params))
+        self.events.append(("sql", text))
+        upper = text.upper()
+        if upper.startswith(("INSERT", "UPDATE", "DELETE", "TRUNCATE", "ALTER", "DROP")):
+            raise AssertionError("D5 issued a write")
+        if "decode_queue" in text or "meter_readings" in text or "meter_hca" in text:
+            raise AssertionError("D5 touched a forbidden table")
+        if text == "SELECT current_user":
+            return FakeCursor((self.role,))
+        if "sjv_meter_aes_key_for_raw_telegram" in text:
+            return FakeCursor(self.envelope)
+        if "FROM public.raw_telegrams" in text:
+            telegram_id = params[0]
+            if telegram_id == 3082:
+                row = (3082, self.month_3082, self.meter_id, self.frame_3082)
+            elif telegram_id == 7447:
+                row = (7447, self.month_7447, self.meter_id, self.frame_7447)
+            else:
+                return FakeCursor(rows=[])
+            return FakeCursor(row=row, rows=[row])
+        if "FROM public.meters" in text:
+            return FakeCursor((self.driver, self.wmbus_id, "SON", "heat_cost_allocator"))
+        raise AssertionError("unexpected SQL")
+
+
+class FakeD5Client:
+    def __init__(
+        self,
+        *,
+        fail_preflight=False,
+        stdout_by_id=None,
+        warning=None,
+        frames=None,
+    ):
+        self.fail_preflight = fail_preflight
+        self.stdout_by_id = stdout_by_id or {
+            3082: json.dumps(PAYLOAD_3082, separators=(",", ":")),
+            7447: json.dumps(PAYLOAD_7447, separators=(",", ":")),
+        }
+        self.frames = frames or {3082: FRAME_3082, 7447: FRAME_7447}
+        self.warning = warning
+        self.verified = None
+        self.jsonl_lines = []
+        self.preflight_calls = 0
+
+    def verify_ready(self):
+        self.preflight_calls += 1
+        if self.fail_preflight:
+            raise DecodeError("launcher_unavailable")
+        image = object.__new__(VerifiedOfflineLauncherImage)
+        object.__setattr__(image, "_image_id", TEST_IMAGE_ID)
+        object.__setattr__(image, "_seal", object())
+        self.verified = image
+        return image
+
+    def decode(self, jsonl_line, verified_image):
+        self.jsonl_lines.append(jsonl_line)
+        request = json.loads(jsonl_line)
+        telegram = request["telegram"]
+        telegram_id = None
+        for raw_id, frame in self.frames.items():
+            if telegram == frame.hex().upper():
+                telegram_id = raw_id
+                break
+        if telegram_id is None:
+            raise DecodeError("invalid_telegram")
+        payload = json.loads(self.stdout_by_id[telegram_id])
+        if self.warning:
+            payload["warning"] = self.warning
+        return 0, json.dumps(payload, separators=(",", ":")), verified_image
+
+
+def _error_code(function, *args, **kwargs):
+    try:
+        function(*args, **kwargs)
+    except DecodeError as exc:
+        text = str(exc)
+        leaked = TEST_METER_KEY.hex() in text or TEST_METER_KEY.hex().upper() in text
+        if leaked or FRAME_3082.hex() in text or FRAME_7447.hex() in text:
+            raise AssertionError("secret material leaked into an error") from None
+        return exc.code
+    return None
+
+
+class FakeLauncherServer:
+    def __init__(self, directory, image_id, mode="ok", stdout=None):
+        self.directory = pathlib.Path(directory)
+        self.directory.chmod(0o750)
+        self.socket_path = str(self.directory / "launcher.sock")
+        self.image_id = image_id
+        self.mode = mode
+        self.stdout = stdout or json.dumps(PAYLOAD_3082, separators=(",", ":"))
+        self.requests = []
+        self._stop = threading.Event()
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(self.socket_path)
+        os.chmod(self.socket_path, 0o660)
+        self._server.listen(8)
+        self._server.settimeout(0.2)
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=2)
+        self._server.close()
+        try:
+            os.unlink(self.socket_path)
+        except OSError:
+            pass
+
+    def _serve(self):
+        while not self._stop.is_set():
+            try:
+                conn, _addr = self._server.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            try:
+                self._handle(conn)
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+
+    def _handle(self, conn):
+        conn.settimeout(1)
+        header = _recv_exact(conn, 4)
+        if header is None:
+            return
+        (length,) = _LENGTH.unpack(header)
+        body = _recv_exact(conn, length)
+        if body is None:
+            return
+        self.requests.append(body)
+        request = json.loads(body.decode("utf-8"))
+        request_id = request.get("request_id") if isinstance(request, dict) else ""
+        is_preflight = (
+            isinstance(request, dict)
+            and request.get("op") == "preflight"
+            and "jsonl" not in request
+            and "telegram" not in request
+            and "key" not in request
+        )
+        if is_preflight:
+            identity = OTHER_IMAGE_ID if self.mode == "mismatch_preflight" else self.image_id
+            response = {
+                "protocol": "sjv-decode/1",
+                "request_id": request_id or "",
+                "status": "ok",
+                "verified_image_identity": identity,
+            }
+            raw = json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode(
+                "utf-8"
+            )
+            conn.sendall(_LENGTH.pack(len(raw)) + raw)
+            return
+        identity = OTHER_IMAGE_ID if self.mode == "mismatch_image" else self.image_id
+        response = {
+            "protocol": "sjv-decode/1",
+            "request_id": request_id or "",
+            "status": "ok",
+            "code": "ok",
+            "verified_image_identity": identity,
+            "decoder_returncode": 0,
+            "decoder_stdout": self.stdout,
+        }
+        raw = json.dumps(response, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+        conn.sendall(_LENGTH.pack(len(raw)) + raw)
+
+
+def _recv_exact(conn, size):
+    chunks = []
+    remaining = size
+    while remaining:
+        chunk = conn.recv(remaining)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def _write_candidate(directory, image_id, mode=0o640):
+    directory = pathlib.Path(directory)
+    directory.chmod(0o750)
+    path = directory / "wmbusmeters-candidate-image"
+    path.write_text(image_id + "\n", encoding="ascii")
+    os.chmod(path, mode)
+    return str(path)
+
+
+class D5ClientTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.socket_dir = self.root / "decode-offline"
+        self.candidate_dir = self.root / "decode-candidate"
+        self.socket_dir.mkdir()
+        self.socket_dir.chmod(0o750)
+        self.candidate_dir.mkdir()
+        self.candidate_dir.chmod(0o750)
+        self.candidate_path = _write_candidate(self.candidate_dir, TEST_IMAGE_ID)
+        self.server = None
+        self.jsonl = _build_decode_request(FRAME_3082.hex(), TEST_METER_KEY, "sontex868")
+
+    def tearDown(self):
+        if self.server is not None:
+            self.server.close()
+
+    def _start_server(self, mode="ok"):
+        self.server = FakeLauncherServer(self.socket_dir, TEST_IMAGE_ID, mode=mode)
+        return self.server
+
+    def _client(self, **overrides):
+        uid = os.getuid()
+        gid = os.getgid()
+        values = {
+            "socket_path": str(self.socket_dir / "launcher.sock"),
+            "candidate_path": self.candidate_path,
+            "launcher_uid": uid,
+            "launcher_gid": gid,
+            "socket_uid": uid,
+            "socket_gid": gid,
+            "candidate_uid": uid,
+            "candidate_gid": gid,
+        }
+        values.update(overrides)
+        return _isolated_d5_launcher_client(**values)
+
+    def test_offline_client_constructor_takes_no_socket(self):
+        parameters = inspect.signature(OfflineLauncherClient.__init__).parameters
+        self.assertEqual(tuple(parameters), ("self",))
+        with self.assertRaises(TypeError):
+            OfflineLauncherClient(socket_path="/tmp/other.sock")
+
+    def test_live_offline_client_refuses_non_d5_process(self):
+        if os.getuid() == 11012 and os.getgid() == 11012:
+            self.skipTest("running as the D5 account")
+        self.assertEqual(_error_code(OfflineLauncherClient), "client_unauthorized")
+
+    def test_isolated_client_refuses_production_and_live_offline_paths(self):
+        from decode_launcher.identity import DEFAULT_CANDIDATE_FILE, DEFAULT_OFFLINE_SOCKET
+        from decode_launcher.identity import DEFAULT_PIN_FILE, DEFAULT_PRODUCTION_SOCKET
+        from decode_launcher.policy import OFFLINE_POLICY, PRODUCTION_POLICY
+
+        self.assertEqual(
+            _error_code(
+                _isolated_d5_launcher_client,
+                socket_path=DEFAULT_PRODUCTION_SOCKET,
+                candidate_path=self.candidate_path,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                candidate_uid=os.getuid(),
+                candidate_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        self.assertEqual(
+            _error_code(
+                _isolated_d5_launcher_client,
+                socket_path=str(self.socket_dir / "launcher.sock"),
+                candidate_path=DEFAULT_PIN_FILE,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                candidate_uid=os.getuid(),
+                candidate_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        self.assertEqual(
+            _error_code(
+                _isolated_d5_launcher_client,
+                socket_path=str(self.socket_dir / "launcher.sock"),
+                candidate_path=self.candidate_path,
+                launcher_uid=PRODUCTION_POLICY.launcher_uid,
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                candidate_uid=os.getuid(),
+                candidate_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        self.assertEqual(
+            _error_code(
+                _isolated_d5_launcher_client,
+                socket_path=DEFAULT_OFFLINE_SOCKET,
+                candidate_path=self.candidate_path,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                candidate_uid=os.getuid(),
+                candidate_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        self.assertEqual(
+            _error_code(
+                _isolated_d5_launcher_client,
+                socket_path=str(self.socket_dir / "launcher.sock"),
+                candidate_path=DEFAULT_CANDIDATE_FILE,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                candidate_uid=os.getuid(),
+                candidate_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        self.assertEqual(OFFLINE_POLICY.launcher_socket, DEFAULT_OFFLINE_SOCKET)
+
+    def test_missing_candidate_is_refused_before_decode(self):
+        self._start_server()
+        client = self._client(candidate_path=str(self.candidate_dir / "missing"))
+        self.assertEqual(_error_code(client.verify_ready), "candidate_identity_missing")
+
+    def test_preflight_has_no_jsonl_or_key(self):
+        self._start_server()
+        client = self._client()
+        verified = client.verify_ready()
+        self.assertEqual(verified.image_id, TEST_IMAGE_ID)
+        request = json.loads(self.server.requests[0].decode("utf-8"))
+        self.assertEqual(request["op"], "preflight")
+        self.assertNotIn("jsonl", request)
+        self.assertNotIn("telegram", request)
+        self.assertNotIn("key", request)
+
+    def test_decode_sends_jsonl_only_after_preflight(self):
+        self._start_server()
+        client = self._client()
+        verified = client.verify_ready()
+        returncode, stdout, decoded = client.decode(self.jsonl, verified)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(decoded.image_id, TEST_IMAGE_ID)
+        self.assertIn("sontex868", stdout)
+        decode_request = json.loads(self.server.requests[1].decode("utf-8"))
+        self.assertIn("jsonl", decode_request)
+        self.assertNotIn("op", decode_request)
+
+    def test_production_client_source_stays_offline_free(self):
+        source = (REPO_ROOT / "app/backend/sjv_decode/launcher_client.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("OFFLINE_POLICY", source)
+        self.assertNotIn("decode-offline", source)
+        offline = (REPO_ROOT / "app/backend/sjv_decode/offline_client.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("OFFLINE_POLICY", offline)
+        self.assertIn("/docker-data/infrastructure-sjv/decode-offline/launcher.sock", 
+                      (REPO_ROOT / "app/decode_launcher/identity.py").read_text(encoding="utf-8"))
+        self.assertNotIn("docker.sock", offline)
+        self.assertNotIn("logging", offline)
+        d5_source = (REPO_ROOT / "app/backend/sjv_decode/d5.py").read_text(encoding="utf-8")
+        self.assertIn("load_kek()", d5_source)
+        self.assertIn("sjv_meter_aes_key_for_raw_telegram", 
+                      (REPO_ROOT / "app/backend/sjv_keys/lookup.py").read_text(encoding="utf-8"))
+        self.assertNotIn("meter_aes_keys", d5_source)
+        self.assertNotIn("decode_raw_telegram", d5_source)
+        self.assertNotIn("ProductionLauncherClient", d5_source)
+        self.assertNotIn("docker.sock", d5_source)
+        self.assertNotIn("logging", d5_source)
+
+    def test_public_package_does_not_export_d5(self):
+        import sjv_decode
+
+        self.assertFalse(hasattr(sjv_decode, "validate_offline_sontex_telegrams"))
+        self.assertFalse(hasattr(sjv_decode, "OfflineLauncherClient"))
+        self.assertNotIn("validate_offline_sontex_telegrams", sjv_decode.__all__)
+
+    def test_production_verified_image_cannot_be_used_as_d5(self):
+        with self.assertRaises(DecodeError):
+            require_verified_offline_image(object())
+        with self.assertRaises(DecodeError):
+            VerifiedOfflineLauncherImage()
+
+
+class D5ValidationTest(unittest.TestCase):
+    def _run(self, conn, client):
+        with patch("sjv_decode.d5.OfflineLauncherClient", return_value=client), patch(
+            "sjv_decode.offline_client.require_verified_offline_image",
+            side_effect=lambda value: value,
+        ), patch(
+            "sjv_decode.d5.require_verified_offline_image",
+            side_effect=lambda value: value,
+        ), patch(
+            "sjv_decode.d5.load_kek",
+            return_value=b"k" * 32,
+        ), patch(
+            "sjv_decode.d5.decrypt_meter_key",
+            return_value=TEST_METER_KEY,
+        ):
+            return validate_offline_sontex_telegrams(conn)
+
+    def test_read_only_is_set_before_any_sql(self):
+        conn = FakeConn()
+        client = FakeD5Client()
+        self._run(conn, client)
+        self.assertGreaterEqual(len(conn.events), 2)
+        self.assertEqual(conn.events[0], ("read_only", True))
+        self.assertEqual(conn.events[1], ("sql", "SELECT current_user"))
+        self.assertTrue(all(event[0] != "sql" for event in conn.events[:1]))
+
+    def test_failed_read_only_runs_no_sql(self):
+        class ReadOnlyFailConn(FakeConn):
+            @property
+            def read_only(self):
+                return False
+
+            @read_only.setter
+            def read_only(self, value):
+                raise RuntimeError("cannot set read-only")
+
+        conn = ReadOnlyFailConn()
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "permission_denied")
+        self.assertEqual(conn.statements, [])
+        self.assertEqual(conn.events, [])
+        self.assertEqual(client.preflight_calls, 0)
+
+    def test_read_only_not_true_runs_no_sql(self):
+        class ReadOnlyIgnoredConn(FakeConn):
+            @property
+            def read_only(self):
+                return False
+
+            @read_only.setter
+            def read_only(self, value):
+                self.events.append(("read_only", bool(value)))
+
+        conn = ReadOnlyIgnoredConn()
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "permission_denied")
+        self.assertEqual(conn.statements, [])
+        self.assertEqual(conn.events, [("read_only", True)])
+        self.assertEqual(client.preflight_calls, 0)
+
+    def test_failed_preflight_happens_before_aes_lookup(self):
+        conn = FakeConn()
+        client = FakeD5Client(fail_preflight=True)
+        self.assertEqual(_error_code(self._run, conn, client), "launcher_unavailable")
+        self.assertEqual(conn.events[0], ("read_only", True))
+        self.assertEqual([item[0] for item in conn.statements], ["SELECT current_user"])
+        self.assertFalse(
+            any("sjv_meter_aes_key_for_raw_telegram" in item[0] for item in conn.statements)
+        )
+        self.assertFalse(any("FROM public.raw_telegrams" in item[0] for item in conn.statements))
+        self.assertEqual(client.jsonl_lines, [])
+
+    def test_worker_role_is_refused_before_preflight(self):
+        conn = FakeConn(role="sjv_worker")
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "permission_denied")
+        self.assertEqual(client.preflight_calls, 0)
+
+    def test_both_telegrams_are_validated_separately(self):
+        conn = FakeConn()
+        client = FakeD5Client()
+        results = self._run(conn, client)
+        self.assertEqual(len(results), 2)
+        self.assertEqual(results[0].raw_telegram_id, 3082)
+        self.assertEqual(results[1].raw_telegram_id, 7447)
+        self.assertEqual(results[0].access_number, 13)
+        self.assertEqual(results[1].access_number, 22)
+        self.assertEqual(results[0].payload["current_consumption_hca"], 221)
+        self.assertEqual(results[1].payload["current_consumption_hca"], 0)
+        self.assertEqual(results[0].payload["history_17_hca"], 188)
+        self.assertEqual(results[1].payload["history_17_hca"], 221)
+        self.assertTrue(results[0].complete)
+        self.assertTrue(results[1].complete)
+        self.assertFalse(results[0].eligible_for_storage)
+        self.assertFalse(results[1].eligible_for_storage)
+        self.assertEqual(client.preflight_calls, 1)
+        self.assertEqual(len(client.jsonl_lines), 2)
+        first = json.loads(client.jsonl_lines[0])
+        second = json.loads(client.jsonl_lines[1])
+        self.assertEqual(first["format"], "wmbus")
+        self.assertEqual(second["driver"], "sontex868")
+        self.assertNotEqual(first["telegram"], second["telegram"])
+        public_first = public_result(results[0])
+        public_second = public_result(results[1])
+        dumped = json.dumps({"telegram_3082": public_first, "telegram_7447": public_second})
+        self.assertNotIn(FRAME_3082.hex(), dumped)
+        self.assertNotIn(TEST_METER_KEY.hex(), dumped)
+        self.assertNotEqual(public_first["raw_telegram_id"], public_second["raw_telegram_id"])
+        writes = [
+            item[0]
+            for item in conn.statements
+            if item[0].split()[0] in {"INSERT", "UPDATE", "DELETE"}
+        ]
+        self.assertEqual(writes, [])
+
+    def test_warning_rejects_candidate(self):
+        conn = FakeConn()
+        client = FakeD5Client(warning="telegram only partially decoded (78 of 101 bytes)")
+        self.assertEqual(_error_code(self._run, conn, client), "incomplete_decode")
+
+    def test_wrong_hca_value_is_rejected(self):
+        conn = FakeConn()
+        bad = dict(PAYLOAD_3082)
+        bad["current_consumption_hca"] = 220
+        client = FakeD5Client(
+            stdout_by_id={
+                3082: json.dumps(bad, separators=(",", ":")),
+                7447: json.dumps(PAYLOAD_7447, separators=(",", ":")),
+            }
+        )
+        self.assertEqual(_error_code(self._run, conn, client), "unexpected_sontex_value")
+
+    def test_short_frame_is_rejected(self):
+        conn = FakeConn(frame_3082=b"\x11" * 190)
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "invalid_telegram")
+
+    def test_telegram_3082_requires_access_number_13(self):
+        self.assertEqual(TELEGRAM_SPECS[0]["raw_telegram_id"], 3082)
+        self.assertEqual(TELEGRAM_SPECS[0]["access_number"], 13)
+        conn = FakeConn()
+        client = FakeD5Client()
+        results = self._run(conn, client)
+        self.assertEqual(results[0].raw_telegram_id, 3082)
+        self.assertEqual(results[0].access_number, 13)
+        self.assertEqual(FRAME_3082[11], 13)
+
+    def test_telegram_7447_requires_access_number_22(self):
+        self.assertEqual(TELEGRAM_SPECS[1]["raw_telegram_id"], 7447)
+        self.assertEqual(TELEGRAM_SPECS[1]["access_number"], 22)
+        conn = FakeConn()
+        client = FakeD5Client()
+        results = self._run(conn, client)
+        self.assertEqual(results[1].raw_telegram_id, 7447)
+        self.assertEqual(results[1].access_number, 22)
+        self.assertEqual(FRAME_7447[11], 22)
+
+    def test_wrong_access_number_is_rejected(self):
+        conn = FakeConn(frame_3082=_canonical_frame(access_number=12, fill=0x11))
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "identity_mismatch")
+
+    def test_wrong_access_number_on_7447_is_rejected(self):
+        conn = FakeConn(frame_7447=_canonical_frame(access_number=21, fill=0x22))
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "identity_mismatch")
+
+    def test_long_header_access_number_is_read_from_canonical_frame(self):
+        frame_3082 = bytearray(_canonical_frame(access_number=13, fill=0x11, ci_field=0x72))
+        frame_7447 = bytearray(_canonical_frame(access_number=22, fill=0x22, ci_field=0x72))
+        frame_3082[11] = 99
+        frame_7447[11] = 98
+        self.assertEqual(frame_3082[10], 0x72)
+        self.assertEqual(frame_7447[10], 0x72)
+        self.assertEqual(frame_3082[15], 13)
+        self.assertEqual(frame_7447[15], 22)
+        self.assertNotEqual(frame_3082[11], 13)
+        self.assertNotEqual(frame_7447[11], 22)
+        conn = FakeConn(frame_3082=bytes(frame_3082), frame_7447=bytes(frame_7447))
+        client = FakeD5Client(frames={3082: bytes(frame_3082), 7447: bytes(frame_7447)})
+        results = self._run(conn, client)
+        self.assertEqual(results[0].raw_telegram_id, 3082)
+        self.assertEqual(results[1].raw_telegram_id, 7447)
+        self.assertEqual(results[0].access_number, 13)
+        self.assertEqual(results[1].access_number, 22)
+
+    def test_long_header_wrong_offset_value_is_rejected(self):
+        frame_3082 = bytearray(_canonical_frame(access_number=13, fill=0x11, ci_field=0x72))
+        frame_3082[15] = 12
+        frame_3082[11] = 13
+        conn = FakeConn(frame_3082=bytes(frame_3082))
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "identity_mismatch")
+
+    def test_wrong_meter_identity_is_rejected(self):
+        conn = FakeConn(wmbus_id="00000000")
+        client = FakeD5Client()
+        self.assertEqual(_error_code(self._run, conn, client), "identity_mismatch")
+
+    def test_database_url_must_name_d5(self):
+        self.assertEqual(
+            _error_code(
+                require_d5_login_url,
+                "postgresql://sjv_worker:secret@sjv-postgresql:5432/sjv",
+            ),
+            "database_login_rejected",
+        )
+        self.assertEqual(
+            require_d5_login_url("postgresql://sjv_decode_d5:secret@db:5432/sjv"),
+            "sjv_decode_d5",
+        )
+
+    def test_url_file_must_be_restricted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "database-url"
+            path.write_text(
+                "postgresql://sjv_decode_d5:secret@db:5432/sjv\n", encoding="utf-8"
+            )
+            os.chmod(path, 0o644)
+            self.assertEqual(
+                _error_code(load_database_url, url_file=str(path)),
+                "database_url_permissions",
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

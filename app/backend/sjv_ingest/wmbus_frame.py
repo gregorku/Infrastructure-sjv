@@ -57,7 +57,7 @@ def canonicalize_crc_valid_frame(
     if canonical is None or len(canonical) < 10:
         return None
     ci_field = canonical[10] if len(canonical) > 10 else None
-    access_number = _access_number(canonical, ci_field)
+    access_number = access_number_from_canonical_frame(canonical)
     if meter_key:
         resolved_key = meter_key
     else:
@@ -115,6 +115,20 @@ def _strip_format_b(frame: bytes) -> bytes | None:
         return None
     body[0] = len(body) - 1
     return bytes(body)
+
+
+def access_number_from_canonical_frame(canonical: bytes | None) -> int:
+    """Return ACC from a stored canonical frame, or -1 when it is absent.
+
+    Offsets are the same ones used at ingest: CI is ``canonical[10]``.
+    Long TPL headers ``0x72``, ``0x5B`` and ``0x7C`` keep ACC at
+    ``canonical[15]``. Other CI values keep ACC at ``canonical[11]``.
+    """
+    if not isinstance(canonical, (bytes, bytearray)) or len(canonical) < 11:
+        return -1
+    frame = bytes(canonical)
+    ci_field = frame[10] if len(frame) > 10 else None
+    return _access_number(frame, ci_field)
 
 
 def _access_number(canonical: bytes, ci_field: int | None) -> int:

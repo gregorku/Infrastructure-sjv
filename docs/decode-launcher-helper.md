@@ -141,6 +141,8 @@ Instalace a spuštění jednotek je samostatný operátorský krok po kontrole i
 
 Offline jednotku v běžném provozu nepovolovat ani nespouštět. D5 ji spustí jen na dobu ověření kandidáta.
 
+D5 klient není druhý launcher a helper socket neotevírá. `app/backend/sjv_decode/offline_client.py` a `d5.py` používají existující protokol `sjv-decode/1`: nejdřív `preflight` bez JSONL, potom decode s JSONL v IPC. Cesta socketu je jen `/docker-data/infrastructure-sjv/decode-offline/launcher.sock`. Produkční `decode_raw_telegram()` D5 nevolá, protože ta cesta vyžaduje `sjv_worker` a produkční pin. Izolovaná testovací cesta v `app/backend/tests/sjv_decode_isolated.py` D5 nenahrazuje. Tento zápis D5 nespouštěl.
+
 Po změně kódu launcheru nebo helperu stačí restartovat už nainstalované jednotky. Checkout se znovu nekopíruje do stacku. Po změně souboru jednotky ho znovu zkopírovat, `systemctl daemon-reload` a službu restartovat.
 
 ## Fail-closed

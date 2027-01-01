@@ -54,6 +54,8 @@ _LAUNCHER_TO_DECODE = {
     "client_unauthorized": "decoder_unverified",
     "launcher_unavailable": "decoder_unverified",
     "image_identity_unapproved": "decoder_unverified",
+    "candidate_identity_missing": "candidate_identity_missing",
+    "launcher_mode_rejected": "launcher_mode_rejected",
     "image_identity_mismatch": "image_identity_mismatch",
     "protocol_invalid": "protocol_invalid",
     "protocol_unsupported": "protocol_unsupported",
@@ -238,8 +240,11 @@ class _LauncherClient:
         decode_timeout_s,
         response_timeout_s,
         production,
+        identity_missing_code="image_identity_unapproved",
     ):
         if production and policy is not PRODUCTION_POLICY:
+            raise DecodeError("decoder_unverified")
+        if not isinstance(identity_missing_code, str) or identity_missing_code == "":
             raise DecodeError("decoder_unverified")
         self._policy = policy
         self._identity_policy = identity_policy
@@ -248,6 +253,7 @@ class _LauncherClient:
         self._decode_timeout_s = decode_timeout_s
         self._response_timeout_s = response_timeout_s
         self._production = production
+        self._identity_missing_code = identity_missing_code
         self._verified_image = None
 
     @property
@@ -343,11 +349,11 @@ class _LauncherClient:
         try:
             return read_image_id(
                 self._policy.identity_file,
-                "image_identity_unapproved",
+                self._identity_missing_code,
                 self._identity_policy,
             )
         except LauncherError:
-            raise DecodeError("image_identity_unapproved") from None
+            raise DecodeError(self._identity_missing_code) from None
 
     def _verify_socket_path(self):
         socket_path = self._policy.launcher_socket
