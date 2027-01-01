@@ -350,7 +350,7 @@ class DecodeInterfaceTest(unittest.TestCase):
         stdin = self.stdin_path.read_text(encoding="utf-8")
         request = json.loads(stdin)
         self.assertEqual(tuple(argv[-3:]), DECODER_ARGV_TAIL)
-        self.assertEqual(argv[0], sys.executable)
+        self.assertEqual(argv[0], str(FAKE_DECODER))
         self.assertNotIn(METER_KEY.hex().upper(), " ".join(argv))
         self.assertNotIn(METER_KEY.hex(), " ".join(argv))
         self.assertEqual(request["key"], METER_KEY.hex().upper())

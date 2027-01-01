@@ -104,11 +104,32 @@ require_local_docker() {
     return 0
 }
 
-require_state_dir() {
+assert_safe_state_path() {
     local state="$1"
     [[ "${state}" == /* && "${state}" != "/" && "${state}" != *..* ]] || die "Unsafe state directory: ${state}"
     [[ "${state}" != /docker-data && "${state}" != /docker-data/* ]] || die "Refusing state directory under /docker-data."
+}
+
+require_state_dir() {
+    local state="$1"
+    assert_safe_state_path "${state}"
     [[ ! -L "${state}" && -d "${state}" ]] || die "State directory is missing or is a symlink: ${state}"
+    STATE_DIR="${state}"
+}
+
+prepare_state_dir() {
+    local state="$1"
+    assert_safe_state_path "${state}"
+    if [[ -L "${state}" ]]; then
+        die "State directory is a symlink: ${state}"
+    fi
+    if [[ -e "${state}" ]]; then
+        [[ -d "${state}" && ! -L "${state}" ]] || die "State path exists and is not a safe directory: ${state}"
+    else
+        mkdir -m 700 -- "${state}" || die "Failed to create state directory: ${state}"
+    fi
+    [[ -d "${state}" && ! -L "${state}" ]] || die "State directory is missing or is a symlink: ${state}"
+    chmod 700 "${state}"
     STATE_DIR="${state}"
 }
 
@@ -299,7 +320,7 @@ fail_prepare() {
 
 cmd_prepare() {
     local built_id="" docker_rc=0
-    require_state_dir "$1"
+    prepare_state_dir "$1"
     require_local_docker || docker_rc=$?
     if [[ "${docker_rc}" -ne 0 ]]; then
         exit "${docker_rc}"
