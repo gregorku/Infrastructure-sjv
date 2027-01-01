@@ -622,7 +622,7 @@ def check_decode_d5(conn):
     expect_sqlstate(conn, "sjv_decode_d5", "INSERT INTO decode_queue DEFAULT VALUES", "42501")
     expect_sqlstate(conn, "sjv_decode_d5", "UPDATE raw_telegrams SET decode_status = 'decoded'", "42501")
     expect_sqlstate(conn, "sjv_decode_d5", "DELETE FROM raw_telegrams", "42501")
-    expect_sqlstate(conn, "sjv_decode_d5", "SELECT status FROM meters", "42501")
+    expect_sqlstate(conn, "sjv_decode_d5", "SELECT model FROM meters", "42501")
     expect_sqlstate(conn, "sjv_decode_d5", "SELECT id FROM meter_readings", "42501")
     expect_sqlstate(
         conn,
