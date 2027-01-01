@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 import uuid
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv_t_entrances", "sjv_t_entrances_r"))
 HEAD = "0042_decode_d5_role"
 FUNCTIONS = (
     "sjv_lock_building_entrances",

@@ -1,10 +1,11 @@
 """Isolated checks for R39 M1 meter_daily_values (schema, trigger, grants)."""
 
-import os
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv_t_md_values", "sjv_t_md_values_r"))
 
 
 def fail(message):

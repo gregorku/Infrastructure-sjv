@@ -8,11 +8,12 @@ Runs only inside the isolated-schema harness on empty disposable databases.
 from __future__ import annotations
 
 import hashlib
-import os
 import uuid
 from datetime import date, datetime, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.ack_sweep import (
     fetch_ack_candidates,
@@ -22,7 +23,7 @@ from sjv_ingest.ack_sweep import (
 )
 from sjv_ingest.recovery import default_hot_path_months
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_ack_sweep", "sjv_t_ack_sweep_r"))
 RUN = uuid.uuid4().hex[:12]
 MONTH = date(2026, 11, 1)
 OTHER_MONTH = date(2026, 10, 1)

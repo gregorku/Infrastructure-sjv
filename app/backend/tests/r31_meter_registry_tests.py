@@ -1,12 +1,13 @@
 """Isolated checks for R31 buildings/apartments/installations/replacements/registry."""
 
-import os
 import threading
 import time
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv_t_r31", "sjv_t_r31_r"))
 HEAD = "0042_decode_d5_role"
 
 

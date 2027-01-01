@@ -16,12 +16,13 @@ float. Until then the available gates are:
 
 from __future__ import annotations
 
-import os
 import threading
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from check_constraint_util import O4B_UINT_CHECKS, uint_check_mismatch
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
@@ -30,7 +31,7 @@ from sjv_ingest.evaluator import evaluate_item
 from sjv_ingest.restore import load_envelope
 from sjv_ingest.service import IngestRejected, accept
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_o4b", "sjv_t_o4b_r"))
 
 UINT32_MAX = 4294967295
 UINT64_MAX = 18446744073709551615

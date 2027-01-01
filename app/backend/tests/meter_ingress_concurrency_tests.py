@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.meter_ingress_filter import (
     IngressDecision,
@@ -14,7 +15,7 @@ from sjv_ingest.meter_ingress_filter import (
     lookup_meter_for_ingress_for_share,
 )
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_ing_conc", "sjv_t_ing_conc_r"))
 HEAD = "0042_decode_d5_role"
 OLD_ID = "aa110001"
 NEW_ID = "bb220002"

@@ -1,10 +1,10 @@
 """DB checks for target-model migrations 0019–0029."""
 
-import os
-
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv_t_target", "sjv_t_target_r"))
 HEAD = "0042_decode_d5_role"
 
 

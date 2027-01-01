@@ -1,12 +1,13 @@
 """Isolated checks for R39 M1b meter_daily_recompute_requests queue."""
 
-import os
 import threading
 import time
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv_t_md_recompute", "sjv_t_md_recompute_r"))
 
 
 def fail(message):

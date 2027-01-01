@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from decimal import Decimal
 
 import psycopg
 
+from isolated_database_url import isolated_schema_url
+
 from sjv_ingest.restore import load_envelope
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv", "sjv_repeat"))
 
 INT32_MAX = 2147483647
 INT64_MAX = 9223372036854775807

@@ -14,13 +14,15 @@ import pathlib
 import tempfile
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 from psycopg.types.json import Json
 
 from sjv_keys.meter_key import encrypt_meter_key
 from sjv_registry.audit import json_ready
 from sjv_registry.identity import derive_meter_key
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_aes_mig", "sjv_t_aes_mig_r"))
 HEAD = "0039_install_initial_lock_all"
 AES_KEY = b"SJVMETERKEY12345"
 KEK = bytes(range(32))

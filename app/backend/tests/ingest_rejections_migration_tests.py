@@ -7,18 +7,19 @@ transaction and roll back. Existing production-like rows are not committed.
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 from psycopg import sql
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Json
 
 from sjv_db.sql_script import sql_statements
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_rej_mig", "sjv_t_rej_mig_r"))
 HERE = Path(__file__).resolve().parent
 MIGRATION_SQL = HERE.parent.joinpath("alembic", "versions", "0031_post.sql")
 HEAD = "0042_decode_d5_role"

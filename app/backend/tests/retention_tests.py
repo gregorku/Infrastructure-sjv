@@ -1,12 +1,13 @@
 """Retention of ingest months older than 24 months on PostgreSQL 19."""
 
-import os
 from datetime import date, datetime, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 from psycopg import ClientCursor
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_retention", "sjv_t_retention_r"))
 
 PARENTS = (
     "ingest_payloads",

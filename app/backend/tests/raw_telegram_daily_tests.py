@@ -1,10 +1,11 @@
 """Isolated checks for R39 M2 raw_telegram_daily (schema, uniqueness, grants)."""
 
-import os
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv_t_raw_daily", "sjv_t_raw_daily_r"))
 
 FRAME_A = bytes.fromhex("aabbccddeeff001122334455")
 FRAME_B = bytes.fromhex("00112233445566778899aabb")

@@ -6,10 +6,11 @@ Runs as ``sjv_collector`` after bootstrap fixtures, same pattern as
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.ack import ApplicationAck, ApplicationAckError, AckResult
 from sjv_ingest.ack_loader import (
@@ -21,7 +22,7 @@ from sjv_ingest.contract import Envelope, Item, SourceTime, Frame
 from sjv_ingest.evaluator import evaluate_item
 from sjv_ingest.service import accept
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_ack_loader", "sjv_t_ack_loader_r"))
 
 _INSTANCE = "9f3c51a07be2d410"
 _TRACKED = (

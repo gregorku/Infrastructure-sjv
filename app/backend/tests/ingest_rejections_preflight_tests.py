@@ -6,18 +6,19 @@ stay inside this isolated database and roll back after each scenario.
 
 from __future__ import annotations
 
-import os
 import re
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 from psycopg import sql
 from psycopg.types.json import Json
 
 from sjv_db.sql_script import sql_statements
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_preflight", "sjv_t_preflight_r"))
 HERE = Path(__file__).resolve().parent
 PREFLIGHT = HERE.joinpath("ingest_rejections_preflight.sql")
 HEAD = "0042_decode_d5_role"

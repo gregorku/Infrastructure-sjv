@@ -10,12 +10,13 @@ shape, the script verifies and exits without inserting duplicates.
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timezone
 
 import psycopg
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+from isolated_database_url import isolated_schema_url
+
+URL = isolated_schema_url(("sjv", "sjv_repeat"))
 
 INT32_MAX = 2147483647
 INT64_MAX = 9223372036854775807

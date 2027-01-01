@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import psycopg
 
+from isolated_database_url import isolated_schema_url
+
 from check_constraint_util import SOURCE_TIME_UINT_CHECKS, uint_check_mismatch
 from sjv_ingest.restore import load_envelope
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_src_time", "sjv_t_src_time_r"))
 
 UINT32_MAX = 4294967295
 UINT64_MAX = 18446744073709551615

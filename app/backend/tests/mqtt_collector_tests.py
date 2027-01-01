@@ -17,9 +17,10 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from urllib.parse import unquote, urlparse
 
 import psycopg
+
+from isolated_database_url import isolated_mqtt_url
 from paho.mqtt.client import CallbackAPIVersion, Client
 from paho.mqtt.enums import MQTTProtocolVersion
 
@@ -42,7 +43,6 @@ from sjv_ingest.wmbus_dll import encode_manufacturer_code
 from wmbus_crc_ref import format_b_frame_with_crc
 
 HEAD = "0042_decode_d5_role"
-ISOLATED_DB_PREFIX = "sjv-mqtt-pg-"
 ISOLATED_MQTT_PREFIX = "sjv-mqtt-broker-"
 FORBIDDEN_HOSTS = frozenset(
     {
@@ -67,23 +67,7 @@ def fail(message):
 
 
 def isolated_database_url():
-    raw = os.environ.get("SJV_DATABASE_URL")
-    if not raw:
-        fail("SJV_DATABASE_URL is missing")
-    url = raw.replace("postgresql+psycopg://", "postgresql://", 1)
-    parsed = urlparse(url)
-    user = unquote(parsed.username or "")
-    host = parsed.hostname or ""
-    database = unquote((parsed.path or "").lstrip("/"))
-    if parsed.scheme != "postgresql":
-        fail(f"refusing non-PostgreSQL URL scheme {parsed.scheme!r}")
-    if user != "sjv_bootstrap":
-        fail(f"refusing database user {user!r}")
-    if database not in {"sjv", "sjv_repeat"}:
-        fail(f"refusing database {database!r}")
-    if host in FORBIDDEN_HOSTS or not host.startswith(ISOLATED_DB_PREFIX):
-        fail(f"refusing database host {host!r}")
-    return url
+    return isolated_mqtt_url(("sjv", "sjv_repeat"))
 
 
 def isolated_mqtt_host():

@@ -3,18 +3,19 @@ bootstrap superuser only to create a device and an endpoint. ``accept``
 itself runs as ``sjv_collector``.
 """
 
-import os
 import threading
 from datetime import date, datetime, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.contract import Envelope, Fragment, Frame, Item, SourceTime
 from sjv_ingest.restore import load_envelope
 from sjv_ingest.evaluator import _ADVISORY_LOCK_SQL, evaluate_item
 from sjv_ingest.service import IngestRejected, accept
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_accept", "sjv_t_accept_r"))
 UNTOUCHED = (
     "telegram_dedup_keys",
     "raw_telegrams",

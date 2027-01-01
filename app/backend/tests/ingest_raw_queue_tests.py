@@ -5,10 +5,11 @@ Does not run the decode worker. Uses sjv_collector after bootstrap fixtures.
 
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.ack_loader import build_application_ack
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
@@ -17,7 +18,7 @@ from sjv_ingest.service import accept
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 from wmbus_crc_ref import format_b_frame_with_crc
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_raw_queue", "sjv_t_raw_queue_r"))
 HEAD = "0042_decode_d5_role"
 INSTANCE = "9f3c51a07be2d410"
 INSTANCE_B = "1a2b3c4d5e6f7081"

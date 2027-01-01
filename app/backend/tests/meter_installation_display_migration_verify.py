@@ -12,9 +12,9 @@ and uses the same SJV_DATABASE_URL that the isolated harness gives Alembic.
 
 from __future__ import annotations
 
-import os
-
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 REV_0014 = "0014_meter_installations"
 REV_0041 = "0041_meter_installation_display"
@@ -31,10 +31,7 @@ def fail(message):
 
 
 def database_url():
-    raw = os.environ.get("SJV_DATABASE_URL")
-    if raw is None or raw.strip() == "":
-        fail("SJV_DATABASE_URL is missing")
-    return raw.replace("postgresql+psycopg://", "postgresql://", 1)
+    return isolated_schema_url(("sjv", "sjv_repeat"))
 
 
 def current_revision(conn):

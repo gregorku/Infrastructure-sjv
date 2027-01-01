@@ -8,10 +8,11 @@ Does not target production. Device codes are unique per process. The shared
 
 from __future__ import annotations
 
-import os
 import uuid
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.auth_resolve import (
     AuthResolveError,
@@ -20,7 +21,7 @@ from sjv_ingest.auth_resolve import (
     resolve_trusted_auth,
 )
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_auth_resolve", "sjv_t_auth_resolve_r"))
 RUN = uuid.uuid4().hex[:12]
 
 

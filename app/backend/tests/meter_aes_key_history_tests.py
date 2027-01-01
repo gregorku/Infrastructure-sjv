@@ -16,6 +16,8 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 
+from isolated_database_url import isolated_schema_url
+
 from sjv_keys.lookup import MeterAesLookupError, lookup_meter_aes_key_enc
 from sjv_keys.meter_key import decrypt_meter_key, load_kek
 from sjv_meter_import.importer import run_import
@@ -28,7 +30,7 @@ from sjv_registry import (
     rotate_meter_aes_key,
 )
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_aes_keys", "sjv_t_aes_keys_r"))
 HEAD = "0042_decode_d5_role"
 AES_KEY = b"SJVMETERKEY12345"
 AES_KEY_OTHER = b"SJVMETERKEY54321"

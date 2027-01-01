@@ -1,14 +1,15 @@
 """Live checks for the ingest migration. Prints no passwords."""
 
-import os
 from pathlib import Path
 
 import psycopg
 
 from check_constraint_util import ALL_UINT_CHECKS, uint_check_mismatch
+from isolated_database_url import isolated_schema_url
 from sjv_db.sql_script import sql_statements
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+ISOLATED_D5_DATABASES = frozenset({"sjv_t_schema", "sjv_t_schema_r"})
+URL = isolated_schema_url(ISOLATED_D5_DATABASES)
 VERSIONS = Path(__file__).resolve().parents[1] / "alembic" / "versions"
 D5_RAW_COLUMNS = (
     "id",
@@ -27,8 +28,6 @@ PUBLIC_TRIGGER_FUNCTIONS = (
     "public.sjv_meter_daily_values_reading_ok()",
     "public.sjv_esp_payload_item_esp_queue_v1()",
 )
-ISOLATED_D5_DATABASES = frozenset({"sjv_t_schema", "sjv_t_schema_r"})
-
 TABLES = (
     "source_streams",
     "meters",
@@ -133,6 +132,43 @@ def require_isolated_d5_database(conn):
     database = conn.execute("SELECT current_database()").fetchone()[0]
     if database not in ISOLATED_D5_DATABASES:
         fail(f"decode D5 negative checks refuse database {database}")
+
+
+def check_sjv_owner_default_acl(conn):
+    rows = conn.execute(
+        """
+        SELECT defacl.defaclobjtype::text,
+               pg_get_userbyid(defacl.defaclrole),
+               n.nspname,
+               pg_get_userbyid(acl.grantor),
+               pg_get_userbyid(acl.grantee),
+               acl.privilege_type,
+               acl.is_grantable
+          FROM pg_default_acl AS defacl
+          JOIN pg_namespace AS n ON n.oid = defacl.defaclnamespace
+          CROSS JOIN LATERAL aclexplode(defacl.defaclacl) AS acl
+         WHERE defacl.defaclrole = 'sjv_owner'::regrole
+           AND n.nspname = 'public'
+           AND defacl.defaclobjtype IN ('r', 'S')
+           AND acl.grantee = 'sjv_readonly'::regrole
+         ORDER BY 1, 6
+        """
+    ).fetchall()
+    expected = {
+        ("S", "sjv_owner", "public", "sjv_owner", "sjv_readonly", "SELECT", False),
+        ("r", "sjv_owner", "public", "sjv_owner", "sjv_readonly", "SELECT", False),
+    }
+    actual = {tuple(row) for row in rows}
+    missing = expected - actual
+    if missing:
+        fail(
+            "sjv_owner default ACL is missing on the isolated clone: "
+            + ", ".join(
+                f"{objtype}/{privilege}"
+                for objtype, _role, _schema, _grantor, _grantee, privilege, _grantable
+                in sorted(missing)
+            )
+        )
 
 
 D5_OWNERSHIP_CATALOG_COLUMNS = (
@@ -663,6 +699,8 @@ def expect_sqlstate(conn, role, statement, sqlstate):
 
 def main():
     with psycopg.connect(URL, autocommit=True) as conn:
+        require_isolated_d5_database(conn)
+        check_sjv_owner_default_acl(conn)
         missing = conn.execute(
             "SELECT name FROM unnest(%s::text[]) AS name "
             "WHERE NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = name AND relkind IN ('r', 'p'))",

@@ -1,8 +1,9 @@
 """Isolated PG checks: currently installed meters vs historical vs unknown."""
 
-import os
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.meter_ingress_filter import (
     IngressDecision,
@@ -14,7 +15,7 @@ from sjv_ingest.meter_ingress_filter import (
 from sjv_ingest.wmbus_crc import may_create_raw_telegram
 from sjv_ingest.wmbus_dll import encode_manufacturer_code
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_ing_filter", "sjv_t_ing_filter_r"))
 HEAD = "0042_decode_d5_role"
 
 

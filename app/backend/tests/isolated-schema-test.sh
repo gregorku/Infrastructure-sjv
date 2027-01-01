@@ -1287,6 +1287,56 @@ require_owned_postgres() {
     fi
 }
 
+sjv_owner_default_acl_present() {
+    local database="$1"
+    local present
+    present="$(
+        docker exec "${CONTAINER}" psql -U sjv_bootstrap -d "${database}" -v ON_ERROR_STOP=1 -tAc \
+            "SELECT CASE WHEN
+                (SELECT count(*)
+                   FROM pg_default_acl AS defacl
+                   CROSS JOIN LATERAL aclexplode(defacl.defaclacl) AS acl
+                  WHERE defacl.defaclrole = 'sjv_owner'::regrole
+                    AND defacl.defaclnamespace = 'public'::regnamespace
+                    AND defacl.defaclobjtype = 'r'
+                    AND acl.grantor = 'sjv_owner'::regrole
+                    AND acl.grantee = 'sjv_readonly'::regrole
+                    AND acl.privilege_type = 'SELECT'
+                    AND NOT acl.is_grantable) = 1
+            AND (SELECT count(*)
+                   FROM pg_default_acl AS defacl
+                   CROSS JOIN LATERAL aclexplode(defacl.defaclacl) AS acl
+                  WHERE defacl.defaclrole = 'sjv_owner'::regrole
+                    AND defacl.defaclnamespace = 'public'::regnamespace
+                    AND defacl.defaclobjtype = 'S'
+                    AND acl.grantor = 'sjv_owner'::regrole
+                    AND acl.grantee = 'sjv_readonly'::regrole
+                    AND acl.privilege_type = 'SELECT'
+                    AND NOT acl.is_grantable) = 1
+             THEN '1' ELSE '0' END"
+    )"
+    printf '%s' "${present}" | tr -d '[:space:]'
+}
+
+ensure_sjv_owner_default_acl() {
+    local database="$1"
+    assert_safe_db_name "${database}"
+    require_owned_postgres
+    # Same default ACL as postgresql/docker-entrypoint-initdb.d/20-roles.sql.
+    # sjv already receives these rules at container init. Empty databases
+    # created from template1 do not. Skip ALTER when both rules already exist.
+    if [[ "$(sjv_owner_default_acl_present "${database}")" == "1" ]]; then
+        return 0
+    fi
+    docker exec "${CONTAINER}" psql -U sjv_bootstrap -d "${database}" -v ON_ERROR_STOP=1 \
+        -c "ALTER DEFAULT PRIVILEGES FOR ROLE sjv_owner IN SCHEMA public GRANT SELECT ON TABLES TO sjv_readonly" \
+        -c "ALTER DEFAULT PRIVILEGES FOR ROLE sjv_owner IN SCHEMA public GRANT SELECT ON SEQUENCES TO sjv_readonly" >/dev/null
+    if [[ "$(sjv_owner_default_acl_present "${database}")" != "1" ]]; then
+        printf '%s\n' "sjv_owner default ACL is missing on isolated database '${database}'." >&2
+        exit 1
+    fi
+}
+
 grant_isolated_database() {
     local database="$1"
     assert_safe_db_name "${database}"
@@ -1297,6 +1347,7 @@ grant_isolated_database() {
         -c "REVOKE ALL ON SCHEMA public FROM PUBLIC" \
         -c "GRANT USAGE, CREATE ON SCHEMA public TO sjv_owner" \
         -c "GRANT USAGE ON SCHEMA public TO sjv_api, sjv_collector, sjv_worker, sjv_maintenance, sjv_readonly, sjv_provision, sjv_decode_d5, pgbackrest" >/dev/null
+    ensure_sjv_owner_default_acl "${database}"
 }
 
 revoke_decode_d5_connect() {
@@ -1413,6 +1464,7 @@ if [[ "${ready}" -ne 1 ]]; then
     exit 1
 fi
 remember_created_database "sjv"
+ensure_sjv_owner_default_acl "sjv"
 
 write_url() {
     local database="$1"
@@ -1736,7 +1788,7 @@ os.execvp(sys.argv[1], sys.argv[1:])'
 run_unit_tests() {
     # psycopg comes from the test image (/opt/sjv-venv); never use host python3/uv here.
     local name logfile status
-    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py test_0014_historical_schema.py test_audit_logs_aes_indexes.py; do
+    for name in test_recovery.py test_application_ack.py test_esp_queue_msg_key.py test_evaluator_o1.py test_esp_queue_immutable.py test_ingest_contract.py test_check_constraint_util.py test_trusted_esp_unit.py test_wire_esp.py test_auth_resolve.py test_orchestrator.py test_mqtt_rejection.py test_collector.py test_ingress_gate.py test_ack_sweep.py test_meter_ingress_filter.py test_wmbus_crc.py test_wmbus_dll.py test_wmbus_frame.py test_sjv_registry.py test_sjv_meter_import.py test_0014_historical_schema.py test_audit_logs_aes_indexes.py test_isolated_database_guard.py; do
         logfile="${TEST_ROOT}/unit-${name%.py}.log"
         set +e
         if [[ "${name}" == "test_sjv_registry.py" ]]; then

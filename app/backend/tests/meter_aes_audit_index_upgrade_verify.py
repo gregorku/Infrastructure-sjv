@@ -12,10 +12,11 @@ use the live database. Scenario commands:
 
 from __future__ import annotations
 
-import os
 import sys
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 AES_INDEXES = (
     (
@@ -48,10 +49,9 @@ def fail(message):
 
 
 def database_url():
-    raw = os.environ.get("SJV_DATABASE_URL")
-    if raw is None or raw.strip() == "":
-        fail("SJV_DATABASE_URL is missing")
-    return raw.replace("postgresql+psycopg://", "postgresql://", 1)
+    return isolated_schema_url(
+        ("sjv_t_aes_idx_ok", "sjv_t_aes_idx_gap", "sjv_t_aes_idx_bad")
+    )
 
 
 def current_revision(conn):

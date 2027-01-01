@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 
 from sjv_ingest.ack import APPLICATION_ACK_STATUSES
 from sjv_ingest.ack_loader import build_application_ack
@@ -20,7 +21,7 @@ from sjv_ingest.trusted_esp import (
 )
 from sjv_ingest.tx import ingest_transaction
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_trusted_esp", "sjv_t_trusted_esp_r"))
 
 # All values: 16 lowercase hex, mutually unique, disjoint from o4b_tests
 # (aaaaaaaaaaaaaaaa / bbbbbbbbbbbbbbbb / cccccccccccccccc / eeeeeeeeeeeeeeee).

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import os
 import threading
 from datetime import date, datetime, timezone
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 from psycopg.errors import DeadlockDetected, SerializationFailure
 
 from sjv_ingest.contract import Envelope, Frame, Item, SourceTime
@@ -21,7 +22,7 @@ from sjv_ingest.recovery import (
 )
 from sjv_ingest.service import accept
 
-URL = os.environ["SJV_DATABASE_URL"].replace("postgresql+psycopg://", "postgresql://", 1)
+URL = isolated_schema_url(("sjv_t_recovery", "sjv_t_recovery_r"))
 
 
 def fail(message):

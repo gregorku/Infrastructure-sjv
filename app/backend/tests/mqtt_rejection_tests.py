@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import threading
 import uuid
 from datetime import date, datetime, timedelta, timezone
-from urllib.parse import unquote, urlparse
 
 import psycopg
+
+from isolated_database_url import isolated_schema_url
 from psycopg import sql
 from psycopg.errors import UniqueViolation
 
@@ -43,61 +43,7 @@ from sjv_ingest.wmbus_dll import encode_manufacturer_code
 from wmbus_crc_ref import format_b_frame_with_crc
 
 HEAD = "0042_decode_d5_role"
-ISOLATED_HOST_PREFIX = "sjv-alembic-pg-"
-ISOLATED_DATABASES = frozenset(
-    {
-        "sjv_t_schema",
-        "sjv_t_preflight",
-        "sjv_t_rej_mig",
-        "sjv_t_accept",
-        "sjv_t_retention",
-        "sjv_t_recovery",
-        "sjv_t_ack_loader",
-        "sjv_t_o4b",
-        "sjv_t_trusted_esp",
-        "sjv_t_auth_resolve",
-        "sjv_t_ack_sweep",
-        "sjv_t_src_time",
-        "sjv_t_md_values",
-        "sjv_t_md_recompute",
-        "sjv_t_raw_daily",
-        "sjv_t_raw_queue",
-        "sjv_t_md_close",
-        "sjv_t_r31",
-        "sjv_t_registry",
-        "sjv_t_entrances",
-        "sjv_t_ing_filter",
-        "sjv_t_ing_conc",
-        "sjv_t_ing_ack",
-        "sjv_t_mqtt_rej",
-        "sjv_t_target",
-        "sjv_t_schema_r",
-        "sjv_t_preflight_r",
-        "sjv_t_rej_mig_r",
-        "sjv_t_accept_r",
-        "sjv_t_retention_r",
-        "sjv_t_recovery_r",
-        "sjv_t_ack_loader_r",
-        "sjv_t_o4b_r",
-        "sjv_t_trusted_esp_r",
-        "sjv_t_auth_resolve_r",
-        "sjv_t_ack_sweep_r",
-        "sjv_t_src_time_r",
-        "sjv_t_md_values_r",
-        "sjv_t_md_recompute_r",
-        "sjv_t_raw_daily_r",
-        "sjv_t_raw_queue_r",
-        "sjv_t_md_close_r",
-        "sjv_t_r31_r",
-        "sjv_t_registry_r",
-        "sjv_t_entrances_r",
-        "sjv_t_ing_filter_r",
-        "sjv_t_ing_conc_r",
-        "sjv_t_ing_ack_r",
-        "sjv_t_mqtt_rej_r",
-        "sjv_t_target_r",
-    }
-)
+MQTT_REJECTION_DATABASES = frozenset({"sjv_t_mqtt_rej", "sjv_t_mqtt_rej_r"})
 SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501"
 SQLSTATE_SEQUENCE_LIMIT = "2200H"
 SQLSTATE_RAISE_EXCEPTION = "P0001"
@@ -120,32 +66,7 @@ def fail(message):
     raise SystemExit(message)
 
 
-def isolated_database_url():
-    raw = os.environ.get("SJV_DATABASE_URL")
-    if not raw:
-        fail("SJV_DATABASE_URL is missing")
-    url = raw.replace("postgresql+psycopg://", "postgresql://", 1)
-    parsed = urlparse(url)
-    user = unquote(parsed.username or "")
-    host = parsed.hostname or ""
-    database = unquote((parsed.path or "").lstrip("/"))
-    if parsed.scheme != "postgresql":
-        fail(f"refusing non-PostgreSQL URL scheme {parsed.scheme!r}")
-    if user != "sjv_bootstrap":
-        fail(f"refusing database user {user!r}; isolated tests require sjv_bootstrap")
-    if database not in ISOLATED_DATABASES:
-        fail(f"refusing database {database!r}; expected an isolated integration clone")
-    if not host.startswith(ISOLATED_HOST_PREFIX) or host == ISOLATED_HOST_PREFIX:
-        fail(
-            "refusing database host "
-            f"{host!r}; expected isolated container {ISOLATED_HOST_PREFIX}<run-id>"
-        )
-    if parsed.query or parsed.fragment:
-        fail("refusing database URL with query or fragment")
-    return url
-
-
-URL = isolated_database_url()
+URL = isolated_schema_url(MQTT_REJECTION_DATABASES)
 
 
 def sqlstate_of(exc):
@@ -176,8 +97,8 @@ def require_isolated_database(conn):
     database, user, session_user = conn.execute(
         "SELECT current_database(), current_user, session_user"
     ).fetchone()
-    if database not in ISOLATED_DATABASES:
-        fail(f"connected database {database!r} is not an isolated schema target")
+    if database not in MQTT_REJECTION_DATABASES:
+        fail(f"connected database {database!r} is not an isolated MQTT rejection target")
     if user != "sjv_bootstrap" or session_user != "sjv_bootstrap":
         fail(f"connected role is {user!r}/{session_user!r}, expected sjv_bootstrap")
     collector = conn.execute(
