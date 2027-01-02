@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import io
 import json
 import os
 import pathlib
@@ -19,6 +20,7 @@ from sjv_decode.d5 import (
     D5_FRAME_LENGTH,
     TELEGRAM_SPECS,
     load_database_url,
+    main as d5_main,
     public_result,
     require_d5_login_url,
     validate_offline_sontex_telegrams,
@@ -168,6 +170,9 @@ class FakeConn:
             )
             return FakeCursor(row=row, rows=[row])
         raise AssertionError("unexpected SQL")
+
+    def close(self):
+        self.events.append(("close", True))
 
 
 class FakeD5Client:
@@ -1227,6 +1232,258 @@ class D5KekCredentialTest(unittest.TestCase):
         os.chmod(path, 0o600)
         self.assertTrue(load_kek(path) == self.other_kek)
         self.assertEqual(APP_KEK_PATH, "/docker-data/infrastructure-sjv/secrets/app-kek")
+
+
+class D5DiagnosticPhaseTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.url_file = pathlib.Path(self.temp.name) / "database.url"
+        self.secret_url = (
+            "postgresql://sjv_decode_d5:SuperSecretPass@127.0.0.1:5432/sjv"
+        )
+        self.url_file.write_text(self.secret_url + "\n", encoding="utf-8")
+        os.chmod(self.url_file, 0o600)
+        self.leak = " ".join(
+            (
+                self.secret_url,
+                FRAME_3082.hex(),
+                TEST_METER_KEY.hex(),
+                "aes-envelope",
+                "kek-material",
+                "decoder-stdout",
+            )
+        )
+
+    def _assert_safe_phase(self, stderr, stdout, phase):
+        self.assertEqual(stderr, f"d5_failed phase={phase}\n")
+        self.assertEqual(stdout, "")
+        for secret in (
+            "SuperSecretPass",
+            self.secret_url,
+            FRAME_3082.hex(),
+            FRAME_3082.hex().upper(),
+            TEST_METER_KEY.hex(),
+            "aes-envelope",
+            "kek-material",
+            "decoder-stdout",
+            "Traceback",
+            "RuntimeError",
+            self.leak,
+        ):
+            self.assertNotIn(secret, stderr)
+            self.assertNotIn(secret, stdout)
+
+    def _run_main(self, conn, client, extra_patches=()):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        patches = [
+            patch("psycopg.connect", return_value=conn),
+            patch("sjv_decode.d5.OfflineLauncherClient", return_value=client),
+            patch(
+                "sjv_decode.offline_client.require_verified_offline_image",
+                side_effect=lambda value: value,
+            ),
+            patch(
+                "sjv_decode.d5.require_verified_offline_image",
+                side_effect=lambda value: value,
+            ),
+            patch("sjv_decode.d5.load_d5_kek", return_value=b"k" * 32),
+            patch("sjv_decode.d5.decrypt_meter_key", return_value=TEST_METER_KEY),
+            patch(
+                "sjv_keys.meter_key.load_kek",
+                side_effect=AssertionError("D5 must not use production load_kek()"),
+            ),
+            patch("sys.stdout", stdout),
+            patch("sys.stderr", stderr),
+        ]
+        patches.extend(extra_patches)
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        rc = d5_main(["--url-file", str(self.url_file)])
+        return rc, stdout.getvalue(), stderr.getvalue()
+
+    def test_database_connect_failure_reports_phase(self):
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with patch(
+            "psycopg.connect", side_effect=RuntimeError(self.leak)
+        ), patch("sys.stdout", stdout), patch("sys.stderr", stderr):
+            rc = d5_main(["--url-file", str(self.url_file)])
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr.getvalue(), stdout.getvalue(), "database_connect")
+
+    def test_offline_preflight_failure_reports_phase(self):
+        client = FakeD5Client()
+        client.verify_ready = lambda: (_ for _ in ()).throw(RuntimeError(self.leak))
+        rc, stdout, stderr = self._run_main(FakeConn(), client)
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "offline_launcher_preflight")
+
+    def test_aes_lookup_failure_reports_phase(self):
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            FakeD5Client(),
+            extra_patches=(
+                patch(
+                    "sjv_decode.d5.lookup_decode_d5_meter_aes_key_enc",
+                    side_effect=RuntimeError(self.leak),
+                ),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "telegram_3082_aes_lookup")
+
+    def test_kek_load_failure_reports_phase(self):
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            FakeD5Client(),
+            extra_patches=(
+                patch("sjv_decode.d5.load_d5_kek", side_effect=RuntimeError(self.leak)),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "telegram_3082_kek_load")
+
+    def test_key_decrypt_failure_reports_phase(self):
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            FakeD5Client(),
+            extra_patches=(
+                patch(
+                    "sjv_decode.d5.decrypt_meter_key",
+                    side_effect=RuntimeError(self.leak),
+                ),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "telegram_3082_key_decrypt")
+
+    def test_launcher_decode_failure_reports_phase(self):
+        client = FakeD5Client()
+        client.decode = lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            RuntimeError(self.leak)
+        )
+        rc, stdout, stderr = self._run_main(FakeConn(), client)
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "telegram_3082_decode")
+
+    def test_result_validation_failure_reports_phase(self):
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            FakeD5Client(),
+            extra_patches=(
+                patch(
+                    "sjv_decode.d5.interpret_decoder_output",
+                    side_effect=RuntimeError(self.leak),
+                ),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "telegram_3082_result_validation")
+
+    def test_returned_image_identity_failure_reports_result_validation(self):
+        calls = {"count": 0}
+
+        def require_image(value):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return value
+            raise RuntimeError(self.leak)
+
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            FakeD5Client(),
+            extra_patches=(
+                patch(
+                    "sjv_decode.d5.require_verified_offline_image",
+                    side_effect=require_image,
+                ),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(calls["count"], 2)
+        self._assert_safe_phase(stderr, stdout, "telegram_3082_result_validation")
+        self.assertNotIn("telegram_3082_decode", stderr)
+
+    def test_second_telegram_aes_lookup_failure_reports_phase(self):
+        client = FakeD5Client()
+        seen = []
+
+        def lookup(_conn, raw_telegram_id, _partition_month):
+            seen.append(raw_telegram_id)
+            if raw_telegram_id == 3082:
+                return {
+                    "key_id": "key",
+                    "aes_key_enc": b"envelope",
+                    "valid_from": None,
+                    "valid_to": None,
+                }
+            raise RuntimeError(self.leak)
+
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            client,
+            extra_patches=(
+                patch(
+                    "sjv_decode.d5.lookup_decode_d5_meter_aes_key_enc",
+                    side_effect=lookup,
+                ),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self.assertEqual(seen, [3082, 7447])
+        self.assertEqual(len(client.jsonl_lines), 1)
+        self._assert_safe_phase(stderr, stdout, "telegram_7447_aes_lookup")
+        self.assertNotIn("telegram_3082_aes_lookup", stderr)
+        self.assertNotIn(FRAME_7447.hex(), stderr)
+        self.assertNotIn(FRAME_7447.hex().upper(), stderr)
+        self.assertNotIn(FRAME_7447.hex(), stdout)
+        self.assertNotIn(self.secret_url, stderr)
+        self.assertNotIn("SuperSecretPass", stderr)
+
+    def test_result_serialization_failure_reports_phase(self):
+        rc, stdout, stderr = self._run_main(
+            FakeConn(),
+            FakeD5Client(),
+            extra_patches=(
+                patch("sjv_decode.d5.public_result", side_effect=RuntimeError(self.leak)),
+            ),
+        )
+        self.assertEqual(rc, 1)
+        self._assert_safe_phase(stderr, stdout, "result_serialization")
+
+    def test_decode_error_keeps_existing_code(self):
+        client = FakeD5Client(fail_preflight=True)
+        rc, stdout, stderr = self._run_main(FakeConn(), client)
+        self.assertEqual(rc, 1)
+        self.assertEqual(stderr, "launcher_unavailable\n")
+        self.assertEqual(stdout, "")
+        self.assertNotIn("phase=", stderr)
+        self.assertNotIn(self.leak, stderr)
+        self.assertNotIn(FRAME_3082.hex(), stderr)
+
+    def test_successful_main_keeps_public_output(self):
+        conn = FakeConn()
+        client = FakeD5Client()
+        rc, stdout, stderr = self._run_main(conn, client)
+        self.assertEqual(rc, 0)
+        self.assertEqual(stderr, "")
+        payload = json.loads(stdout)
+        self.assertEqual(tuple(payload), ("telegram_3082", "telegram_7447"))
+        self.assertNotIn("phase=", stdout)
+        self.assertNotIn(FRAME_3082.hex(), stdout)
+        self.assertNotIn(TEST_METER_KEY.hex(), stdout)
+        self.assertEqual(payload["telegram_3082"]["raw_telegram_id"], 3082)
+        self.assertEqual(payload["telegram_7447"]["raw_telegram_id"], 7447)
+        self.assertFalse(payload["telegram_3082"]["eligible_for_storage"])
+        writes = [
+            item[0]
+            for item in conn.statements
+            if item[0].split()[0] in {"INSERT", "UPDATE", "DELETE"}
+        ]
+        self.assertEqual(writes, [])
 
 
 if __name__ == "__main__":

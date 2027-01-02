@@ -58,6 +58,29 @@ PARTIAL_DECODE_MARKERS = (
     "partially decoded",
     "78 of 101",
 )
+D5_DIAGNOSTIC_PHASES = frozenset(
+    (
+        "database_url_load",
+        "database_connect",
+        "database_read_only",
+        "database_role_check",
+        "offline_launcher_preflight",
+        "telegram_3082_load",
+        "telegram_3082_aes_lookup",
+        "telegram_3082_kek_load",
+        "telegram_3082_key_decrypt",
+        "telegram_3082_decode",
+        "telegram_3082_result_validation",
+        "telegram_7447_load",
+        "telegram_7447_aes_lookup",
+        "telegram_7447_kek_load",
+        "telegram_7447_key_decrypt",
+        "telegram_7447_decode",
+        "telegram_7447_result_validation",
+        "result_serialization",
+    )
+)
+_D5_PHASE = "database_url_load"
 # HCA comparison values come from the documented sample comparison of
 # meter 21771942, not from a live re-decode in this source tree:
 # docs/wmbusmeters-sontex.md "Ověřené chování na skutečných telegramových
@@ -108,14 +131,33 @@ class D5TelegramResult:
     eligible_for_storage: bool
 
 
+def _set_d5_phase(phase):
+    global _D5_PHASE
+    if phase in D5_DIAGNOSTIC_PHASES:
+        _D5_PHASE = phase
+
+
+def current_d5_phase():
+    if _D5_PHASE in D5_DIAGNOSTIC_PHASES:
+        return _D5_PHASE
+    return "database_url_load"
+
+
+def _telegram_phase(raw_telegram_id, suffix):
+    return f"telegram_{raw_telegram_id}_{suffix}"
+
+
 def validate_offline_sontex_telegrams(conn):
     """Validate telegrams 3082 and 7447 without writing production state.
 
     Full offline preflight happens before AES lookup, before KEK load and
     before JSONL construction. The two results stay separate.
     """
+    _set_d5_phase("database_read_only")
     _require_read_only(conn)
+    _set_d5_phase("database_role_check")
     _require_d5_role(conn)
+    _set_d5_phase("offline_launcher_preflight")
     client = OfflineLauncherClient()
     try:
         verified = require_verified_offline_image(client.verify_ready())
@@ -155,6 +197,7 @@ def public_result(result):
 
 def _validate_one_telegram(conn, client, verified, spec):
     raw_telegram_id = spec["raw_telegram_id"]
+    _set_d5_phase(_telegram_phase(raw_telegram_id, "load"))
     telegram = _load_d5_telegram(
         conn, raw_telegram_id, spec["year"], spec["access_number"]
     )
@@ -169,26 +212,31 @@ def _validate_one_telegram(conn, client, verified, spec):
     meter_key = None
     jsonl_line = None
     try:
+        _set_d5_phase(_telegram_phase(raw_telegram_id, "aes_lookup"))
         try:
             envelope = lookup_decode_d5_meter_aes_key_enc(
                 conn, raw_telegram_id, telegram["partition_month"]
             )
         except MeterAesLookupError as exc:
             raise DecodeError(exc.code) from None
+        _set_d5_phase(_telegram_phase(raw_telegram_id, "kek_load"))
         try:
             opened_kek = load_d5_kek()
         except MeterKeyError as exc:
             raise DecodeError(exc.code) from None
+        _set_d5_phase(_telegram_phase(raw_telegram_id, "key_decrypt"))
         try:
             meter_key = bytearray(decrypt_meter_key(opened_kek, envelope["aes_key_enc"]))
         except MeterKeyError as exc:
             raise DecodeError(exc.code) from None
+        _set_d5_phase(_telegram_phase(raw_telegram_id, "decode"))
         jsonl_line = _build_decode_request(
             telegram["telegram_hex"],
             meter_key,
             meter["driver"],
         )
         returncode, stdout, decoded_image = client.decode(jsonl_line, verified)
+        _set_d5_phase(_telegram_phase(raw_telegram_id, "result_validation"))
         decoded_image = require_verified_offline_image(decoded_image)
         payload, warning, complete = interpret_decoder_output(
             returncode,
@@ -374,10 +422,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     conn = None
     try:
+        _set_d5_phase("database_url_load")
         url = load_database_url(url_file=args.url_file)
         require_d5_login_url(url)
+        _set_d5_phase("database_connect")
         conn = psycopg.connect(url)
         results = validate_offline_sontex_telegrams(conn)
+        _set_d5_phase("result_serialization")
         payload = {
             "telegram_3082": public_result(results[0]),
             "telegram_7447": public_result(results[1]),
@@ -388,11 +439,14 @@ def main(argv=None):
         sys.stderr.write(exc.code + "\n")
         return 1
     except Exception:
-        sys.stderr.write("d5_failed\n")
+        sys.stderr.write("d5_failed phase=" + current_d5_phase() + "\n")
         return 1
     finally:
         if conn is not None:
-            conn.close()
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":
