@@ -10,7 +10,7 @@ Stav: aktuální práce na produkčním VPS. Historické označení B2 zůstáv�
 
 ## A. Přehled
 
-Vývojová kontrola je `./scripts/test.sh`. Nepotřebuje root. Recovery, ACK sweep a meter-key testy potřebují lokální Docker daemon a sestaví dočasný image z `app/backend/Dockerfile.test`; hostitelské `uv` ani balíčky `psycopg` / `cryptography` se neinstalují. Ingest kontrakt běží hostitelským `python3`. Jednorázová izolovaná kontrola schématu a recovery je `app/backend/tests/isolated-schema-test.sh`: sestaví dočasný Python test image z `app/backend/Dockerfile.test`, spustí dočasné PostgreSQL 19.0 ve vlastní Docker síti, uvnitř image provede Alembic i Python testy a po běhu odstraní jen objekty označené vlastním run ID. Odmítne `/docker-data` i zděděné `SJV_DATABASE_URL`. Produkční Debian nepotřebuje `uv`, Alembic, SQLAlchemy ani Python testovací závislosti. Ani jeden z těchto běhů není instalace na VPS.
+Vývojová kontrola je `./scripts/test.sh`. Nepotřebuje root. Recovery, ACK sweep a meter-key testy potřebují lokální Docker daemon a sestaví dočasný image z `app/backend/Dockerfile.test`; hostitelské `uv` ani balíčky `psycopg` / `cryptography` se neinstalují. Ingest kontrakt běží hostitelským `python3`. Jednorázová izolovaná kontrola schématu a recovery je `app/backend/tests/isolated-schema-test.sh`: sestaví dočasný Python test image z `app/backend/Dockerfile.test`, spustí dočasné PostgreSQL 19.0 ve vlastní Docker síti, uvnitř image provede Alembic i Python testy a po běhu odstraní jen objekty označené vlastním run ID. Odmítne `/docker-data` i zděděné `SJV_DATABASE_URL`. Provozní `init.sh` / `deploy.sh` na produkčním Debianu `uv`, Alembic, SQLAlchemy ani Python testovací závislosti nepotřebují. Samostatná pozdější příprava D5 venv `uv` 0.14.0 z `.uv-version` vyžaduje. Ani jeden z těchto běhů není instalace na VPS.
 
 Provozní instalace je ruční postup v Debian Incus kontejneru, ve kterém se spouštějí skripty SJV. Aktuální práce probíhá na produkčním VPS. Hostname `sjv-monitoring` sám o sobě prostředí neurčuje. `init.sh`, `update-env.sh`, `check-env.sh`, `deploy.sh`, `init-backup.sh`, `post-deploy.sh`, `reload.sh`, `create-dashboard-user.sh` a `rotate-traefik-logs.sh` chtějí root a mountpointy `/docker-data` a `/docker-zaloha`. `shellcheck.sh` root nechce. Repozitář DNS, HAProxy, Incus ani firewall nemění.
 
@@ -66,6 +66,16 @@ Klasifikace:
 
 `uv sync --frozen` na vývojovém hostiteli nebo v buildu `Dockerfile.test` není instalace do runtime kontejneru. Runtime backendový image v repozitáři zatím není.
 
+### Verze `uv`
+
+Požadovaná verze hostitelského D5: `.uv-version` obsahuje 0.14.0. Tuto hodnotu čte `scripts/install-decode-d5-runtime.sh`. Notebook používá systémový `uv` z NixOS. Cursor nesmí přednostně používat vlastní nekompatibilní binárku. NixOS konfigurace musí být připnutá na revizi Nixpkgs, která obsahuje `uv` 0.14.0. Konkrétní revize Nixpkgs v tomto checkoutu doložená není.
+
+Ověřená instalace: tento zápis instalaci hostitelského `uv` na VPS neověřoval. VPS v Debian Incus kontejneru `sjv-monitoring` musí mít `uv` 0.14.0 před instalací D5 runtime.
+
+Sestavení Docker image je samostatný mechanismus. `app/backend/Dockerfile.test`, `app/backend/Dockerfile.import` a `app/collector/Dockerfile` při buildu kopírují `uv` z pinu v Dockerfile, dnes `ghcr.io/astral-sh/uv:0.9.7` s digestem, a spouštějí `uv sync --frozen`. Runtime stage `uv` neobsahuje. Tento zápis Docker pin neměnil a netvrdí, že Docker buildy používají 0.14.0, dokud nebude ověřena konkrétní image a digest.
+
+Skutečné nasazení: D5 instalátor jinou hostitelskou verzi `uv` odmítne. Instalátor `uv` automaticky nestahuje ani neaktualizuje. `uv.lock` musí být synchronizovaný s `pyproject.toml`. Hostitelská instalace D5 závislostí používá `--frozen`. `uv` není potřeba instalovat do aplikačních Docker kontejnerů. Runtime D5 používá připravený venv a `uv` při běžném běhu nevyžaduje. Hostitelský D5 runtime zůstává **IMPLEMENTOVÁNO · NEOVĚŘENO · NENASAZENO**. Dekódování telegramů tímto zápisem doložené není.
+
 ### Důležité programy
 
 | Program | Účel | Kde musí být | Instalace / připnutí |
@@ -74,7 +84,8 @@ Klasifikace:
 | `htpasswd` | heslo Traefik dashboardu | hostitel | Debian: `apt-get install apache2-utils` |
 | `python3` | dynsec skripty; offline a IT helpery | hostitel (test / dynsec), ne runtime image služby | Debian: `apt-get install python3` |
 | `shellcheck` | lint Bash | vývojový hostitel | Debian: `apt-get install shellcheck` |
-| `uv` + `app/backend/uv.lock` | zamčení Python závislostí | build `Dockerfile.test` | `uv sync --frozen` jen při buildu test image; do runtime kontejneru ne |
+| hostitelský `uv` + `.uv-version` | příprava D5 venv | vývojový hostitel při práci s lockfile; Debian VPS jen před přípravou D5 venv | závazná hostitelská verze je `.uv-version`; D5 instalátor jinou verzi odmítne a `uv` neinstaluje ani neaktualizuje |
+| `uv` v Docker buildu | `uv sync --frozen` při sestavení image | build vrstva `Dockerfile.test`, `Dockerfile.import` a `app/collector/Dockerfile` | pin v Dockerfile, dnes `uv` 0.9.7 s digestem; do runtime kontejneru `uv` nepatří; tento zápis netvrdí, že Docker buildy používají 0.14.0 |
 | `alembic` | migrace schématu | **dnes:** IT v `Dockerfile.test` a ruční `alembic` s `SJV_DATABASE_URL`; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
 | `cryptography` | AES-GCM (`sjv_keys`, `app-kek`) | **dnes:** dočasný `Dockerfile.test` image / IT; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
 | `psycopg` | PostgreSQL klient (`sjv_ingest`, recovery, IT) | **dnes:** dočasný `Dockerfile.test` image / IT; **budoucí** runtime backend image; **dnes žádný runtime backend image** | lockfile |
@@ -100,7 +111,7 @@ Rozlišují se tři režimy:
 | --- | --- | --- | --- |
 | Vývojová sada `test.sh` | `./scripts/test.sh` | `python3`, `shellcheck`, lokální Docker daemon pro recovery/ACK sweep/meter-key | nespouští databázi ani produkční Compose; neinstaluje hostitelské `uv` ani Python testovací balíčky |
 | Jednorázový izolovaný integrační test | `app/backend/tests/isolated-schema-test.sh` | Docker démon, host `python3` jen pro lock/secrets/cesty | neinstaluje Python závislosti do hostitelského Debianu; Alembic a testy běží v dočasném image |
-| Provozní instalace na aktuálním produkčním VPS | `init.sh` / `deploy.sh` / … | root, `/docker-data`, `/docker-zaloha`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky |
+| Provozní instalace na aktuálním produkčním VPS | `init.sh` / `deploy.sh` / … | root, `/docker-data`, `/docker-zaloha`, Docker Compose | nevyžaduje `uv`, Alembic, SQLAlchemy ani testovací Python balíčky. Samostatná pozdější příprava D5 venv `uv` 0.14.0 z `.uv-version` vyžaduje; tento řádek D5 runtime nenasazuje |
 
 Kompletní `./scripts/test.sh` na Debianu 13 potřebuje balíčky `python3` a `shellcheck`. Na VPS se neinstalují kvůli `init.sh` ani `deploy.sh`.
 

@@ -84,6 +84,9 @@ else
     readonly DECODE_D5_CHECKOUT_APP="/incus-dir/git/Infrastructure-sjv/app"
 fi
 readonly DECODE_D5_PYTHONPATH="${DECODE_D5_CHECKOUT_APP}/backend:${DECODE_D5_CHECKOUT_APP}"
+# Binding uv version lives only in this file. Scripts read it; they do not
+# keep a second copy of the required version number.
+readonly UV_VERSION_FILE="${REPO_ROOT}/.uv-version"
 readonly TRAEFIK_DIR="${DATA_DIR}/traefik"
 readonly CROWDSEC_DIR="${DATA_DIR}/crowdsec"
 readonly POSTGRES_DIR="${DATA_DIR}/postgresql"

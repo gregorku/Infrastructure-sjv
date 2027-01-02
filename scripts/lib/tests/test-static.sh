@@ -1634,6 +1634,18 @@ static_test_decode_d5_runtime() {
     t_check "D5 runtime install refuses a symlink before creating the runtime directory" \
         bash -c 'symlink_line="$(printf "%s\n" "$1" | grep -nF "[[ ! -L \"\${DECODE_D5_RUNTIME_DIR}\" ]]" | head -n 1 | cut -d: -f1)"; install_line="$(printf "%s\n" "$1" | grep -nF "install -d -m 0755 \"\${DECODE_D5_RUNTIME_DIR}\"" | head -n 1 | cut -d: -f1)"; [[ -n "${symlink_line}" && -n "${install_line}" && "${symlink_line}" -lt "${install_line}" ]]' \
         _ "${runtime_body}"
+    t_check "project root stores a regular .uv-version file with one X.Y.Z line" \
+        bash -c 'file="$1"; line=""; extra=""; [[ -f "$file" && ! -L "$file" ]] || exit 1; { if ! IFS= read -r line; then [[ -n "$line" ]] || exit 1; fi; if IFS= read -r extra || [[ -n "$extra" ]]; then exit 1; fi; } < "$file"; [[ "$line" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]' \
+        _ "${REPO_ROOT}/.uv-version"
+    t_check "D5 runtime install reads the required uv version from .uv-version" \
+        bash -c '[[ "$1" == *"UV_VERSION_FILE"* && "$1" == *"decode_d5_require_matching_uv"* && "$1" != *"uv self"* && "$1" != *"curl "* && "$1" != *"pip install"* ]]' \
+        _ "${runtime_body}"
+    t_check "D5 runtime install checks the uv version before uv sync" \
+        bash -c 'version_line="$(printf "%s\n" "$1" | grep -nF "decode_d5_require_matching_uv" | head -n 1 | cut -d: -f1)"; sync_line="$(printf "%s\n" "$1" | grep -nF "uv sync --frozen" | head -n 1 | cut -d: -f1)"; [[ -n "${version_line}" && -n "${sync_line}" && "${version_line}" -lt "${sync_line}" ]]' \
+        _ "${runtime_body}"
+    t_check "scripts/config.sh points at .uv-version" \
+        bash -c 'body="$(grep -v "^[[:space:]]*#" "$1")"; [[ "$body" == *"UV_VERSION_FILE"* && "$body" == *".uv-version"* ]]' \
+        _ "${REPO_ROOT}/scripts/config.sh"
 
     load_kek_body="$(awk '/^def load_kek/,/^def load_d5_kek/' "${meter_key}")"
     t_check "production load_kek still defaults to APP_KEK_PATH" \

@@ -16,7 +16,9 @@ usage() {
     printf '%s\n' \
         "Usage: ./scripts/install-decode-d5-runtime.sh" \
         "Creates ${DECODE_D5_VENV} from app/backend/uv.lock group d5." \
-        "Needs uv at install time. Runtime uses only the venv interpreter." \
+        "Needs uv at install time. The required uv version is read from .uv-version." \
+        "A missing, invalid or different uv version is refused. uv is not installed or updated." \
+        "Runtime uses only the venv interpreter." \
         "Does not start D5, systemd units or Docker services."
 }
 
@@ -48,6 +50,58 @@ decode_d5_runtime_require_dir() {
         || fail "${path} is writable by group or others."
 }
 
+DECODE_D5_UV_VERSION_FILE=""
+DECODE_D5_REQUIRED_UV_VERSION=""
+DECODE_D5_ACTUAL_UV_VERSION=""
+
+decode_d5_uv_version_file() {
+    if [[ "${SJV_TEST_MODE}" -eq 1 && -n "${SJV_TEST_UV_VERSION_FILE:-}" ]]; then
+        DECODE_D5_UV_VERSION_FILE="${SJV_TEST_UV_VERSION_FILE}"
+    else
+        DECODE_D5_UV_VERSION_FILE="${UV_VERSION_FILE}"
+    fi
+}
+
+decode_d5_load_required_uv_version() {
+    local file="$1" line extra=""
+    [[ ! -L "${file}" ]] || fail "${file} is a symlink. Refusing to read the required uv version."
+    [[ -f "${file}" ]] || fail "Required uv version file is missing: ${file}"
+    line=""
+    extra=""
+    {
+        if ! IFS= read -r line; then
+            [[ -n "${line}" ]] || fail "${file} does not contain a required uv version."
+        fi
+        if IFS= read -r extra || [[ -n "${extra}" ]]; then
+            fail "${file} must contain exactly one uv version."
+        fi
+    } < "${file}"
+    [[ "${line}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || fail "${file} does not contain a valid uv version."
+    DECODE_D5_REQUIRED_UV_VERSION="${line}"
+}
+
+decode_d5_uv_command_version() {
+    local output line version
+    output="$(uv --version)" || fail "uv --version failed."
+    line="${output%%$'\n'*}"
+    [[ "${line}" == "uv "* ]] || fail "uv reported an unrecognized version string."
+    version="${line#uv }"
+    version="${version%% *}"
+    [[ "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || fail "uv reported an invalid version."
+    DECODE_D5_ACTUAL_UV_VERSION="${version}"
+}
+
+decode_d5_require_matching_uv() {
+    decode_d5_uv_version_file
+    decode_d5_load_required_uv_version "${DECODE_D5_UV_VERSION_FILE}"
+    require_command uv
+    decode_d5_uv_command_version
+    [[ "${DECODE_D5_ACTUAL_UV_VERSION}" == "${DECODE_D5_REQUIRED_UV_VERSION}" ]] \
+        || fail "uv ${DECODE_D5_ACTUAL_UV_VERSION} does not match the required version ${DECODE_D5_REQUIRED_UV_VERSION} from .uv-version."
+}
+
 print_header "Decode D5 host runtime"
 check_environment
 require_runtime_mounts
@@ -74,8 +128,11 @@ if [[ -e "${DECODE_D5_VENV}" ]]; then
     decode_d5_runtime_require_dir "${DECODE_D5_VENV}"
 fi
 
+# Version check happens before any uv sync. Missing uv, an invalid
+# .uv-version or a mismatched uv command ends the script here.
+decode_d5_require_matching_uv
+
 [[ "${SJV_TEST_MODE}" -eq 0 ]] || fail "Test mode cannot install the D5 runtime."
-require_command uv
 require_command python3
 
 (
