@@ -624,7 +624,7 @@ class D5ClientTest(unittest.TestCase):
             connect_interval_s=0.05,
         )
         attempts = []
-        original_connect = client._client._connect
+        original_connect = client._connect
         original_socket_connect = socket.socket.connect
 
         def tracking_connect(timeout_s=None):
@@ -636,7 +636,7 @@ class D5ClientTest(unittest.TestCase):
             time.sleep(timeout if timeout is not None else 1)
             raise TimeoutError()
 
-        client._client._connect = tracking_connect
+        client._connect = tracking_connect
         socket.socket.connect = blocking_connect
         started = time.monotonic()
         deadline = started + 0.25
