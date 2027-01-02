@@ -1687,6 +1687,15 @@ static_test_decode_d5_runtime() {
     t_check "D5 systemd installer refuses Debian-only production use, root, and unsafe files" \
         bash -c '[[ "$1" == *"Debian Incus container"* && "$1" == *"is a symlink"* && "$1" == *"is not a regular file"* && "$1" == *"check_environment"* ]]' \
         _ "${systemd_body}"
+    t_check "D5 systemd installer still refuses symlink source and destination unit files" \
+        bash -c '[[ "$1" == *"Refusing to install it."* && "$1" == *"Refusing to replace it."* && "$1" == *"[[ ! -L \"\${path}\" ]]"* && "$1" == *"[[ ! -L \"\${DECODE_D5_SYSTEMD_SOURCE_DIR}\" ]]"* ]]' \
+        _ "${systemd_body}"
+    t_check "D5 systemd installer accepts only a verified Debian os-release target" \
+        bash -c '[[ "$1" == *"/usr/lib/os-release"* && "$1" == *"readlink"* && "$1" == *"DECODE_D5_OS_RELEASE_SOURCE"* && "$1" == *"unexpected path"* && "$1" == *"dangling symlink"* && "$1" == *"SJV_TEST_OS_RELEASE"* && "$1" == *"TEST_TMP_ROOT"* && "$1" == *"pwd -P"* && "$1" == *"decode_d5_systemd_require_test_os_release_parent"* && "$1" != *"[[ ! -L \"\${os_release}\" ]]"* ]]' \
+        _ "${systemd_body}"
+    t_check "D5 systemd installer sources os-release only after the path is verified" \
+        bash -c 'verify_line="$(printf "%s\n" "$1" | grep -nF "decode_d5_systemd_verified_os_release" | tail -n 1 | cut -d: -f1)"; source_line="$(printf "%s\n" "$1" | grep -nF "source \"\${DECODE_D5_OS_RELEASE_SOURCE}\"" | head -n 1 | cut -d: -f1)"; [[ -n "${verify_line}" && -n "${source_line}" && "${verify_line}" -lt "${source_line}" ]]' \
+        _ "${systemd_body}"
     t_check "D5 systemd installer requires systemd-detect-virt --container = lxc" \
         bash -c '[[ "$1" == *"systemd-detect-virt --container"* && "$1" == *"lxc"* && "$1" == *"SJV_TEST_OS_RELEASE"* ]]' \
         _ "${systemd_body}"

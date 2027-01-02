@@ -9,7 +9,7 @@ DECODE_D5_SYSTEMD_INSTALLER="${REPO_ROOT}/scripts/install-decode-d5-systemd.sh"
 decode_d5_systemd_link_host_cmds() {
     local dest="$1" cmd src
     for cmd in awk base64 bash cat chmod cmp cp date dirname env find findmnt \
-        flock grep head id ln mkdir mktemp mv rm sh sort stat tr uname whoami; do
+        flock grep head id ln mkdir mktemp mv readlink rm sh sort stat tr uname whoami; do
         src="$(command -v "${cmd}" || true)"
         [[ "${src}" == /* ]] || continue
         ln -s -- "${src}" "${dest}/${cmd}"
@@ -123,6 +123,7 @@ test_decode_d5_systemd_install() {
 
     decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
     t_check "Debian with an LXC container is allowed" test "${T_RC}" -eq 0
+    t_check "Debian with a regular os-release file is allowed" test "${T_RC}" -eq 0
     t_check "the installer copies both D5 units" \
         bash -c '(( $1 == 0 )) && [[ -f "$2" && -f "$3" && ! -L "$2" && ! -L "$3" ]]' \
         _ "${T_RC}" "${url_dest}" "${d5_dest}"
@@ -161,6 +162,114 @@ $(cat "$2")"
     t_check "another virtualization type does not call daemon-reload" \
         bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
     STUB_SYSTEMD_DETECT_VIRT=lxc
+
+    mkdir -m 700 "${parent}/etc" "${parent}/usr"
+    mkdir -m 700 "${parent}/usr/lib"
+    decode_d5_systemd_write_os_release "${parent}/usr/lib/os-release" debian
+    ln -s ../usr/lib/os-release "${parent}/etc/os-release"
+    DECODE_D5_SYSTEMD_OS_RELEASE="${parent}/etc/os-release"
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "Debian with the standard os-release symlink is allowed" test "${T_RC}" -eq 0
+    t_check "the standard os-release symlink still reloads systemd" \
+        bash -c '[[ "$(cat "$1")" == "daemon-reload" ]]' _ "${systemctl_log}"
+    t_check "the standard os-release symlink still copies both D5 units" \
+        bash -c '[[ -f "$1" && -f "$2" && ! -L "$1" && ! -L "$2" ]]' \
+        _ "${url_dest}" "${d5_dest}"
+
+    rm -f -- "${url_dest}" "${d5_dest}"
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_write_os_release "${parent}/other-os-release" debian
+    rm -f -- "${parent}/etc/os-release"
+    ln -s "${parent}/other-os-release" "${parent}/etc/os-release"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "an os-release symlink to an unexpected path is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"unexpected path"* || "$2" == *"symlink"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "an unexpected os-release symlink does not install units" \
+        bash -c '[[ ! -e "$1" && ! -e "$2" && ! -s "$3" ]]' \
+        _ "${url_dest}" "${d5_dest}" "${install_log}"
+    t_check "an unexpected os-release symlink does not call daemon-reload" \
+        bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
+
+    rm -f -- "${parent}/etc/os-release"
+    ln -s "${parent}/missing-os-release" "${parent}/etc/os-release"
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "a dangling os-release symlink is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"dangling"* || "$2" == *"missing"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "a dangling os-release symlink does not install units" \
+        bash -c '[[ ! -e "$1" && ! -e "$2" && ! -s "$3" ]]' \
+        _ "${url_dest}" "${d5_dest}" "${install_log}"
+    t_check "a dangling os-release symlink does not call daemon-reload" \
+        bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
+
+    rm -f -- "${parent}/etc/os-release"
+    DECODE_D5_SYSTEMD_OS_RELEASE="${parent}/etc/os-release"
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "a missing os-release file is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"missing"* ]]' _ "${T_RC}" "${T_OUT}"
+    t_check "a missing os-release file does not install units" \
+        bash -c '[[ ! -e "$1" && ! -e "$2" && ! -s "$3" ]]' \
+        _ "${url_dest}" "${d5_dest}" "${install_log}"
+    t_check "a missing os-release file does not call daemon-reload" \
+        bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
+
+    DECODE_D5_SYSTEMD_OS_RELEASE="${os_release}"
+    decode_d5_systemd_write_os_release "${os_release}" ubuntu
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "an os-release file whose ID is not debian is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"Debian"* ]]' _ "${T_RC}" "${T_OUT}"
+    t_check "a non-Debian os-release file does not install units" \
+        bash -c '[[ ! -e "$1" && ! -e "$2" && ! -s "$3" ]]' \
+        _ "${url_dest}" "${d5_dest}" "${install_log}"
+    t_check "a non-Debian os-release file does not call daemon-reload" \
+        bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
+    decode_d5_systemd_write_os_release "${os_release}" debian
+
+    rm -f -- "${url_dest}" "${d5_dest}"
+    ln -s /etc "${parent}/os-release-dir-escape"
+    DECODE_D5_SYSTEMD_OS_RELEASE="${parent}/os-release-dir-escape/os-release"
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "an os-release parent directory symlink outside TEST_TMP_ROOT is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"TEST_TMP_ROOT"* || "$2" == *"must stay under"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "an escaped os-release parent directory does not install units" \
+        bash -c '[[ ! -e "$1" && ! -e "$2" && ! -s "$3" ]]' \
+        _ "${url_dest}" "${d5_dest}" "${install_log}"
+    t_check "an escaped os-release parent directory does not call daemon-reload" \
+        bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
+    rm -f -- "${parent}/os-release-dir-escape"
+    DECODE_D5_SYSTEMD_OS_RELEASE="${os_release}"
+
+    rm -f -- "${parent}/etc/os-release"
+    rmdir -- "${parent}/etc"
+    ln -s /etc "${parent}/etc"
+    DECODE_D5_SYSTEMD_OS_RELEASE="${parent}/etc/os-release"
+    : > "${install_log}"
+    : > "${systemctl_log}"
+    decode_d5_systemd_run "${test_base}" "${stub_dir}" "${install_log}" "${systemctl_log}"
+    t_check "an os-release symlink parent directory outside TEST_TMP_ROOT is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"TEST_TMP_ROOT"* || "$2" == *"must stay under"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "an escaped os-release symlink parent does not install units" \
+        bash -c '[[ ! -e "$1" && ! -e "$2" && ! -s "$3" ]]' \
+        _ "${url_dest}" "${d5_dest}" "${install_log}"
+    t_check "an escaped os-release symlink parent does not call daemon-reload" \
+        bash -c '[[ ! -s "$1" ]]' _ "${systemctl_log}"
+    rm -f -- "${parent}/etc"
+    mkdir -m 700 "${parent}/etc"
+    DECODE_D5_SYSTEMD_OS_RELEASE="${os_release}"
 
     : > "${install_log}"
     : > "${systemctl_log}"
@@ -201,10 +310,14 @@ $(cat "$2")"
 
     rm -f -- "${src_dir}/sjv-decode-d5-url.service" "${src_dir}/sjv-decode-d5.service"
     rm -f -- "${d5_dest}" "${install_log}" "${systemctl_log}" "${os_release}" \
+        "${parent}/etc/os-release" "${parent}/usr/lib/os-release" \
+        "${parent}/other-os-release" "${parent}/missing-os-release" \
+        "${parent}/os-release-dir-escape" \
         "${stub_dir}/install" "${stub_dir}/systemctl" "${stub_dir}/systemd-detect-virt"
     rm -f -- "${stub_dir}"/*
     rmdir -- "${src_dir}" "${stub_dir}" "${unit_dir}" \
-        "${test_base}/etc/systemd" "${test_base}/etc" "${test_base}" "${parent}"
+        "${test_base}/etc/systemd" "${test_base}/etc" "${test_base}" \
+        "${parent}/etc" "${parent}/usr/lib" "${parent}/usr" "${parent}"
 }
 
 run_decode_d5_systemd_tests() {

@@ -16,6 +16,7 @@ log_install_err_trap
 DECODE_D5_URL_UNIT="sjv-decode-d5-url.service"
 DECODE_D5_UNIT="sjv-decode-d5.service"
 DECODE_D5_SYSTEMD_SOURCE_DIR=""
+DECODE_D5_OS_RELEASE_SOURCE=""
 
 usage() {
     printf '%s\n' \
@@ -114,25 +115,171 @@ decode_d5_systemd_install_unit() {
     decode_d5_systemd_verify_installed "${dest}"
 }
 
+decode_d5_systemd_test_tmp_root_canon() {
+    local root=""
+    [[ -d "${TEST_TMP_ROOT}" && ! -L "${TEST_TMP_ROOT}" ]] \
+        || fail "Test os-release path must stay under ${TEST_TMP_ROOT}."
+    root="$(cd -- "${TEST_TMP_ROOT}" && pwd -P)" \
+        || fail "Test os-release path must stay under ${TEST_TMP_ROOT}."
+    printf '%s\n' "${root}"
+}
+
+decode_d5_systemd_require_test_os_release_resolved() {
+    local path="$1"
+    local root=""
+    [[ "${SJV_TEST_MODE}" -eq 1 ]] || return 0
+    root="$(decode_d5_systemd_test_tmp_root_canon)"
+    [[ "${path}" == "${root}/"* ]] \
+        || fail "Test os-release path must stay under ${TEST_TMP_ROOT}."
+    [[ "${path}" != *..* ]] || fail "Test os-release path is unsafe."
+}
+
+decode_d5_systemd_require_test_os_release_parent() {
+    local path="$1"
+    local parent="" parent_canon="" root=""
+    [[ "${SJV_TEST_MODE}" -eq 1 ]] || return 0
+    require_command dirname
+    parent="$(dirname -- "${path}")"
+    [[ -n "${parent}" && "${parent}" != "${path}" ]] \
+        || fail "Test os-release path is unsafe."
+    [[ -d "${parent}" ]] \
+        || fail "${path} is missing."
+    parent_canon="$(cd -- "${parent}" && pwd -P)" \
+        || fail "Test os-release path must stay under ${TEST_TMP_ROOT}."
+    root="$(decode_d5_systemd_test_tmp_root_canon)"
+    [[ "${parent_canon}" == "${root}" || "${parent_canon}" == "${root}/"* ]] \
+        || fail "Test os-release path must stay under ${TEST_TMP_ROOT}."
+}
+
+decode_d5_systemd_require_test_os_release_path() {
+    local path="$1"
+    [[ "${SJV_TEST_MODE}" -eq 1 ]] || return 0
+    [[ "${path}" == "${TEST_TMP_ROOT}/"* ]] \
+        || fail "Test os-release path must stay under ${TEST_TMP_ROOT}."
+    [[ "${path}" != *..* ]] || fail "Test os-release path is unsafe."
+    decode_d5_systemd_require_test_os_release_parent "${path}"
+}
+
 decode_d5_systemd_os_release_file() {
     local file="/etc/os-release"
     if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
         file="${SJV_TEST_OS_RELEASE:-}"
         [[ -n "${file}" ]] || fail "Test mode requires SJV_TEST_OS_RELEASE."
-        [[ "${file}" == "${TEST_TMP_ROOT}/"* ]] \
-            || fail "Test os-release file must stay under ${TEST_TMP_ROOT}."
-        [[ "${file}" != *..* ]] || fail "Test os-release file is unsafe."
+        decode_d5_systemd_require_test_os_release_path "${file}"
     fi
     printf '%s\n' "${file}"
 }
 
+decode_d5_systemd_os_release_allowed_target() {
+    local os_release="$1"
+    local etc_dir="" prefix="" allowed=""
+    if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
+        etc_dir="$(dirname -- "${os_release}")"
+        [[ "${etc_dir}" == */etc ]] \
+            || fail "Test os-release symlink requires the Debian etc layout under ${TEST_TMP_ROOT}."
+        prefix="$(dirname -- "${etc_dir}")"
+        allowed="${prefix}/usr/lib/os-release"
+        decode_d5_systemd_require_test_os_release_path "${allowed}"
+        printf '%s\n' "${allowed}"
+        return 0
+    fi
+    [[ "${os_release}" == "/etc/os-release" ]] \
+        || fail "Production os-release path must be /etc/os-release."
+    printf '%s\n' "/usr/lib/os-release"
+}
+
+decode_d5_systemd_canonical_os_release_path() {
+    local path="$1"
+    local parent="" name="" parent_canon="" resolved=""
+    name="${path##*/}"
+    [[ -n "${name}" && "${name}" != "." && "${name}" != ".." ]] \
+        || fail "${path} is not a safe os-release path."
+    parent="${path%/*}"
+    [[ -n "${parent}" ]] || parent="/"
+    [[ -d "${parent}" ]] || fail "${path} is missing."
+    parent_canon="$(cd -- "${parent}" && pwd -P)" \
+        || fail "${path} could not be resolved."
+    if [[ "${parent_canon}" == / ]]; then
+        resolved="/${name}"
+    else
+        resolved="${parent_canon}/${name}"
+    fi
+    decode_d5_systemd_require_test_os_release_resolved "${resolved}"
+    printf '%s\n' "${resolved}"
+}
+
+decode_d5_systemd_resolve_os_release_symlink() {
+    local link="$1"
+    local raw="" parent="" name="" parent_canon="" resolved=""
+    raw="$(readlink -- "${link}")" || fail "${link} could not be resolved."
+    [[ -n "${raw}" ]] || fail "${link} is a dangling symlink."
+    name="${raw##*/}"
+    [[ -n "${name}" && "${name}" != "." && "${name}" != ".." ]] \
+        || fail "${link} is a symlink to an unexpected path."
+    if [[ "${raw}" != */* ]]; then
+        parent="$(dirname -- "${link}")"
+    elif [[ "${raw}" == /* ]]; then
+        parent="${raw%/*}"
+        [[ -n "${parent}" ]] || parent="/"
+    else
+        parent="$(dirname -- "${link}")/${raw%/*}"
+    fi
+    [[ -d "${parent}" ]] || fail "${link} is a dangling symlink."
+    parent_canon="$(cd -- "${parent}" && pwd -P)" \
+        || fail "${link} is a dangling symlink."
+    decode_d5_systemd_require_test_os_release_resolved "${parent_canon}"
+    if [[ "${parent_canon}" == / ]]; then
+        resolved="/${name}"
+    else
+        resolved="${parent_canon}/${name}"
+    fi
+    decode_d5_systemd_require_test_os_release_resolved "${resolved}"
+    printf '%s\n' "${resolved}"
+}
+
+decode_d5_systemd_require_regular_os_release() {
+    local path="$1"
+    [[ -e "${path}" || -L "${path}" ]] || fail "${path} is missing."
+    [[ ! -L "${path}" ]] || fail "${path} is a symlink. Refusing to read it."
+    [[ -f "${path}" ]] || fail "${path} is missing or is not a regular file."
+    [[ -r "${path}" ]] || fail "${path} is not readable."
+}
+
+decode_d5_systemd_verified_os_release() {
+    local os_release="$1"
+    local allowed_raw="" allowed="" resolved=""
+    DECODE_D5_OS_RELEASE_SOURCE=""
+    [[ -e "${os_release}" || -L "${os_release}" ]] \
+        || fail "${os_release} is missing."
+    if [[ -L "${os_release}" ]]; then
+        [[ -e "${os_release}" ]] || fail "${os_release} is a dangling symlink."
+        require_command readlink
+        require_command dirname
+        allowed_raw="$(decode_d5_systemd_os_release_allowed_target "${os_release}")"
+        allowed="$(decode_d5_systemd_canonical_os_release_path "${allowed_raw}")"
+        resolved="$(decode_d5_systemd_resolve_os_release_symlink "${os_release}")"
+        [[ "${resolved}" == "${allowed}" ]] \
+            || fail "${os_release} is a symlink to an unexpected path."
+        decode_d5_systemd_require_test_os_release_parent "${os_release}"
+        decode_d5_systemd_require_regular_os_release "${resolved}"
+        DECODE_D5_OS_RELEASE_SOURCE="${resolved}"
+        return 0
+    fi
+    decode_d5_systemd_require_test_os_release_parent "${os_release}"
+    decode_d5_systemd_require_regular_os_release "${os_release}"
+    DECODE_D5_OS_RELEASE_SOURCE="${os_release}"
+}
+
 decode_d5_systemd_require_environment() {
     local os_release="" virt="" rc=0
+    DECODE_D5_OS_RELEASE_SOURCE=""
     os_release="$(decode_d5_systemd_os_release_file)"
-    [[ ! -L "${os_release}" ]] || fail "${os_release} is a symlink. Refusing to read it."
-    [[ -f "${os_release}" && -r "${os_release}" ]] || fail "${os_release} is missing."
+    decode_d5_systemd_verified_os_release "${os_release}"
+    [[ -n "${DECODE_D5_OS_RELEASE_SOURCE}" ]] \
+        || fail "os-release path was not verified."
+    unset ID
     # shellcheck disable=SC1090
-    source "${os_release}"
+    source "${DECODE_D5_OS_RELEASE_SOURCE}"
     [[ "${ID:-}" == "debian" ]] \
         || fail "D5 systemd installation is only for the Debian Incus container."
     require_command systemd-detect-virt
@@ -150,6 +297,8 @@ require_command install
 require_command systemctl
 require_command grep
 require_command stat
+require_command readlink
+require_command dirname
 
 decode_d5_systemd_source_dir
 decode_d5_systemd_require_dest_dir "${DECODE_D5_SYSTEMD_UNIT_DIR}"
