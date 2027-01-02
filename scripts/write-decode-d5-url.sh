@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Writes the D5 database URL file from runtime .env.
-# Host and port come only from the managed .env keys, never from arguments.
+# Writes the D5 database URL file from runtime .env and the live
+# sjv-postgresql address on sjv-internal. Host and port are never taken
+# from arguments or from PG_DECODE_D5_HOST / PG_DECODE_D5_PORT.
 # Never enable xtrace: the password must not land in logs or process arguments.
 set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -12,6 +13,8 @@ source "${SCRIPT_DIR}/lib/logging.sh"
 source "${SCRIPT_DIR}/lib/common.sh"
 # shellcheck source=scripts/lib/env/env.sh
 source "${SCRIPT_DIR}/lib/env/env.sh"
+# shellcheck source=scripts/lib/deploy/docker.sh
+source "${SCRIPT_DIR}/lib/deploy/docker.sh"
 log_install_err_trap
 
 [[ "${-}" != *x* ]] || fail "Refusing to run with shell xtrace enabled."
@@ -34,9 +37,11 @@ usage() {
     printf '%s\n' \
         "Usage: ./scripts/write-decode-d5-url.sh" \
         "Writes ${DECODE_D5_URL_FILE} from runtime .env." \
-        "Reads PG_DECODE_D5_USER, PG_DECODE_D5_PASSWORD, PG_DB," \
-        "PG_DECODE_D5_HOST and PG_DECODE_D5_PORT through env_load_runtime." \
+        "Reads PG_DECODE_D5_USER, PG_DECODE_D5_PASSWORD and PG_DB through env_load_runtime." \
+        "Discovers the current sjv-postgresql IPv4 on sjv-internal through Docker." \
+        "Uses the fixed PostgreSQL port ${DECODE_D5_PG_PORT}." \
         "Does not accept a host, port, user or password argument." \
+        "Does not read a stored host or port from .env." \
         "The URL and the password are not printed."
 }
 
@@ -50,25 +55,6 @@ esac
 [[ $# -eq 0 ]] || fail "This script accepts no arguments."
 
 print_header "Decode D5 database URL file"
-check_environment
-require_runtime_mounts
-env_load_runtime
-
-decode_d5_user="${RUNTIME_ENV[PG_DECODE_D5_USER]-}"
-decode_d5_secret="${RUNTIME_ENV[PG_DECODE_D5_PASSWORD]-}"
-unset 'RUNTIME_ENV[PG_DECODE_D5_PASSWORD]'
-decode_d5_db="${RUNTIME_ENV[PG_DB]-}"
-decode_d5_host="${RUNTIME_ENV[PG_DECODE_D5_HOST]-}"
-decode_d5_port="${RUNTIME_ENV[PG_DECODE_D5_PORT]-}"
-
-[[ "${decode_d5_user}" == "sjv_decode_d5" ]] || fail "PG_DECODE_D5_USER must be sjv_decode_d5."
-[[ -n "${decode_d5_secret}" ]] || fail "PG_DECODE_D5_PASSWORD is missing."
-[[ "${decode_d5_secret}" != set_* ]] || fail "PG_DECODE_D5_PASSWORD is still a placeholder."
-[[ -n "${decode_d5_db}" ]] || fail "PG_DB is missing."
-[[ -n "${decode_d5_host}" ]] || fail "PG_DECODE_D5_HOST is missing."
-[[ "${decode_d5_host}" != set_* ]] || fail "PG_DECODE_D5_HOST is still a placeholder."
-env_ipv4_ok "${decode_d5_host}" || fail "PG_DECODE_D5_HOST is not an IPv4 address."
-[[ "${decode_d5_port}" == "5432" ]] || fail "PG_DECODE_D5_PORT must be 5432."
 
 decode_d5_url_require_existing_dir() {
     local dir="$1"
@@ -117,8 +103,43 @@ decode_d5_url_refuse_symlink() {
     fi
 }
 
+# A failed preparation must not leave a previous URL as a usable endpoint.
+decode_d5_url_invalidate() {
+    local path="${DECODE_D5_URL_FILE}"
+    decode_d5_url_refuse_symlink "${path}"
+    if [[ -e "${path}" ]]; then
+        rm -f -- "${path}"
+    fi
+}
+
+# Prepare the target first, then drop any previous regular URL so a later
+# failure cannot leave a usable endpoint. Environment, mounts, Docker and
+# IP discovery run only after that invalidation.
 decode_d5_url_prepare_dir
 decode_d5_url_refuse_symlink "${DECODE_D5_URL_FILE}"
+decode_d5_url_invalidate
+
+check_environment
+require_runtime_mounts
+require_command docker
+env_load_runtime
+
+decode_d5_user="${RUNTIME_ENV[PG_DECODE_D5_USER]-}"
+decode_d5_secret="${RUNTIME_ENV[PG_DECODE_D5_PASSWORD]-}"
+unset 'RUNTIME_ENV[PG_DECODE_D5_PASSWORD]'
+decode_d5_db="${RUNTIME_ENV[PG_DB]-}"
+decode_d5_host=""
+decode_d5_port="${DECODE_D5_PG_PORT}"
+
+[[ "${decode_d5_user}" == "sjv_decode_d5" ]] || fail "PG_DECODE_D5_USER must be sjv_decode_d5."
+[[ -n "${decode_d5_secret}" ]] || fail "PG_DECODE_D5_PASSWORD is missing."
+[[ "${decode_d5_secret}" != set_* ]] || fail "PG_DECODE_D5_PASSWORD is still a placeholder."
+[[ -n "${decode_d5_db}" ]] || fail "PG_DB is missing."
+[[ "${decode_d5_port}" == "5432" ]] || fail "PostgreSQL port must be 5432."
+
+decode_d5_host="$(docker_postgres_decode_d5_ipv4)"
+[[ -n "${decode_d5_host}" ]] || fail "sjv-postgresql IPv4 address is missing."
+env_ipv4_ok "${decode_d5_host}" || fail "sjv-postgresql IPv4 address is invalid."
 
 umask 077
 decode_d5_url_tmp="$(mktemp "${DECODE_D5_STATE_DIR}/.database.url.XXXXXX")"

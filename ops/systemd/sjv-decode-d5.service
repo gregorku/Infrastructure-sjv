@@ -4,8 +4,8 @@
 [Unit]
 Description=Infrastructure-sjv offline D5 telegram validation
 Documentation=file:///incus-dir/git/Infrastructure-sjv/docs/architecture-decode-launcher.md
-After=sjv-decode-helper.service sjv-decode-launcher-offline.service
-Requires=sjv-decode-helper.service sjv-decode-launcher-offline.service
+After=sjv-decode-helper.service sjv-decode-launcher-offline.service sjv-decode-d5-url.service
+Requires=sjv-decode-helper.service sjv-decode-launcher-offline.service sjv-decode-d5-url.service
 
 [Service]
 Type=oneshot

@@ -78,12 +78,19 @@ fi
 readonly DECODE_D5_VENV="${DECODE_D5_RUNTIME_DIR}/venv"
 readonly DECODE_D5_PYTHON="${DECODE_D5_VENV}/bin/python"
 readonly DECODE_D5_URL_FILE="${DECODE_D5_STATE_DIR}/database.url"
+readonly DECODE_D5_PG_PORT="5432"
 if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
     readonly DECODE_D5_CHECKOUT_APP="${REPO_ROOT}/app"
 else
     readonly DECODE_D5_CHECKOUT_APP="/incus-dir/git/Infrastructure-sjv/app"
 fi
 readonly DECODE_D5_PYTHONPATH="${DECODE_D5_CHECKOUT_APP}/backend:${DECODE_D5_CHECKOUT_APP}"
+readonly DECODE_D5_SYSTEMD_SRC="${REPO_ROOT}/ops/systemd"
+if [[ "${SJV_TEST_MODE}" -eq 1 ]]; then
+    readonly DECODE_D5_SYSTEMD_UNIT_DIR="${BASE_DIR}/etc/systemd/system"
+else
+    readonly DECODE_D5_SYSTEMD_UNIT_DIR="/etc/systemd/system"
+fi
 # Binding uv version lives only in this file. Scripts read it; they do not
 # keep a second copy of the required version number.
 readonly UV_VERSION_FILE="${REPO_ROOT}/.uv-version"

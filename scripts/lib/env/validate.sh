@@ -221,37 +221,6 @@ env_check_secret_generated() {
     fi
 }
 
-env_check_decode_d5_endpoint() {
-    local -n env_d5_ref="$1"
-    local host="${env_d5_ref[PG_DECODE_D5_HOST]}"
-    local port="${env_d5_ref[PG_DECODE_D5_PORT]}"
-    local subnet="${env_d5_ref[DOCKER_INTERNAL_SUBNET]}"
-    local gateway="${env_d5_ref[DOCKER_INTERNAL_GATEWAY]}"
-    local host_int
-
-    [[ "${port}" == "5432" ]] || env_err "PG_DECODE_D5_PORT must be 5432."
-    if ! env_ipv4_ok "${host}"; then
-        env_err "PG_DECODE_D5_HOST is not an IPv4 address."
-        return
-    fi
-    if ! env_cidr_ok "${subnet}"; then
-        return
-    fi
-    if ! env_cidr_contains_ip "${subnet}" "${host}"; then
-        env_err "PG_DECODE_D5_HOST ${host} is outside DOCKER_INTERNAL_SUBNET."
-        return
-    fi
-    host_int="$(env_ipv4_to_int "${host}")"
-    (( host_int != $(env_ipv4_to_int "${subnet%/*}") )) \
-        || env_err "PG_DECODE_D5_HOST must not be the network address."
-    (( host_int != $(env_cidr_broadcast_int "${subnet}") )) \
-        || env_err "PG_DECODE_D5_HOST must not be the broadcast address."
-    if env_ipv4_ok "${gateway}"; then
-        (( host_int != $(env_ipv4_to_int "${gateway}") )) \
-            || env_err "PG_DECODE_D5_HOST must not be DOCKER_INTERNAL_GATEWAY."
-    fi
-}
-
 env_check_accounts() {
     local -n env_acc_ref="$1"
     local key value
@@ -274,7 +243,6 @@ env_check_accounts() {
     if [[ "${value}" == sjv_provision || "${value}" == pgbackrest ]]; then
         env_err "PG_DECODE_D5_USER reuses the role name of ${value}."
     fi
-    env_check_decode_d5_endpoint "$1"
     for key in MQTT_ADMIN_USER MQTT_COLLECTOR_USER MQTT_HEALTHCHECK_USER; do
         value="${env_acc_ref[${key}]}"
         if [[ "${value,,}" == esp-* || "${value,,}" == concentrator-* ]]; then

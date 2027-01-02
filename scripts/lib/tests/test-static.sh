@@ -214,6 +214,9 @@ static_test_forbidden() {
         if [[ "${label}" == Docker\ commands* ]]; then
             hits="$(printf '%s\n' "${hits}" | static_docker_filter_general)"
         fi
+        if [[ "${label}" == external\ infrastructure* ]]; then
+            hits="$(printf '%s\n' "${hits}" | grep -v '^scripts/install-decode-d5-systemd.sh:' || true)"
+        fi
         if [[ -z "${hits}" ]]; then
             t_pass "no ${label}"
         else
@@ -671,7 +674,6 @@ static_test_env_example() {
         fi
     done
     sample[TRAEFIK_ACME_EMAIL]="admin@example.net"
-    sample[PG_DECODE_D5_HOST]="172.21.0.4"
     if env_validate sample; then
         t_fail "documentation hostnames are rejected when the rest of .env.example is complete"
     else
@@ -1620,9 +1622,74 @@ static_test_decode_d5_runtime() {
     t_check "URL writer fail-closes on an existing production directory" \
         bash -c '[[ "$1" == *"owner is not root"* && "$1" == *"group is not sjv-decode-d5"* && "$1" == *"mode is not 750"* ]]' \
         _ "${url_body}"
-    t_check "URL writer accepts only an IPv4 D5 host" \
-        bash -c '[[ "$1" == *"env_ipv4_ok"* && "$1" == *"PG_DECODE_D5_HOST is not an IPv4 address"* ]]' \
+    t_check "URL writer discovers the live PostgreSQL IPv4 and does not read a stored host" \
+        bash -c '[[ "$1" == *"docker_postgres_decode_d5_ipv4"* && "$1" == *"DECODE_D5_PG_PORT"* && "$1" == *"decode_d5_url_invalidate"* && "$1" != *"RUNTIME_ENV[PG_DECODE_D5_HOST]"* && "$1" != *"RUNTIME_ENV[PG_DECODE_D5_PORT]"* ]]' \
         _ "${url_body}"
+    t_check "URL writer invalidates the previous file before environment, mounts and Docker" \
+        bash -c 'prep="$(printf "%s\n" "$1" | grep -nF "decode_d5_url_prepare_dir" | tail -n 1 | cut -d: -f1)"; inv="$(printf "%s\n" "$1" | grep -nF "decode_d5_url_invalidate" | tail -n 1 | cut -d: -f1)"; envc="$(printf "%s\n" "$1" | grep -nF "check_environment" | tail -n 1 | cut -d: -f1)"; mounts="$(printf "%s\n" "$1" | grep -nF "require_runtime_mounts" | tail -n 1 | cut -d: -f1)"; docker_cmd="$(printf "%s\n" "$1" | grep -nF "require_command docker" | tail -n 1 | cut -d: -f1)"; [[ -n "${prep}" && -n "${inv}" && -n "${envc}" && -n "${mounts}" && -n "${docker_cmd}" && "${prep}" -lt "${inv}" && "${inv}" -lt "${envc}" && "${inv}" -lt "${mounts}" && "${inv}" -lt "${docker_cmd}" ]]' \
+        _ "${url_body}"
+    t_check "D5 URL helper inspects only sjv-postgresql on sjv-internal" \
+        bash -c 'body="$(awk "/^docker_postgres_decode_d5_ipv4\\(\\)/,/^}/" "$1")"; [[ "$body" == *"sjv-postgresql"* && "$body" == *"sjv-internal"* && "$body" == *"accepts no arguments"* && "$body" != *"172.21.0.4"* && "$body" != *"172.21.0.5"* && "$body" != *"${1}"* ]]' \
+        _ "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+    t_check "D5 URL helper reads IPAMConfig as a struct and does not hide inspect errors" \
+        bash -c 'body="$(awk "/^docker_postgres_decode_d5_inspect_format\\(\\)/,/^}/" "$1")$(awk "/^docker_postgres_decode_d5_ipv4\\(\\)/,/^}/" "$1")"; [[ "$body" == *".IPAMConfig.IPv4Address"* || "$body" == *"with .IPAMConfig"* ]] && [[ "$body" != *"range .IPAMConfig"* && "$body" != *"index .NetworkSettings.Networks \"sjv-internal\"}}{{range .SecondaryIPAddresses"* && "$body" != *"2>/dev/null || true"* && "$body" == *".NetworkSettings.SecondaryIPAddresses"* ]]' \
+        _ "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+
+    local url_unit="${REPO_ROOT}/ops/systemd/sjv-decode-d5-url.service"
+    local url_unit_body
+    t_check "sjv-decode-d5-url.service exists" test -f "${url_unit}"
+    url_unit_body="$(cat "${url_unit}")"
+    t_check "D5 URL unit is a root-only oneshot without Install" \
+        bash -c '[[ "$1" == *"Type=oneshot"* && "$1" == *"User=root"* && "$1" == *"Group=root"* && "$1" == *"RemainAfterExit=no"* && "$1" == *"ExecStart=/incus-dir/git/Infrastructure-sjv/scripts/write-decode-d5-url.sh"* ]] && ! printf "%s\n" "$1" | grep -Eq "^[[:space:]]*\\[Install\\][[:space:]]*$"' \
+        _ "${url_unit_body}"
+    t_check "D5 URL unit can write only the URL directory" \
+        bash -c '[[ "$1" == *"ReadWritePaths=/var/lib/sjv-decode-d5"* && "$1" != *"InaccessiblePaths="*"/run/docker.sock"* ]]' \
+        _ "${url_unit_body}"
+    t_check "D5 unit requires the URL preparation and starts only after it" \
+        bash -c '[[ "$1" == *"Requires="*"sjv-decode-d5-url.service"* && "$1" == *"After="*"sjv-decode-d5-url.service"* && "$1" == *"RemainAfterExit=no"* && "$1" == *"/run/docker.sock"* ]]' \
+        _ "${unit_body}"
+    t_check "D5 URL unit has Unit and Service sections" \
+        bash -c '[[ "$1" == *$'"'"'\n[Unit]\n'"'"'* && "$1" == *$'"'"'\n[Service]\n'"'"'* ]]' \
+        _ $'\n'"${url_unit_body}"$'\n'
+    t_check "D5 unit has Unit and Service sections" \
+        bash -c '[[ "$1" == *$'"'"'\n[Unit]\n'"'"'* && "$1" == *$'"'"'\n[Service]\n'"'"'* ]]' \
+        _ $'\n'"${unit_body}"$'\n'
+    if command -v systemd-analyze >/dev/null 2>&1; then
+        t_run systemd-analyze verify "${url_unit}"
+        if [[ "${T_RC}" -eq 0 ]]; then
+            t_pass "systemd-analyze verify sjv-decode-d5-url.service"
+        elif [[ "${T_OUT}" == *"Unknown key"* || "${T_OUT}" == *"Failed to parse"* \
+            || "${T_OUT}" == *"Invalid"* || "${T_OUT}" == *"bad unit file setting"* ]]; then
+            t_fail "systemd-analyze verify sjv-decode-d5-url.service: ${T_OUT}"
+        else
+            t_skip "systemd-analyze verify sjv-decode-d5-url.service needs host units or identities"
+        fi
+        t_run systemd-analyze verify "${unit}"
+        if [[ "${T_RC}" -eq 0 ]]; then
+            t_pass "systemd-analyze verify sjv-decode-d5.service"
+        elif [[ "${T_OUT}" == *"Unknown key"* || "${T_OUT}" == *"Failed to parse"* \
+            || "${T_OUT}" == *"Invalid"* || "${T_OUT}" == *"bad unit file setting"* ]]; then
+            t_fail "systemd-analyze verify sjv-decode-d5.service: ${T_OUT}"
+        else
+            t_skip "systemd-analyze verify sjv-decode-d5.service needs host units or identities"
+        fi
+    else
+        t_skip "systemd-analyze is not available for D5 unit syntax validation"
+    fi
+
+    local systemd_script="${REPO_ROOT}/scripts/install-decode-d5-systemd.sh"
+    local systemd_body
+    t_check "install-decode-d5-systemd.sh exists and is executable" test -x "${systemd_script}"
+    systemd_body="$(grep -v '^[[:space:]]*#' "${systemd_script}")"
+    t_check "D5 systemd installer copies both units and only reloads systemd" \
+        bash -c '[[ "$1" == *"sjv-decode-d5-url.service"* && "$1" == *"sjv-decode-d5.service"* && "$1" == *"install -o root -g root -m 0644"* && "$1" == *"systemctl daemon-reload"* && "$1" != *"systemctl enable"* && "$1" != *"systemctl start"* && "$1" != *"systemctl restart"* ]]' \
+        _ "${systemd_body}"
+    t_check "D5 systemd installer refuses Debian-only production use, root, and unsafe files" \
+        bash -c '[[ "$1" == *"Debian Incus container"* && "$1" == *"is a symlink"* && "$1" == *"is not a regular file"* && "$1" == *"check_environment"* ]]' \
+        _ "${systemd_body}"
+    t_check "D5 systemd installer requires systemd-detect-virt --container = lxc" \
+        bash -c '[[ "$1" == *"systemd-detect-virt --container"* && "$1" == *"lxc"* && "$1" == *"SJV_TEST_OS_RELEASE"* ]]' \
+        _ "${systemd_body}"
 
     t_check "install-decode-d5-runtime.sh exists and is executable" test -x "${runtime_script}"
     runtime_body="$(grep -v '^[[:space:]]*#' "${runtime_script}")"

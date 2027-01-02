@@ -36,6 +36,14 @@
 # docker_collector_running and docker_collector_logs. Those helpers accept
 # only container sjv-collector and image sjv-collector:local. They do not
 # widen docker_require_service.
+# D5 URL preparation may call docker_postgres_decode_d5_ipv4. That helper
+# inspects only sjv-postgresql and sjv-internal and prints one current IPv4.
+# NetworkSettings.Networks is a map of network name to EndpointSettings.
+# EndpointSettings.IPAMConfig is a nullable EndpointIPAMConfig struct with
+# IPv4Address, IPv6Address and LinkLocalIPs. It is not a slice. Secondary
+# IPv4 addresses live on NetworkSettings.SecondaryIPAddresses, not on the
+# per-network endpoint. A failed inspect template is a failure, not empty
+# success. The helper does not change containers, networks or addresses.
 
 docker_require_managed_name() {
     case "$1" in
@@ -392,6 +400,110 @@ docker_postgres_set_decode_d5_password() {
     first=""
     second=""
     return "${rc}"
+}
+
+# Runs a fixed docker inspect format against sjv-postgresql.
+# A non-zero inspect status is a failure. Empty output is not treated as
+# success for that failure. Extra arguments are refused.
+docker_postgres_decode_d5_inspect_format() {
+    local format="$1" out=""
+    [[ $# -eq 1 ]] || fail "Decode D5 inspect helper accepts one format."
+    out="$(docker inspect -f "${format}" sjv-postgresql)" \
+        || fail "Docker inspect of sjv-postgresql failed."
+    printf '%s' "${out}"
+}
+
+# Runs a fixed docker network inspect format against sjv-internal.
+docker_postgres_decode_d5_network_format() {
+    local format="$1" out=""
+    [[ $# -eq 1 ]] || fail "Decode D5 network inspect helper accepts one format."
+    out="$(docker network inspect -f "${format}" sjv-internal)" \
+        || fail "Docker network inspect of sjv-internal failed."
+    printf '%s' "${out}"
+}
+
+# Read-only discovery of the current PostgreSQL endpoint for D5.
+# Prints one IPv4. Extra arguments are refused. Does not print secrets.
+# Compose does not pin the PostgreSQL IPv4, so a null IPAMConfig is the
+# unpinned case and is accepted. A present IPAMConfig must carry a valid
+# IPv4Address equal to the assigned IPAddress.
+docker_postgres_decode_d5_ipv4() {
+    local running="" networks="" net="" ip="" ipam="" ipam_state="" extra=""
+    local subnet="" gateway="" count=0 ip_count=0 host_int
+    local -a seen_ips=()
+
+    [[ $# -eq 0 ]] || fail "Decode D5 endpoint helper accepts no arguments."
+    [[ "${POSTGRES_CONTAINER}" == "sjv-postgresql" ]] \
+        || fail "PostgreSQL container is not sjv-postgresql."
+    [[ "${NETWORK_INTERNAL}" == "sjv-internal" ]] \
+        || fail "Internal network is not sjv-internal."
+
+    docker inspect sjv-postgresql >/dev/null \
+        || fail "sjv-postgresql does not exist."
+    running="$(docker_postgres_decode_d5_inspect_format '{{.State.Running}}')"
+    [[ "${running}" == true ]] || fail "sjv-postgresql is not running."
+    docker network inspect sjv-internal >/dev/null \
+        || fail "Docker network sjv-internal is missing."
+
+    networks="$(docker_postgres_decode_d5_inspect_format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')"
+    while IFS= read -r net || [[ -n "${net}" ]]; do
+        [[ -n "${net}" ]] || continue
+        count=$((count + 1))
+        [[ "${net}" == "sjv-internal" ]] \
+            || fail "sjv-postgresql is not connected only to sjv-internal."
+    done <<< "${networks}"
+    [[ "${count}" -eq 1 ]] \
+        || fail "sjv-postgresql network attachment is missing or ambiguous."
+
+    ip="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{.IPAddress}}{{end}}')"
+    while IFS= read -r extra || [[ -n "${extra}" ]]; do
+        [[ -n "${extra}" ]] || continue
+        ip_count=$((ip_count + 1))
+        seen_ips+=("${extra}")
+    done <<< "${ip}"
+    [[ "${ip_count}" -eq 1 ]] \
+        || fail "sjv-postgresql IPv4 address is missing or ambiguous."
+    ip="${seen_ips[0]}"
+    [[ -n "${ip}" ]] || fail "sjv-postgresql has no IPv4 address on sjv-internal."
+    env_ipv4_ok "${ip}" || fail "sjv-postgresql IPv4 address is invalid."
+
+    extra="$(docker_postgres_decode_d5_inspect_format '{{range .NetworkSettings.SecondaryIPAddresses}}{{.Addr}}{{println}}{{end}}')"
+    while IFS= read -r net || [[ -n "${net}" ]]; do
+        [[ -n "${net}" ]] || continue
+        env_ipv4_ok "${net}" || fail "sjv-postgresql secondary address is invalid."
+        fail "sjv-postgresql IPv4 address is ambiguous."
+    done <<< "${extra}"
+
+    ipam_state="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{if .IPAMConfig}}present{{else}}absent{{end}}{{end}}')"
+    case "${ipam_state}" in
+        absent) ;;
+        present)
+            ipam="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{with .IPAMConfig}}{{.IPv4Address}}{{end}}{{end}}')"
+            [[ -n "${ipam}" ]] || fail "sjv-postgresql IPAMConfig is missing an IPv4 address."
+            env_ipv4_ok "${ipam}" || fail "sjv-postgresql IPAMConfig IPv4 address is invalid."
+            [[ "${ipam}" == "${ip}" ]] \
+                || fail "sjv-postgresql IPAMConfig IPv4 address does not match the assigned address."
+            ;;
+        *)
+            fail "sjv-postgresql IPAMConfig state is missing or invalid."
+            ;;
+    esac
+
+    subnet="$(docker_postgres_decode_d5_network_format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"
+    gateway="$(docker_postgres_decode_d5_network_format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')"
+    env_cidr_ok "${subnet}" || fail "sjv-internal subnet is invalid."
+    env_cidr_contains_ip "${subnet}" "${ip}" \
+        || fail "sjv-postgresql IPv4 address is outside sjv-internal."
+    host_int="$(env_ipv4_to_int "${ip}")"
+    (( host_int != $(env_ipv4_to_int "${subnet%/*}") )) \
+        || fail "sjv-postgresql IPv4 address is the sjv-internal network address."
+    (( host_int != $(env_cidr_broadcast_int "${subnet}") )) \
+        || fail "sjv-postgresql IPv4 address is the sjv-internal broadcast address."
+    if env_ipv4_ok "${gateway}"; then
+        (( host_int != $(env_ipv4_to_int "${gateway}") )) \
+            || fail "sjv-postgresql IPv4 address is the sjv-internal gateway."
+    fi
+    printf '%s\n' "${ip}"
 }
 
 # One-shot mosquitto_passwd -U inside the pinned Mosquitto image.

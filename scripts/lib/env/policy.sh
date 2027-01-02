@@ -57,8 +57,6 @@ declare -gA ENV_POLICY=(
     [PG_PROVISION_PASSWORD]=generated
     [PG_DECODE_D5_USER]=framework
     [PG_DECODE_D5_PASSWORD]=generated
-    [PG_DECODE_D5_HOST]=user
-    [PG_DECODE_D5_PORT]=framework
 
     [MQTT_ADMIN_USER]=framework
     [MQTT_ADMIN_PASSWORD]=generated

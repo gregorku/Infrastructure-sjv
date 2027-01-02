@@ -140,7 +140,7 @@ fill_fixture_values() {
     for key in SJV_DOMAIN MQTT_HOSTNAME TRAEFIK_ACME_EMAIL ADMIN_IP_ALLOWLIST \
         DOCKER_PROXY_SUBNET DOCKER_PROXY_GATEWAY DOCKER_INTERNAL_SUBNET DOCKER_INTERNAL_GATEWAY \
         DOCKER_MQTT_SUBNET DOCKER_MQTT_GATEWAY DOCKER_EGRESS_SUBNET DOCKER_EGRESS_GATEWAY \
-        DOCKER_MQTT_ADMIN_SUBNET DOCKER_MQTT_ADMIN_GATEWAY PG_DECODE_D5_HOST; do
+        DOCKER_MQTT_ADMIN_SUBNET DOCKER_MQTT_ADMIN_GATEWAY; do
         set_env_value "${file}" "${key}" "${cfg[${key}]}"
     done
 }
@@ -191,7 +191,7 @@ test_scripts_guard() {
     docker_data_before="$(docker_data_snapshot)"
     docker_zaloha_before="$(docker_zaloha_snapshot)"
     if prepare_unprivileged_launch; then
-        for script in init.sh update-env.sh check-env.sh deploy.sh init-backup.sh init-mosquitto-dynsec.sh mqtt-users.sh post-deploy.sh reload.sh create-dashboard-user.sh rotate-traefik-logs.sh backup.sh restore-test.sh restore-snapshot-test.sh set-provision-password.sh set-decode-d5-password.sh write-decode-d5-url.sh install-decode-d5-runtime.sh; do
+        for script in init.sh update-env.sh check-env.sh deploy.sh init-backup.sh init-mosquitto-dynsec.sh mqtt-users.sh post-deploy.sh reload.sh create-dashboard-user.sh rotate-traefik-logs.sh backup.sh restore-test.sh restore-snapshot-test.sh set-provision-password.sh set-decode-d5-password.sh write-decode-d5-url.sh install-decode-d5-runtime.sh install-decode-d5-systemd.sh; do
             run_unprivileged env -u SJV_TEST_MODE -u SJV_TEST_BASE_DIR NO_COLOR=1 "${REPO_ROOT}/scripts/${script}"
             t_check "${script} without root is refused" \
                 bash -c '(( $1 != 0 )) && [[ "$2" == *"must be run as root"* ]]' _ "${T_RC}" "${T_OUT}"
@@ -348,7 +348,6 @@ test_scripts_env() {
     t_check "second update-env.sh creates no backup" test -z "$(find "${stack}" -name '.env.bak-*' -print)"
     t_check "second update-env.sh changes no file" test "${before}" = "$(tree_state)"
 
-    set_env_value "${env_file}" PG_DECODE_D5_HOST "172.21.0.4"
     before="$(tree_state)"
     run_script check-env.sh
     t_check "check-env.sh rejects example.com as a production domain" \

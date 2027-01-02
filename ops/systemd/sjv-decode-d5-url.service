@@ -1,0 +1,27 @@
+# Debian Incus container only. Not for the physical NixOS host.
+# Root-only oneshot that writes the D5 database URL from the live
+# sjv-postgresql address. This unit has no [Install] section.
+# It must run before every D5 start. A failed preparation must not
+# leave a previous URL file as a usable endpoint.
+[Unit]
+Description=Infrastructure-sjv D5 database URL preparation
+Documentation=file:///incus-dir/git/Infrastructure-sjv/docs/architecture-decode-launcher.md
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/incus-dir/git/Infrastructure-sjv/scripts/write-decode-d5-url.sh
+RemainAfterExit=no
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/sjv-decode-d5
+ReadOnlyPaths=/incus-dir/git/Infrastructure-sjv /docker-data/stacks/infrastructure-sjv/.env
+RestrictAddressFamilies=AF_UNIX AF_INET
+LockPersonality=yes
+RestrictSUIDSGID=yes
+UMask=0077

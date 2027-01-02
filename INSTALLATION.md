@@ -74,7 +74,7 @@ Ověřená instalace: tento zápis instalaci hostitelského `uv` na VPS neověř
 
 Sestavení Docker image je samostatný mechanismus. `app/backend/Dockerfile.test`, `app/backend/Dockerfile.import` a `app/collector/Dockerfile` při buildu kopírují `uv` z pinu v Dockerfile, dnes `ghcr.io/astral-sh/uv:0.9.7` s digestem, a spouštějí `uv sync --frozen`. Runtime stage `uv` neobsahuje. Tento zápis Docker pin neměnil a netvrdí, že Docker buildy používají 0.14.0, dokud nebude ověřena konkrétní image a digest.
 
-Skutečné nasazení: D5 instalátor jinou hostitelskou verzi `uv` odmítne. Instalátor `uv` automaticky nestahuje ani neaktualizuje. `uv.lock` musí být synchronizovaný s `pyproject.toml`. Hostitelská instalace D5 závislostí používá `--frozen`. `uv` není potřeba instalovat do aplikačních Docker kontejnerů. Runtime D5 používá připravený venv a `uv` při běžném běhu nevyžaduje. Hostitelský D5 runtime zůstává **IMPLEMENTOVÁNO · NEOVĚŘENO · NENASAZENO**. Dekódování telegramů tímto zápisem doložené není.
+Skutečné nasazení: D5 instalátor jinou hostitelskou verzi `uv` odmítne. Instalátor `uv` automaticky nestahuje ani neaktualizuje. `uv.lock` musí být synchronizovaný s `pyproject.toml`. Hostitelská instalace D5 závislostí používá `--frozen`. `uv` není potřeba instalovat do aplikačních Docker kontejnerů. Runtime D5 používá připravený venv a `uv` při běžném běhu nevyžaduje. **OVĚŘENO:** `uv.lock` pomocí `uv` 0.14.0 a `uv lock --check`. **NAINSTALOVÁNO:** venv `/opt/sjv-decode-d5/venv` na VPS. URL přípravná jednotka a D5 systemd jednotka zatím nainstalované nejsou. Instalace a aktualizace jednotek, až k ní dojde: `sudo ./scripts/install-decode-d5-systemd.sh`. Skript jednotky nepovolí, nespustí a nerestartuje. **NEPROVEDENO:** skutečné dekódování telegramů `3082` a `7447`. Runtime kopie `.env.example` se na VPS lišila od Git šablony a `update-env.sh` proto odmítl pokračovat. Šablonu srovná `init.sh`; samotný `update-env.sh` tento rozdíl nevyřeší.
 
 ### Důležité programy
 
@@ -139,7 +139,7 @@ URL vzdáleného Git serveru v repozitáři není. Příručka počítá s hotov
 
 Šablona je `.env.example` v kořeni. `init.sh` ji zkopíruje do `/docker-data/stacks/infrastructure-sjv/`. Runtime soubor je `/docker-data/stacks/infrastructure-sjv/.env`. V checkoutu `.env` být nesmí. `check-env.sh` takový soubor odmítne.
 
-`update-env.sh` šablonu nečte z Gitu napřímo. Nejdřív porovná kopii ve stacku s `.env.example`. Když se liší, skončí a chce znovu `init.sh`.
+`update-env.sh` šablonu nečte z Gitu napřímo. Nejdřív porovná kopii ve stacku s `.env.example`. Když se liší, skončí a chce znovu `init.sh`. Tento stav nastal na VPS: runtime kopie `.env.example` se lišila od Git šablony a `update-env.sh` odmítl pokračovat. Samotný `update-env.sh` šablonu nesrovná.
 
 Skupiny v `.env.example`:
 
@@ -604,6 +604,7 @@ Logy stdout kontejnerů jsou ovladač `json-file`. Soubory Traefiku jsou `/docke
 | `scripts/reload.sh` | totéž co `deploy.sh` | místo dalšího `deploy.sh` | ano |
 | `scripts/rotate-traefik-logs.sh` | copytruncate `access.log` | ručně, dokud timer není nasazený | ano, prázdný soubor nerotuje |
 | `scripts/install-decode-host.sh` | účty, skupiny, adresáře a společný zámek decode launcheru | až po `init.sh`, v Debian Incus kontejneru SJV | ano, existující účty nepřepisuje; jednotky nespouští a pin nevytváří |
+| `scripts/install-decode-d5-systemd.sh` | nainstaluje D5 systemd jednotky a provede `daemon-reload` | až po kontrole, v Debian Incus kontejneru SJV | ano, jednotky nepovolí, nespustí a nerestartuje |
 | `scripts/test.sh` | vývojové testy | vývoj, před změnou; na VPS s Dockerem | ano, produkční stack nemění. Debian 13: `python3`, `shellcheck`; recovery/ACK sweep/meter-key potřebují Docker |
 | `scripts/shellcheck.sh` | ShellCheck skriptů | spolu s `test.sh`, nebo samostatně | ano, kód 3 doporučí `apt-get install shellcheck` |
 
@@ -630,5 +631,7 @@ Adresáře: `decode-helper/` `root:11030` `750`, `decode/` `11001:11011` `750`, 
 Jednotky jsou `ops/systemd/sjv-decode-helper.service`, `sjv-decode-launcher.service` a `sjv-decode-launcher-offline.service`. Instalační skript je nekopíruje a `systemctl` nevolá. Operátor je nainstaluje až po kontrole. Pořadí spuštění: helper, potom produkční launcher. Offline jednotka se v běžném provozu nespouští. Helper běží jako root a jako jediný otevírá Docker Engine socket. Launchery běží pod svými účty a k `docker.sock` přístup nemají.
 
 `ExecStart` používá `/incus-dir/git/Infrastructure-sjv/app`. `DEPLOY_ITEMS` `app/decode_launcher/` do stacku nekopíruje. Po změně kódu v checkoutu restartovat běžící jednotky. Po změně jednotky soubor znovu zkopírovat, `systemctl daemon-reload` a službu restartovat.
+
+D5 jednotky `ops/systemd/sjv-decode-d5-url.service` a `ops/systemd/sjv-decode-d5.service` instaluje `sudo ./scripts/install-decode-d5-systemd.sh`. Skript je jen pro Debian Incus kontejner SJV, chce root, ověří oba zdrojové soubory, nainstaluje je jako `root:root` s módem `0644` a provede `systemctl daemon-reload`. Jednotky nepovolí, nespustí a nerestartuje. Zatím nainstalované nejsou.
 
 Produkční pin zůstává prázdný, dokud neproběhne D2, D5 a samostatné schválení. Do té doby produkční launcher požadavek odmítne a produkční dekódování zůstane fail-closed.

@@ -24,8 +24,6 @@ fixture_valid_env() {
     fixture_ref[DOCKER_EGRESS_GATEWAY]="172.30.13.1"
     fixture_ref[DOCKER_MQTT_ADMIN_SUBNET]="172.30.14.0/24"
     fixture_ref[DOCKER_MQTT_ADMIN_GATEWAY]="172.30.14.1"
-    fixture_ref[PG_DECODE_D5_HOST]="172.30.11.4"
-    fixture_ref[PG_DECODE_D5_PORT]="5432"
     fixture_ref[ADMIN_IP_ALLOWLIST]="10.66.0.2/32 192.168.50.0/24"
     for key in "${!ENV_POLICY[@]}"; do
         if [[ "${ENV_POLICY[${key}]}" == generated ]]; then
@@ -171,8 +169,7 @@ test_env_validate() {
         DOCKER_INTERNAL_SUBNET=172.21.0.0/24 DOCKER_INTERNAL_GATEWAY=172.21.0.1 \
         DOCKER_MQTT_SUBNET=172.22.0.0/24 DOCKER_MQTT_GATEWAY=172.22.0.1 \
         DOCKER_EGRESS_SUBNET=172.23.0.0/24 DOCKER_EGRESS_GATEWAY=172.23.0.1 \
-        DOCKER_MQTT_ADMIN_SUBNET=172.24.0.0/24 DOCKER_MQTT_ADMIN_GATEWAY=172.24.0.1 \
-        PG_DECODE_D5_HOST=172.21.0.4
+        DOCKER_MQTT_ADMIN_SUBNET=172.24.0.0/24 DOCKER_MQTT_ADMIN_GATEWAY=172.24.0.1
     expect_valid "a general DNS host name" MQTT_HOSTNAME=broker.a.example.net
     expect_valid "a hyphenated DNS host name" SJV_DOMAIN=my-app.example.net
     expect_valid "MQTT on the same host name as the site" MQTT_HOSTNAME=app.example.net
@@ -287,12 +284,8 @@ test_env_validate() {
     expect_invalid "the D5 role reusing the worker name" "reuses the role name" PG_DECODE_D5_USER=sjv_worker
     expect_invalid "the D5 role reusing the provision name" "reuses the role name" PG_DECODE_D5_USER=sjv_provision
     expect_invalid "a D5 secret shared with the worker" "Every account needs its own secret" PG_DECODE_D5_PASSWORD="${shared}" PG_WORKER_PASSWORD="${shared}"
-    expect_invalid "a D5 host outside the internal subnet" "outside DOCKER_INTERNAL_SUBNET" PG_DECODE_D5_HOST=172.30.12.4
-    expect_invalid "a D5 host that is the internal network address" "must not be the network address" PG_DECODE_D5_HOST=172.30.11.0
-    expect_invalid "a D5 host that is the internal broadcast address" "must not be the broadcast address" PG_DECODE_D5_HOST=172.30.11.255
-    expect_invalid "a D5 host that is the internal gateway" "must not be DOCKER_INTERNAL_GATEWAY" PG_DECODE_D5_HOST=172.30.11.1
-    expect_invalid "a D5 port other than 5432" "PG_DECODE_D5_PORT must be 5432" PG_DECODE_D5_PORT=5433
-    expect_invalid "a D5 host placeholder" "Placeholder is not usable: PG_DECODE_D5_HOST" PG_DECODE_D5_HOST=set_pg_decode_d5_host
+    expect_invalid "a leftover D5 host key" "Unknown variable PG_DECODE_D5_HOST" PG_DECODE_D5_HOST=172.30.11.4
+    expect_invalid "a leftover D5 port key" "Unknown variable PG_DECODE_D5_PORT" PG_DECODE_D5_PORT=5432
     expect_invalid "an MQTT service account named like a device" "device account" MQTT_COLLECTOR_USER=ESP-SJV-001
 
     expect_invalid "a message age equal to key retention" "must be shorter than INGEST_KEY_RETENTION_DAYS" INGEST_MAX_MESSAGE_AGE_DAYS=60
