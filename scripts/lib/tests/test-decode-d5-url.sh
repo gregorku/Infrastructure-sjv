@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Isolated checks for scripts/write-decode-d5-url.sh.
 # Uses only a test .env under .test-tmp. No production database, app-kek
 # or running service is contacted.
@@ -23,7 +24,7 @@ decode_d5_url_write_env() {
 }
 
 decode_d5_url_run() {
-    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" "${DECODE_D5_URL_SH}" "$@"
+    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" "${DECODE_D5_URL_SH}"
 }
 
 test_decode_d5_url() {

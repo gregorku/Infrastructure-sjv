@@ -171,7 +171,8 @@ test_env_validate() {
         DOCKER_INTERNAL_SUBNET=172.21.0.0/24 DOCKER_INTERNAL_GATEWAY=172.21.0.1 \
         DOCKER_MQTT_SUBNET=172.22.0.0/24 DOCKER_MQTT_GATEWAY=172.22.0.1 \
         DOCKER_EGRESS_SUBNET=172.23.0.0/24 DOCKER_EGRESS_GATEWAY=172.23.0.1 \
-        DOCKER_MQTT_ADMIN_SUBNET=172.24.0.0/24 DOCKER_MQTT_ADMIN_GATEWAY=172.24.0.1
+        DOCKER_MQTT_ADMIN_SUBNET=172.24.0.0/24 DOCKER_MQTT_ADMIN_GATEWAY=172.24.0.1 \
+        PG_DECODE_D5_HOST=172.21.0.4
     expect_valid "a general DNS host name" MQTT_HOSTNAME=broker.a.example.net
     expect_valid "a hyphenated DNS host name" SJV_DOMAIN=my-app.example.net
     expect_valid "MQTT on the same host name as the site" MQTT_HOSTNAME=app.example.net

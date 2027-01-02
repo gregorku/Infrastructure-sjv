@@ -671,6 +671,7 @@ static_test_env_example() {
         fi
     done
     sample[TRAEFIK_ACME_EMAIL]="admin@example.net"
+    sample[PG_DECODE_D5_HOST]="172.21.0.4"
     if env_validate sample; then
         t_fail "documentation hostnames are rejected when the rest of .env.example is complete"
     else
@@ -1599,7 +1600,7 @@ static_test_decode_d5_runtime() {
         bash -c '[[ "$1" == *"ExecStart=/opt/sjv-decode-d5/venv/bin/python -m sjv_decode.d5 --url-file /var/lib/sjv-decode-d5/database.url"* ]]' \
         _ "${unit_body}"
     t_check "D5 unit has no Install section and no database password environment" \
-        bash -c '[[ "$1" != *"[Install]"* && "$1" != *"SJV_DATABASE_URL"* && "$1" != *"PG_DECODE_D5_PASSWORD"* && "$1" != *"APP_KEK_PATH"* ]]' \
+        bash -c '[[ "$1" != *"SJV_DATABASE_URL"* && "$1" != *"PG_DECODE_D5_PASSWORD"* && "$1" != *"APP_KEK_PATH"* && "$1" != *"EnvironmentFile="* ]] && ! printf "%s\n" "$1" | grep -Eq "^[[:space:]]*\\[Install\\][[:space:]]*$"' \
         _ "${unit_body}"
     t_check "D5 unit hides Docker, secrets and production decode paths" \
         bash -c '[[ "$1" == *"/run/docker.sock"* && "$1" == *"/docker-data/infrastructure-sjv/secrets"* && "$1" == *"/docker-data/infrastructure-sjv/decode "* && "$1" == *"/docker-data/infrastructure-sjv/decode-pin"* && "$1" == *"/docker-data/infrastructure-sjv/decode-helper"* ]]' \

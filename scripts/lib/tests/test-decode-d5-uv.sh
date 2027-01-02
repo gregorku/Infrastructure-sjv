@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # Isolated checks for uv version enforcement in
 # scripts/install-decode-d5-runtime.sh. Uses a stub uv on PATH. Never runs
 # a real uv sync and never touches production runtime paths.
@@ -8,9 +9,14 @@ DECODE_D5_UV_INSTALLER="${REPO_ROOT}/scripts/install-decode-d5-runtime.sh"
 decode_d5_uv_read_repo_version() {
     local line extra=""
     line=""
+    extra=""
     {
-        IFS= read -r line || true
-        IFS= read -r extra || true
+        if ! IFS= read -r line; then
+            [[ -n "${line}" ]] || return 1
+        fi
+        if IFS= read -r extra || [[ -n "${extra}" ]]; then
+            return 1
+        fi
     } < "${REPO_ROOT}/.uv-version"
     printf '%s\n' "${line}"
 }
@@ -74,7 +80,12 @@ test_decode_d5_uv_version() {
         test -f "${REPO_ROOT}/.uv-version"
     t_check "binding uv version file is not a symlink" \
         test ! -L "${REPO_ROOT}/.uv-version"
-    required="$(decode_d5_uv_read_repo_version)"
+    required=""
+    if ! required="$(decode_d5_uv_read_repo_version)"; then
+        required=""
+    fi
+    t_check "binding uv version file contains exactly one line" \
+        test -n "${required}"
     t_check "binding uv version file contains one valid X.Y.Z version" \
         bash -c '[[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]' _ "${required}"
     if [[ "${required}" == "0.0.0" ]]; then

@@ -348,6 +348,7 @@ test_scripts_env() {
     t_check "second update-env.sh creates no backup" test -z "$(find "${stack}" -name '.env.bak-*' -print)"
     t_check "second update-env.sh changes no file" test "${before}" = "$(tree_state)"
 
+    set_env_value "${env_file}" PG_DECODE_D5_HOST "172.21.0.4"
     before="$(tree_state)"
     run_script check-env.sh
     t_check "check-env.sh rejects example.com as a production domain" \
