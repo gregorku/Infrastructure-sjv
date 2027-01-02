@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import io
 import json
 import logging
@@ -15,6 +17,7 @@ import threading
 import time
 import unittest
 from dataclasses import replace
+from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 APP = ROOT.parent
@@ -31,7 +34,12 @@ from decode_launcher.launcher import Launcher
 from decode_launcher.policy import ModePolicy
 from decode_launcher.protocol import encode_frame, inspect_decoder_stdout, read_frame
 from decode_launcher.safe_log import LOGGER
-from decode_launcher.sockets import prepare_unix_socket, require_safe_directory, verify_unix_socket
+from decode_launcher.sockets import (
+    _open_prepare_lock,
+    prepare_unix_socket,
+    require_safe_directory,
+    verify_unix_socket,
+)
 from decode_launcher.tests.fake_engine import FakeEngine, valid_container_inspect
 
 PIN_ID = "sha256:" + ("a" * 64)
@@ -846,6 +854,455 @@ class DecodeLauncherTests(unittest.TestCase):
                 os.getgid(),
                 0o750,
             )
+
+    def _prepare_test_socket(self, path):
+        return prepare_unix_socket(
+            path,
+            os.getuid(),
+            os.getgid(),
+            0o660,
+            os.getuid(),
+            os.getgid(),
+            0o750,
+        )
+
+    def test_prepare_socket_collision_does_not_remove_the_occupied_path(self):
+        directory = self.work / "sock-prepare-collision"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        occupied = str(directory / "occupied.prepare")
+        blocker = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        blocker.bind(occupied)
+        os.chmod(occupied, 0o660)
+        try:
+            with patch("decode_launcher.sockets._new_prepare_path", return_value=occupied):
+                with self.assertRaises(LauncherError) as raised:
+                    self._prepare_test_socket(path)
+            self.assertEqual(raised.exception.code, "protocol_invalid")
+            self.assertTrue(os.path.exists(occupied))
+            self.assertFalse(os.path.exists(path))
+        finally:
+            blocker.close()
+            try:
+                os.unlink(occupied)
+            except OSError:
+                pass
+
+    def test_failed_prepare_does_not_remove_another_process_socket(self):
+        directory = self.work / "sock-keep-foreign"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        owner = self._prepare_test_socket(path)
+        owner.listen(1)
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            with patch("decode_launcher.sockets._remove_stale_socket", return_value=None):
+                with self.assertRaises(LauncherError) as raised:
+                    self._prepare_test_socket(path)
+            self.assertEqual(raised.exception.code, "protocol_invalid")
+            self.assertTrue(os.path.exists(path))
+            probe.settimeout(1)
+            probe.connect(path)
+        finally:
+            probe.close()
+            owner.close()
+
+    def test_existing_active_final_socket_is_not_overwritten(self):
+        directory = self.work / "sock-active-final"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        owner = self._prepare_test_socket(path)
+        owner.listen(1)
+        before = os.lstat(path)
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            with self.assertRaises(LauncherError) as raised:
+                self._prepare_test_socket(path)
+            self.assertEqual(raised.exception.code, "protocol_invalid")
+            after = os.lstat(path)
+            self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+            probe.settimeout(1)
+            probe.connect(path)
+        finally:
+            probe.close()
+            owner.close()
+
+    def _bind_unlistening_socket(self, path):
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(path)
+        os.chmod(path, 0o660)
+        stale.close()
+        return os.lstat(path)
+
+    def test_econnrefused_allows_stale_socket_removal(self):
+        directory = self.work / "sock-stale-refused"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        before = self._bind_unlistening_socket(path)
+        server = self._prepare_test_socket(path)
+        try:
+            after = os.lstat(path)
+            self.assertNotEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+            self.assertTrue(stat.S_ISSOCK(after.st_mode))
+        finally:
+            server.close()
+
+    def _assert_probe_error_keeps_socket(self, error_number, dirname):
+        directory = self.work / dirname
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        before = self._bind_unlistening_socket(path)
+        original_connect = socket.socket.connect
+
+        def failing_connect(sock, target):
+            raise OSError(error_number, os.strerror(error_number))
+
+        socket.socket.connect = failing_connect
+        try:
+            with self.assertRaises(LauncherError) as raised:
+                self._prepare_test_socket(path)
+        finally:
+            socket.socket.connect = original_connect
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        after = os.lstat(path)
+        self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+        self.assertTrue(stat.S_ISSOCK(after.st_mode))
+
+    def test_eacces_does_not_remove_socket(self):
+        self._assert_probe_error_keeps_socket(errno.EACCES, "sock-stale-acces")
+
+    def test_emfile_does_not_remove_socket(self):
+        self._assert_probe_error_keeps_socket(errno.EMFILE, "sock-stale-mfile")
+
+    def test_econnreset_does_not_remove_socket(self):
+        self._assert_probe_error_keeps_socket(errno.ECONNRESET, "sock-stale-reset")
+
+    def test_active_socket_is_preserved_during_stale_check(self):
+        directory = self.work / "sock-stale-active"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        owner = self._prepare_test_socket(path)
+        owner.listen(1)
+        before = os.lstat(path)
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            with self.assertRaises(LauncherError) as raised:
+                self._prepare_test_socket(path)
+            self.assertEqual(raised.exception.code, "protocol_invalid")
+            after = os.lstat(path)
+            self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+            probe.settimeout(1)
+            probe.connect(path)
+        finally:
+            probe.close()
+            owner.close()
+
+    def test_own_prepare_socket_is_removed_after_failed_start(self):
+        directory = self.work / "sock-own-prepare"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        prepare_path = str(directory / "own.prepare")
+        original_verify = verify_unix_socket
+
+        def fail_prepare(socket_path, owner_uid, owner_gid, socket_mode):
+            if socket_path == prepare_path:
+                raise LauncherError("protocol_invalid")
+            return original_verify(socket_path, owner_uid, owner_gid, socket_mode)
+
+        with patch("decode_launcher.sockets._new_prepare_path", return_value=prepare_path):
+            with patch("decode_launcher.sockets.verify_unix_socket", side_effect=fail_prepare):
+                with self.assertRaises(LauncherError) as raised:
+                    self._prepare_test_socket(path)
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        self.assertFalse(os.path.lexists(prepare_path))
+        self.assertFalse(os.path.lexists(path))
+
+    def test_concurrent_stale_cleanup_does_not_remove_the_other_socket(self):
+        directory = self.work / "sock-stale-race"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        stale = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        stale.bind(path)
+        os.chmod(path, 0o660)
+        stale.close()
+        entered = threading.Event()
+        release = threading.Event()
+        original_unlink = os.unlink
+        results = {}
+
+        def gated_unlink(target):
+            if target == path and not entered.is_set():
+                entered.set()
+                release.wait(2)
+            return original_unlink(target)
+
+        def start_owner():
+            try:
+                server = self._prepare_test_socket(path)
+                results["owner"] = server
+            except Exception as exc:
+                results["owner_error"] = exc
+
+        def start_contender():
+            try:
+                server = self._prepare_test_socket(path)
+                results["contender"] = server
+            except Exception as exc:
+                results["contender_error"] = exc
+
+        owner_thread = threading.Thread(target=start_owner)
+        contender_thread = threading.Thread(target=start_contender)
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            with patch("decode_launcher.sockets.os.unlink", side_effect=gated_unlink):
+                owner_thread.start()
+                self.assertTrue(entered.wait(2))
+                contender_thread.start()
+                time.sleep(0.2)
+                self.assertTrue(contender_thread.is_alive())
+                self.assertNotIn("contender", results)
+                self.assertNotIn("contender_error", results)
+                release.set()
+                owner_thread.join(timeout=2)
+                contender_thread.join(timeout=2)
+            self.assertFalse(owner_thread.is_alive())
+            self.assertFalse(contender_thread.is_alive())
+            self.assertIn("owner", results)
+            self.assertNotIn("owner_error", results)
+            self.assertIn("contender_error", results)
+            self.assertIsInstance(results["contender_error"], LauncherError)
+            self.assertNotIn("contender", results)
+            self.assertTrue(os.path.exists(path))
+            probe.settimeout(1)
+            probe.connect(path)
+        finally:
+            release.set()
+            probe.close()
+            owner = results.get("owner")
+            if owner is not None:
+                owner.close()
+            contender = results.get("contender")
+            if contender is not None:
+                contender.close()
+
+    def _create_lock_via_prepare(self, directory, path):
+        server = self._prepare_test_socket(path)
+        server.close()
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        return path + ".lock"
+
+    def test_existing_lock_with_extra_hardlink_is_refused_without_repair(self):
+        directory = self.work / "sock-lock-nlink"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = self._create_lock_via_prepare(directory, path)
+        alias = str(directory / "lock-alias")
+        os.link(lock_path, alias)
+        before = os.lstat(lock_path)
+        with self.assertRaises(LauncherError) as raised:
+            self._prepare_test_socket(path)
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        after = os.lstat(lock_path)
+        target = os.lstat(alias)
+        self.assertEqual(after.st_nlink, 2)
+        self.assertEqual(after.st_uid, before.st_uid)
+        self.assertEqual(after.st_gid, before.st_gid)
+        self.assertEqual(stat.S_IMODE(after.st_mode), stat.S_IMODE(before.st_mode))
+        self.assertEqual(target.st_uid, before.st_uid)
+        self.assertEqual(target.st_gid, before.st_gid)
+        self.assertEqual(stat.S_IMODE(target.st_mode), stat.S_IMODE(before.st_mode))
+        self.assertFalse(os.path.exists(path))
+
+    def test_existing_lock_with_wrong_owner_is_refused_without_repair(self):
+        directory = self.work / "sock-lock-owner"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = self._create_lock_via_prepare(directory, path)
+        before = os.lstat(lock_path)
+        with self.assertRaises(LauncherError) as raised:
+            _open_prepare_lock(
+                str(directory), path, os.getuid() + 1, os.getgid()
+            )
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        after = os.lstat(lock_path)
+        self.assertEqual(after.st_uid, before.st_uid)
+        self.assertEqual(after.st_gid, before.st_gid)
+        self.assertEqual(stat.S_IMODE(after.st_mode), stat.S_IMODE(before.st_mode))
+
+    def test_existing_lock_with_wrong_mode_is_refused_without_repair(self):
+        directory = self.work / "sock-lock-mode"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = self._create_lock_via_prepare(directory, path)
+        os.chmod(lock_path, 0o666)
+        with self.assertRaises(LauncherError) as raised:
+            self._prepare_test_socket(path)
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        after = os.lstat(lock_path)
+        self.assertEqual(stat.S_IMODE(after.st_mode), 0o666)
+        self.assertEqual(after.st_uid, os.getuid())
+        self.assertFalse(os.path.exists(path))
+
+    def test_correct_existing_lock_can_be_locked_normally(self):
+        directory = self.work / "sock-lock-reuse"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = self._create_lock_via_prepare(directory, path)
+        before = os.lstat(lock_path)
+        fd = _open_prepare_lock(str(directory), path, os.getuid(), os.getgid())
+        try:
+            after = os.fstat(fd)
+            self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+            self.assertEqual(stat.S_IMODE(after.st_mode), 0o640)
+        finally:
+            os.close(fd)
+        server = self._prepare_test_socket(path)
+        try:
+            self.assertTrue(os.path.exists(path))
+        finally:
+            server.close()
+
+    def test_existing_lock_with_wrong_group_is_refused_without_repair(self):
+        directory = self.work / "sock-lock-group"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = self._create_lock_via_prepare(directory, path)
+        before = os.lstat(lock_path)
+        with self.assertRaises(LauncherError) as raised:
+            _open_prepare_lock(
+                str(directory), path, os.getuid(), os.getgid() + 1
+            )
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        after = os.lstat(lock_path)
+        self.assertEqual(after.st_uid, before.st_uid)
+        self.assertEqual(after.st_gid, before.st_gid)
+        self.assertEqual(stat.S_IMODE(after.st_mode), stat.S_IMODE(before.st_mode))
+
+    def test_replaced_lock_file_is_refused(self):
+        directory = self.work / "sock-lock-replaced"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = self._create_lock_via_prepare(directory, path)
+        original_flock = fcntl.flock
+
+        def replacing_flock(fd, operation):
+            original_flock(fd, operation)
+            if operation == fcntl.LOCK_EX:
+                os.unlink(lock_path)
+                replacement = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o640)
+                os.close(replacement)
+                os.chmod(lock_path, 0o640)
+
+        with patch("decode_launcher.sockets.fcntl.flock", side_effect=replacing_flock):
+            with self.assertRaises(LauncherError) as raised:
+                _open_prepare_lock(str(directory), path, os.getuid(), os.getgid())
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        self.assertTrue(os.path.exists(lock_path))
+
+    def test_concurrent_lock_initialization_waits_for_final_mode(self):
+        directory = self.work / "sock-lock-init-race"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = path + ".lock"
+        entered = threading.Event()
+        release = threading.Event()
+        original_fchmod = os.fchmod
+        results = {}
+        old_umask = os.umask(0o077)
+
+        def gated_fchmod(fd, mode):
+            entered.set()
+            release.wait(2)
+            return original_fchmod(fd, mode)
+
+        def open_first():
+            try:
+                results["first"] = _open_prepare_lock(
+                    str(directory), path, os.getuid(), os.getgid()
+                )
+            except Exception as exc:
+                results["first_error"] = exc
+
+        def open_second():
+            try:
+                results["second"] = _open_prepare_lock(
+                    str(directory), path, os.getuid(), os.getgid()
+                )
+            except Exception as exc:
+                results["second_error"] = exc
+
+        first_thread = threading.Thread(target=open_first)
+        second_thread = threading.Thread(target=open_second)
+        try:
+            with patch("decode_launcher.sockets.os.fchmod", side_effect=gated_fchmod):
+                first_thread.start()
+                self.assertTrue(entered.wait(2))
+                initializing = os.lstat(lock_path)
+                self.assertEqual(stat.S_IMODE(initializing.st_mode), 0o600)
+                second_thread.start()
+                time.sleep(0.2)
+                self.assertTrue(second_thread.is_alive())
+                self.assertNotIn("second", results)
+                self.assertNotIn("second_error", results)
+                release.set()
+                first_thread.join(timeout=2)
+                self.assertIn("first", results)
+                os.close(results["first"])
+                second_thread.join(timeout=2)
+            self.assertFalse(first_thread.is_alive())
+            self.assertFalse(second_thread.is_alive())
+            self.assertNotIn("first_error", results)
+            self.assertNotIn("second_error", results)
+            self.assertIn("second", results)
+            final = os.lstat(lock_path)
+            self.assertEqual(stat.S_IMODE(final.st_mode), 0o640)
+        finally:
+            release.set()
+            os.umask(old_umask)
+            second_fd = results.get("second")
+            if second_fd is not None:
+                os.close(second_fd)
+
+    def test_existing_lock_fifo_is_refused_without_blocking(self):
+        directory = self.work / "sock-lock-fifo"
+        directory.mkdir()
+        directory.chmod(0o750)
+        path = str(directory / "test.sock")
+        lock_path = path + ".lock"
+        os.mkfifo(lock_path, 0o640)
+        before = os.lstat(lock_path)
+        self.assertTrue(stat.S_ISFIFO(before.st_mode))
+        started = time.time()
+        with self.assertRaises(LauncherError) as raised:
+            self._prepare_test_socket(path)
+        self.assertEqual(raised.exception.code, "protocol_invalid")
+        self.assertLess(time.time() - started, 1)
+        after = os.lstat(lock_path)
+        self.assertTrue(stat.S_ISFIFO(after.st_mode))
+        self.assertEqual((after.st_dev, after.st_ino), (before.st_dev, before.st_ino))
+        self.assertEqual(after.st_uid, before.st_uid)
+        self.assertEqual(after.st_gid, before.st_gid)
+        self.assertEqual(stat.S_IMODE(after.st_mode), stat.S_IMODE(before.st_mode))
+        self.assertEqual(after.st_nlink, before.st_nlink)
+        self.assertFalse(os.path.exists(path))
 
     def test_peer_uid_match_with_wrong_gid_is_rejected(self):
         engine = FakeEngine(PIN_ID)
@@ -1675,6 +2132,374 @@ class DecodeLauncherTests(unittest.TestCase):
         engine.decode_block.set()
         thread.join(timeout=3)
         self.assertEqual(result["response"]["status"], "ok")
+
+    def _startup_helper_policies(self, helper_dir):
+        production_socket = str(helper_dir / "production.sock")
+        offline_socket = str(helper_dir / "offline.sock")
+        production = test_mode_policy(
+            MODE_PRODUCTION, self.pin, str(helper_dir / "unused-prod.sock"), production_socket
+        )
+        offline = test_mode_policy(
+            MODE_OFFLINE,
+            self.candidate,
+            str(helper_dir / "unused-off.sock"),
+            offline_socket,
+            launcher_uid=os.getuid() + 1,
+        )
+        return production, offline, production_socket, offline_socket
+
+    def test_helper_socket_can_appear_after_failed_startup_attempts(self):
+        engine = FakeEngine(PIN_ID)
+        helper_dir = self.work / "delayed-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        production, offline, production_socket, offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        engine.extra_image_ids = (PIN_ID, CANDIDATE_ID, OTHER_ID)
+        server = HelperServer(
+            engine, {MODE_PRODUCTION: production, MODE_OFFLINE: offline}
+        )
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            policy=production,
+            startup_connect_retry_s=2,
+            startup_connect_interval_s=0.05,
+        )
+
+        def delayed_helper():
+            time.sleep(0.25)
+            server.serve_forever()
+
+        thread = threading.Thread(target=delayed_helper, daemon=True)
+        thread.start()
+        client.cleanup_mode(MODE_PRODUCTION)
+        self.assertTrue(os.path.exists(production_socket))
+        self.assertTrue(os.path.exists(offline_socket))
+        server.stop()
+        thread.join(timeout=2)
+
+    def test_missing_helper_socket_times_out_as_docker_unavailable(self):
+        helper_dir = self.work / "missing-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        production, _offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            policy=production,
+            startup_connect_retry_s=0.3,
+            startup_connect_interval_s=0.05,
+        )
+        started = time.time()
+        with self.assertRaises(LauncherError) as raised:
+            client.cleanup_mode(MODE_PRODUCTION)
+        self.assertEqual(raised.exception.code, "docker_unavailable")
+        self.assertGreaterEqual(time.time() - started, 0.25)
+        self.assertFalse(os.path.exists(production_socket))
+
+    def test_helper_peer_mismatch_is_not_retried_during_startup(self):
+        engine = FakeEngine(PIN_ID)
+        helper = self.start_helper(engine)
+        policy = replace(
+            helper["production"], helper_uid=os.getuid() + 1, helper_gid=os.getgid() + 1
+        )
+        client = HelperClient(
+            helper["production_socket"],
+            MODE_PRODUCTION,
+            policy=policy,
+            startup_connect_retry_s=2,
+            startup_connect_interval_s=0.05,
+        )
+        started = time.time()
+        with self.assertRaises(LauncherError) as raised:
+            client.cleanup_mode(MODE_PRODUCTION)
+        self.assertEqual(raised.exception.code, "docker_unavailable")
+        self.assertLess(time.time() - started, 1)
+        self.assertEqual(engine.created, [])
+
+    def test_unsafe_helper_directory_with_missing_socket_fails_immediately(self):
+        helper_dir = self.work / "unsafe-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o777)
+        production, _offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            policy=production,
+            startup_connect_retry_s=2,
+            startup_connect_interval_s=0.05,
+        )
+        started = time.time()
+        with self.assertRaises(LauncherError) as raised:
+            client.cleanup_mode(MODE_PRODUCTION)
+        self.assertEqual(raised.exception.code, "docker_unavailable")
+        self.assertLess(time.time() - started, 1)
+        self.assertFalse(os.path.exists(production_socket))
+
+    def test_helper_directory_symlink_with_missing_socket_is_refused(self):
+        real_dir = self.work / "helper-real"
+        real_dir.mkdir()
+        real_dir.chmod(0o750)
+        link_dir = self.work / "helper-link"
+        link_dir.symlink_to(real_dir)
+        production, _offline, _real_socket, _offline_socket = self._startup_helper_policies(
+            real_dir
+        )
+        production_socket = str(link_dir / "production.sock")
+        policy = replace(production, helper_socket=production_socket)
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            policy=policy,
+            startup_connect_retry_s=2,
+            startup_connect_interval_s=0.05,
+        )
+        started = time.time()
+        with self.assertRaises(LauncherError) as raised:
+            client.cleanup_mode(MODE_PRODUCTION)
+        self.assertEqual(raised.exception.code, "docker_unavailable")
+        self.assertLess(time.time() - started, 1)
+        self.assertFalse(os.path.lexists(production_socket))
+
+    def test_helper_startup_retry_rejects_non_finite_timeout_and_interval(self):
+        helper_dir = self.work / "finite-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        production, _offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        for retry_s in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(LauncherError) as raised:
+                HelperClient(
+                    production_socket,
+                    MODE_PRODUCTION,
+                    policy=production,
+                    startup_connect_retry_s=retry_s,
+                )
+            self.assertEqual(raised.exception.code, "protocol_invalid")
+        for interval_s in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(LauncherError) as raised:
+                HelperClient(
+                    production_socket,
+                    MODE_PRODUCTION,
+                    policy=production,
+                    startup_connect_interval_s=interval_s,
+                )
+            self.assertEqual(raised.exception.code, "protocol_invalid")
+
+    def test_helper_connect_timeout_is_capped_by_remaining_startup_deadline(self):
+        helper_dir = self.work / "capped-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        production, _offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(production_socket)
+        os.chmod(production_socket, 0o660)
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            timeout_s=5,
+            policy=production,
+            startup_connect_retry_s=0.3,
+            startup_connect_interval_s=0.05,
+        )
+        recorded = []
+        original_connect = socket.socket.connect
+        original_settimeout = socket.socket.settimeout
+
+        def tracking_settimeout(sock, value):
+            recorded.append(value)
+            return original_settimeout(sock, value)
+
+        def blocking_connect(sock, path):
+            timeout = sock.gettimeout()
+            time.sleep(timeout if timeout is not None else 1)
+            raise TimeoutError()
+
+        socket.socket.settimeout = tracking_settimeout
+        socket.socket.connect = blocking_connect
+        started = time.monotonic()
+        try:
+            with self.assertRaises(LauncherError) as raised:
+                client.cleanup_mode(MODE_PRODUCTION)
+        finally:
+            socket.socket.settimeout = original_settimeout
+            socket.socket.connect = original_connect
+            server.close()
+        elapsed = time.monotonic() - started
+        self.assertEqual(raised.exception.code, "docker_unavailable")
+        self.assertTrue(recorded)
+        self.assertLessEqual(recorded[-1], 0.3)
+        self.assertLess(recorded[-1], 5)
+        self.assertLess(elapsed, 1.5)
+
+    def test_helper_does_not_start_another_connect_after_startup_deadline(self):
+        helper_dir = self.work / "deadline-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        production, _offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(production_socket)
+        os.chmod(production_socket, 0o660)
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            timeout_s=5,
+            policy=production,
+            startup_connect_retry_s=0.25,
+            startup_connect_interval_s=0.05,
+        )
+        attempts = []
+        original_connect_once = client._connect_once
+        original_connect = socket.socket.connect
+
+        def tracking_connect_once(timeout_s):
+            attempts.append(time.monotonic())
+            return original_connect_once(timeout_s)
+
+        def blocking_connect(sock, path):
+            timeout = sock.gettimeout()
+            time.sleep(timeout if timeout is not None else 1)
+            raise TimeoutError()
+
+        client._connect_once = tracking_connect_once
+        socket.socket.connect = blocking_connect
+        started = time.monotonic()
+        deadline = started + 0.25
+        try:
+            with self.assertRaises(LauncherError) as raised:
+                client.cleanup_mode(MODE_PRODUCTION)
+        finally:
+            socket.socket.connect = original_connect
+            server.close()
+        self.assertEqual(raised.exception.code, "docker_unavailable")
+        self.assertTrue(attempts)
+        self.assertLessEqual(attempts[-1], deadline + 0.05)
+        self.assertTrue(all(started_at <= deadline + 0.05 for started_at in attempts))
+        later = [started_at for started_at in attempts if started_at > deadline + 0.05]
+        self.assertEqual(later, [])
+
+    def test_launcher_startup_waits_for_helper_cleanup_before_publishing_socket(self):
+        engine = FakeEngine(PIN_ID)
+        helper_dir = self.work / "launcher-wait-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        production, offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        engine.extra_image_ids = (PIN_ID, CANDIDATE_ID, OTHER_ID)
+        server = HelperServer(
+            engine, {MODE_PRODUCTION: production, MODE_OFFLINE: offline}
+        )
+        lock_dir = self.work / "launcher-wait-lock"
+        lock_dir.mkdir()
+        lock_dir.chmod(0o750)
+        lock_file = str(lock_dir / "concurrency.lock")
+        prepare_test_lock_file(lock_file)
+        launcher_dir = self.work / "launcher-wait-socket"
+        launcher_dir.mkdir()
+        launcher_dir.chmod(0o750)
+        launcher_socket = str(launcher_dir / "launcher.sock")
+        policy = test_mode_policy(
+            MODE_PRODUCTION, self.pin, launcher_socket, production_socket
+        )
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            policy=policy,
+            startup_connect_retry_s=2,
+            startup_connect_interval_s=0.05,
+        )
+        launcher = Launcher(
+            mode=MODE_PRODUCTION,
+            engine=client,
+            policy=policy,
+            decode_timeout_s=1,
+            require_runtime_guard=False,
+            lock_file=lock_file,
+            lock_dir_uid=os.getuid(),
+            lock_dir_gid=os.getgid(),
+            lock_dir_mode=0o750,
+            lock_owner_uid=os.getuid(),
+        )
+        launcher_thread = threading.Thread(target=launcher.serve_forever, daemon=True)
+        launcher_thread.start()
+        time.sleep(0.2)
+        self.assertFalse(os.path.exists(launcher_socket))
+        helper_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        helper_thread.start()
+        deadline = time.time() + 2
+        while time.time() < deadline and not os.path.exists(launcher_socket):
+            time.sleep(0.01)
+        self.assertTrue(os.path.exists(launcher_socket))
+        launcher.stop()
+        server.stop()
+        launcher_thread.join(timeout=2)
+        helper_thread.join(timeout=2)
+
+    def test_launcher_startup_times_out_when_helper_socket_never_appears(self):
+        helper_dir = self.work / "launcher-timeout-helper"
+        helper_dir.mkdir()
+        helper_dir.chmod(0o750)
+        _production, _offline, production_socket, _offline_socket = self._startup_helper_policies(
+            helper_dir
+        )
+        lock_dir = self.work / "launcher-timeout-lock"
+        lock_dir.mkdir()
+        lock_dir.chmod(0o750)
+        lock_file = str(lock_dir / "concurrency.lock")
+        prepare_test_lock_file(lock_file)
+        launcher_dir = self.work / "launcher-timeout-socket"
+        launcher_dir.mkdir()
+        launcher_dir.chmod(0o750)
+        launcher_socket = str(launcher_dir / "launcher.sock")
+        policy = test_mode_policy(
+            MODE_PRODUCTION, self.pin, launcher_socket, production_socket
+        )
+        client = HelperClient(
+            production_socket,
+            MODE_PRODUCTION,
+            policy=policy,
+            startup_connect_retry_s=0.3,
+            startup_connect_interval_s=0.05,
+        )
+        launcher = Launcher(
+            mode=MODE_PRODUCTION,
+            engine=client,
+            policy=policy,
+            decode_timeout_s=1,
+            require_runtime_guard=False,
+            lock_file=lock_file,
+            lock_dir_uid=os.getuid(),
+            lock_dir_gid=os.getgid(),
+            lock_dir_mode=0o750,
+            lock_owner_uid=os.getuid(),
+        )
+        errors = []
+
+        def run():
+            try:
+                launcher.serve_forever()
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        thread.join(timeout=2)
+        self.assertEqual(len(errors), 1)
+        self.assertIsInstance(errors[0], LauncherError)
+        self.assertEqual(errors[0].code, "docker_unavailable")
+        self.assertFalse(os.path.exists(launcher_socket))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ import socket
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from datetime import date
 from unittest.mock import patch
@@ -464,6 +465,262 @@ class D5ClientTest(unittest.TestCase):
             "decoder_unverified",
         )
         self.assertEqual(OFFLINE_POLICY.launcher_socket, DEFAULT_OFFLINE_SOCKET)
+
+    def test_offline_socket_can_appear_after_startup_delay(self):
+        def delayed_start():
+            time.sleep(0.25)
+            self.server = FakeLauncherServer(self.socket_dir, TEST_IMAGE_ID)
+
+        thread = threading.Thread(target=delayed_start, daemon=True)
+        thread.start()
+        client = self._client(connect_retry_s=2, connect_interval_s=0.05)
+        verified = client.verify_ready()
+        thread.join(timeout=2)
+        self.assertEqual(verified.image_id, TEST_IMAGE_ID)
+        self.assertTrue(self.server.requests)
+
+    def test_missing_offline_socket_times_out_as_launcher_unavailable(self):
+        client = self._client(connect_retry_s=0.3, connect_interval_s=0.05)
+        started = time.time()
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        self.assertGreaterEqual(time.time() - started, 0.25)
+
+    def test_startup_retry_is_disabled_after_successful_preflight(self):
+        def delayed_start():
+            time.sleep(0.25)
+            self.server = FakeLauncherServer(self.socket_dir, TEST_IMAGE_ID)
+
+        thread = threading.Thread(target=delayed_start, daemon=True)
+        thread.start()
+        client = self._client(connect_retry_s=2, connect_interval_s=0.05)
+        verified = client.verify_ready()
+        thread.join(timeout=2)
+        self.assertEqual(verified.image_id, TEST_IMAGE_ID)
+        self.server.close()
+        self.server = None
+        started = time.time()
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        self.assertLess(time.time() - started, 1)
+
+    def test_wrong_offline_server_uid_or_gid_is_not_retried(self):
+        self._start_server()
+        uid_client = self._client(
+            launcher_uid=os.getuid() + 1,
+            connect_retry_s=2,
+            connect_interval_s=0.05,
+        )
+        started = time.time()
+        self.assertEqual(_error_code(uid_client.verify_ready), "client_unauthorized")
+        self.assertLess(time.time() - started, 1)
+        gid_client = self._client(
+            launcher_gid=os.getgid() + 1,
+            connect_retry_s=2,
+            connect_interval_s=0.05,
+        )
+        started = time.time()
+        self.assertEqual(_error_code(gid_client.verify_ready), "client_unauthorized")
+        self.assertLess(time.time() - started, 1)
+        self.assertEqual(self.server.requests, [])
+
+    def test_invalid_offline_image_identity_is_not_retried(self):
+        self._start_server(mode="mismatch_preflight")
+        client = self._client(connect_retry_s=2, connect_interval_s=0.05)
+        started = time.time()
+        self.assertEqual(_error_code(client.verify_ready), "image_identity_mismatch")
+        self.assertLess(time.time() - started, 1)
+        self.assertTrue(self.server.requests)
+
+    def test_unsafe_offline_directory_with_missing_socket_fails_immediately(self):
+        unsafe_dir = self.root / "unsafe-offline"
+        unsafe_dir.mkdir()
+        unsafe_dir.chmod(0o777)
+        client = self._client(
+            socket_path=str(unsafe_dir / "launcher.sock"),
+            connect_retry_s=2,
+            connect_interval_s=0.05,
+        )
+        started = time.time()
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        self.assertLess(time.time() - started, 1)
+
+    def test_offline_directory_symlink_with_missing_socket_is_refused(self):
+        real_dir = self.root / "offline-real"
+        real_dir.mkdir()
+        real_dir.chmod(0o750)
+        link_dir = self.root / "offline-link"
+        link_dir.symlink_to(real_dir)
+        client = self._client(
+            socket_path=str(link_dir / "launcher.sock"),
+            connect_retry_s=2,
+            connect_interval_s=0.05,
+        )
+        started = time.time()
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        self.assertLess(time.time() - started, 1)
+        self.assertFalse(os.path.lexists(link_dir / "launcher.sock"))
+
+    def test_offline_startup_retry_rejects_non_finite_timeout_and_interval(self):
+        for retry_s in (float("nan"), float("inf"), float("-inf")):
+            self.assertEqual(
+                _error_code(self._client, connect_retry_s=retry_s),
+                "decoder_unverified",
+            )
+        for interval_s in (float("nan"), float("inf"), float("-inf")):
+            self.assertEqual(
+                _error_code(self._client, connect_interval_s=interval_s),
+                "decoder_unverified",
+            )
+
+    def test_offline_connect_timeout_is_capped_by_remaining_startup_deadline(self):
+        socket_path = str(self.socket_dir / "launcher.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(socket_path)
+        os.chmod(socket_path, 0o660)
+        client = self._client(
+            request_timeout_s=5,
+            connect_retry_s=0.3,
+            connect_interval_s=0.05,
+        )
+        recorded = []
+        original_connect = socket.socket.connect
+        original_settimeout = socket.socket.settimeout
+
+        def tracking_settimeout(sock, value):
+            recorded.append(value)
+            return original_settimeout(sock, value)
+
+        def blocking_connect(sock, path):
+            timeout = sock.gettimeout()
+            time.sleep(timeout if timeout is not None else 1)
+            raise TimeoutError()
+
+        socket.socket.settimeout = tracking_settimeout
+        socket.socket.connect = blocking_connect
+        started = time.monotonic()
+        try:
+            self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        finally:
+            socket.socket.settimeout = original_settimeout
+            socket.socket.connect = original_connect
+            server.close()
+            try:
+                os.unlink(socket_path)
+            except OSError:
+                pass
+        elapsed = time.monotonic() - started
+        self.assertTrue(recorded)
+        self.assertLessEqual(recorded[-1], 0.3)
+        self.assertLess(recorded[-1], 5)
+        self.assertLess(elapsed, 1.5)
+
+    def test_offline_client_does_not_start_another_connect_after_startup_deadline(self):
+        socket_path = str(self.socket_dir / "launcher.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(socket_path)
+        os.chmod(socket_path, 0o660)
+        client = self._client(
+            request_timeout_s=5,
+            connect_retry_s=0.25,
+            connect_interval_s=0.05,
+        )
+        attempts = []
+        original_connect = client._client._connect
+        original_socket_connect = socket.socket.connect
+
+        def tracking_connect(timeout_s=None):
+            attempts.append(time.monotonic())
+            return original_connect(timeout_s)
+
+        def blocking_connect(sock, path):
+            timeout = sock.gettimeout()
+            time.sleep(timeout if timeout is not None else 1)
+            raise TimeoutError()
+
+        client._client._connect = tracking_connect
+        socket.socket.connect = blocking_connect
+        started = time.monotonic()
+        deadline = started + 0.25
+        try:
+            self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        finally:
+            socket.socket.connect = original_socket_connect
+            server.close()
+            try:
+                os.unlink(socket_path)
+            except OSError:
+                pass
+        self.assertTrue(attempts)
+        self.assertLessEqual(attempts[-1], deadline + 0.05)
+        self.assertTrue(all(started_at <= deadline + 0.05 for started_at in attempts))
+        later = [started_at for started_at in attempts if started_at > deadline + 0.05]
+        self.assertEqual(later, [])
+
+    def test_production_launcher_and_pin_stay_separate_from_d5_retry(self):
+        from decode_launcher.identity import DEFAULT_PIN_FILE, DEFAULT_PRODUCTION_SOCKET
+        from decode_launcher.policy import OFFLINE_POLICY, PRODUCTION_POLICY
+        from sjv_decode.launcher_client import (
+            ProductionLauncherClient,
+            _isolated_launcher_client,
+        )
+
+        self.assertNotEqual(
+            PRODUCTION_POLICY.launcher_socket, OFFLINE_POLICY.launcher_socket
+        )
+        self.assertNotEqual(PRODUCTION_POLICY.identity_file, OFFLINE_POLICY.identity_file)
+        production_source = (
+            REPO_ROOT / "app/backend/sjv_decode/launcher_client.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("if production and connect_retry_s:", production_source)
+        self.assertNotIn("OFFLINE_POLICY", production_source)
+        pin_dir = self.root / "decode-pin"
+        pin_dir.mkdir()
+        pin_dir.chmod(0o750)
+        pin_path = pin_dir / "wmbusmeters-image"
+        pin_path.write_text(TEST_IMAGE_ID + "\n", encoding="ascii")
+        os.chmod(pin_path, 0o640)
+        client = _isolated_launcher_client(
+            socket_path=str(self.socket_dir / "missing-production.sock"),
+            pin_path=str(pin_path),
+            launcher_uid=os.getuid(),
+            launcher_gid=os.getgid(),
+            socket_uid=os.getuid(),
+            socket_gid=os.getgid(),
+            pin_uid=os.getuid(),
+            pin_gid=os.getgid(),
+        )
+        started = time.time()
+        self.assertEqual(_error_code(client.verify_ready), "launcher_unavailable")
+        self.assertLess(time.time() - started, 1)
+        self.assertEqual(
+            _error_code(
+                _isolated_d5_launcher_client,
+                socket_path=DEFAULT_PRODUCTION_SOCKET,
+                candidate_path=self.candidate_path,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                candidate_uid=os.getuid(),
+                candidate_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        self.assertEqual(
+            _error_code(
+                _isolated_launcher_client,
+                socket_path=str(self.socket_dir / "launcher.sock"),
+                pin_path=DEFAULT_PIN_FILE,
+                launcher_uid=os.getuid(),
+                launcher_gid=os.getgid(),
+                socket_uid=os.getuid(),
+                socket_gid=os.getgid(),
+                pin_uid=os.getuid(),
+                pin_gid=os.getgid(),
+            ),
+            "decoder_unverified",
+        )
+        parameters = inspect.signature(ProductionLauncherClient.__init__).parameters
+        self.assertEqual(tuple(parameters), ("self",))
 
     def test_missing_candidate_is_refused_before_decode(self):
         self._start_server()

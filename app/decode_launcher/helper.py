@@ -9,6 +9,7 @@ helper process credentials before sending a request.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import select
@@ -48,8 +49,10 @@ from decode_launcher.protocol import (
 )
 from decode_launcher.safe_log import configure_logging, log_event
 from decode_launcher.sockets import (
+    is_transient_connect_error,
     prepare_unix_socket,
     require_safe_directory,
+    unix_entry_missing,
     verify_unix_socket,
 )
 
@@ -74,6 +77,8 @@ HELPER_REQUEST_FIELDS = {
     "remove_container": frozenset(("op", "container_id", "run_id")),
 }
 HELPER_CONTROL_TIMEOUT_S = 5
+HELPER_STARTUP_CONNECT_RETRY_S = 30
+HELPER_STARTUP_CONNECT_INTERVAL_S = 0.1
 HELPER_MAX_CONNECTIONS = 8
 HELPER_INSPECT_BYTES = 65536
 EXISTING_RUN_OPS = frozenset(
@@ -89,6 +94,10 @@ _RUN_ID = re.compile(r"^[0-9a-f]{16}$")
 DEFAULT_HELPER_SOCKETS = {
     mode: policy.helper_socket for mode, policy in MODE_POLICIES.items()
 }
+
+
+class _HelperNotReady(Exception):
+    """Helper socket is not yet present or not yet accepting connections."""
 
 
 @dataclass
@@ -114,6 +123,8 @@ class HelperClient:
         mode,
         timeout_s=HELPER_CONTROL_TIMEOUT_S,
         policy=None,
+        startup_connect_retry_s=HELPER_STARTUP_CONNECT_RETRY_S,
+        startup_connect_interval_s=HELPER_STARTUP_CONNECT_INTERVAL_S,
     ):
         if mode not in ALLOWED_MODES:
             raise LauncherError(PROTOCOL_INVALID)
@@ -122,9 +133,23 @@ class HelperClient:
             raise LauncherError(PROTOCOL_INVALID)
         if socket_path != self.policy.helper_socket:
             raise LauncherError(PROTOCOL_INVALID)
+        if (
+            not isinstance(startup_connect_retry_s, (int, float))
+            or isinstance(startup_connect_retry_s, bool)
+            or not math.isfinite(startup_connect_retry_s)
+            or startup_connect_retry_s < 0
+            or not isinstance(startup_connect_interval_s, (int, float))
+            or isinstance(startup_connect_interval_s, bool)
+            or not math.isfinite(startup_connect_interval_s)
+            or startup_connect_interval_s <= 0
+        ):
+            raise LauncherError(PROTOCOL_INVALID)
         self.socket_path = socket_path
         self.mode = mode
         self.timeout_s = timeout_s
+        self.startup_connect_retry_s = float(startup_connect_retry_s)
+        self.startup_connect_interval_s = float(startup_connect_interval_s)
+        self._startup_connect_pending = True
 
     def cleanup_mode(self, mode):
         self._require_mode(mode)
@@ -208,14 +233,43 @@ class HelperClient:
                 conn.close()
 
     def _connect(self, timeout_s):
+        retry_s = self.startup_connect_retry_s if self._startup_connect_pending else 0
+        interval_s = self.startup_connect_interval_s
+        deadline = time.monotonic() + retry_s
+        while True:
+            if retry_s > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LauncherError(DOCKER_UNAVAILABLE)
+                attempt_timeout = timeout_s if timeout_s <= remaining else remaining
+            else:
+                attempt_timeout = timeout_s
+            try:
+                conn = self._connect_once(attempt_timeout)
+            except _HelperNotReady:
+                if retry_s <= 0:
+                    raise LauncherError(DOCKER_UNAVAILABLE) from None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise LauncherError(DOCKER_UNAVAILABLE) from None
+                time.sleep(interval_s if remaining > interval_s else remaining)
+                continue
+            self._startup_connect_pending = False
+            return conn
+
+    def _connect_once(self, timeout_s):
         directory = os.path.dirname(self.socket_path)
         try:
+            if unix_entry_missing(directory):
+                raise _HelperNotReady()
             require_safe_directory(
                 directory,
                 self.policy.helper_dir_uid,
                 self.policy.helper_dir_gid,
                 self.policy.helper_dir_mode,
             )
+            if unix_entry_missing(self.socket_path):
+                raise _HelperNotReady()
             verify_unix_socket(
                 self.socket_path,
                 self.policy.helper_socket_uid,
@@ -226,11 +280,19 @@ class HelperClient:
             try:
                 conn.settimeout(timeout_s)
                 conn.connect(self.socket_path)
+            except OSError as exc:
+                conn.close()
+                if is_transient_connect_error(exc):
+                    raise _HelperNotReady() from None
+                raise
+            try:
                 require_peer(conn, self.policy.helper_uid, self.policy.helper_gid)
                 return conn
             except Exception:
                 conn.close()
                 raise
+        except _HelperNotReady:
+            raise
         except LauncherError:
             raise LauncherError(DOCKER_UNAVAILABLE) from None
         except OSError:

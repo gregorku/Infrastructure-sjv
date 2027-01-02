@@ -16,12 +16,14 @@ handshake.
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import secrets
 import socket
 import struct
 import sys
+import time
 import weakref
 
 from sjv_decode.errors import DecodeError
@@ -36,15 +38,28 @@ from decode_launcher.identity import IdentityPolicy, is_image_id, read_image_id
 from decode_launcher.peercred import require_peer
 from decode_launcher.policy import PRODUCTION_POLICY
 from decode_launcher.protocol import MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES
-from decode_launcher.sockets import require_safe_directory, verify_unix_socket
+from decode_launcher.sockets import (
+    is_transient_connect_error,
+    require_safe_directory,
+    unix_entry_missing,
+    verify_unix_socket,
+)
 
 REQUEST_TIMEOUT_S = 5
 INSPECT_TIMEOUT_S = 5
 DECODE_TIMEOUT_S = 30
 RESPONSE_TIMEOUT_S = 5
+D5_STARTUP_CONNECT_RETRY_S = 30
+D5_STARTUP_CONNECT_INTERVAL_S = 0.1
 PREFLIGHT_OP = "preflight"
 PREFLIGHT_REQUEST_FIELDS = frozenset(("protocol", "request_id", "op"))
 _LENGTH = struct.Struct(">I")
+
+
+class _TransientLauncherUnavailable(Exception):
+    """Offline launcher socket is not yet present or not yet accepting."""
+
+
 _VERIFIED_SEAL = object()
 _MINTED_PRODUCTION_IMAGES = weakref.WeakSet()
 _PREFLIGHT_FORBIDDEN = frozenset(
@@ -241,10 +256,25 @@ class _LauncherClient:
         response_timeout_s,
         production,
         identity_missing_code="image_identity_unapproved",
+        connect_retry_s=0,
+        connect_interval_s=D5_STARTUP_CONNECT_INTERVAL_S,
     ):
         if production and policy is not PRODUCTION_POLICY:
             raise DecodeError("decoder_unverified")
         if not isinstance(identity_missing_code, str) or identity_missing_code == "":
+            raise DecodeError("decoder_unverified")
+        if production and connect_retry_s:
+            raise DecodeError("decoder_unverified")
+        if (
+            not isinstance(connect_retry_s, (int, float))
+            or isinstance(connect_retry_s, bool)
+            or not math.isfinite(connect_retry_s)
+            or connect_retry_s < 0
+            or not isinstance(connect_interval_s, (int, float))
+            or isinstance(connect_interval_s, bool)
+            or not math.isfinite(connect_interval_s)
+            or connect_interval_s <= 0
+        ):
             raise DecodeError("decoder_unverified")
         self._policy = policy
         self._identity_policy = identity_policy
@@ -254,6 +284,9 @@ class _LauncherClient:
         self._response_timeout_s = response_timeout_s
         self._production = production
         self._identity_missing_code = identity_missing_code
+        self._connect_retry_s = 0 if production else float(connect_retry_s)
+        self._connect_interval_s = float(connect_interval_s)
+        self._startup_connect_pending = self._connect_retry_s > 0
         self._verified_image = None
 
     @property
@@ -262,7 +295,6 @@ class _LauncherClient:
 
     def verify_ready(self):
         pin_id = self._read_pin()
-        self._verify_socket_path()
         request_id = secrets.token_hex(8)
         payload = {
             "protocol": PROTOCOL,
@@ -329,10 +361,8 @@ class _LauncherClient:
         return value
 
     def _exchange(self, body, timeout_s):
-        self._verify_socket_path()
-        conn = self._connect()
+        conn = self._connect_verified()
         try:
-            self._verify_server(conn)
             try:
                 conn.settimeout(self._request_timeout_s)
                 conn.sendall(_LENGTH.pack(len(body)) + body)
@@ -344,6 +374,40 @@ class _LauncherClient:
                 raise DecodeError("connection_lost") from None
         finally:
             conn.close()
+
+    def _connect_verified(self):
+        retry_s = self._connect_retry_s if self._startup_connect_pending else 0
+        interval_s = self._connect_interval_s
+        deadline = time.monotonic() + retry_s
+        while True:
+            if retry_s > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise DecodeError("launcher_unavailable")
+                attempt_timeout = (
+                    self._request_timeout_s
+                    if self._request_timeout_s <= remaining
+                    else remaining
+                )
+            else:
+                attempt_timeout = self._request_timeout_s
+            try:
+                self._verify_socket_path()
+                conn = self._connect(attempt_timeout)
+                try:
+                    self._verify_server(conn)
+                except DecodeError:
+                    conn.close()
+                    raise
+                self._startup_connect_pending = False
+                return conn
+            except _TransientLauncherUnavailable:
+                if retry_s <= 0:
+                    raise DecodeError("launcher_unavailable") from None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise DecodeError("launcher_unavailable") from None
+                time.sleep(interval_s if remaining > interval_s else remaining)
 
     def _read_pin(self):
         try:
@@ -358,6 +422,8 @@ class _LauncherClient:
     def _verify_socket_path(self):
         socket_path = self._policy.launcher_socket
         directory = os.path.dirname(socket_path)
+        if unix_entry_missing(directory):
+            raise _TransientLauncherUnavailable()
         try:
             require_safe_directory(
                 directory,
@@ -365,24 +431,32 @@ class _LauncherClient:
                 self._policy.launcher_socket_gid,
                 self._policy.launcher_dir_mode,
             )
+            if unix_entry_missing(socket_path):
+                raise _TransientLauncherUnavailable()
             verify_unix_socket(
                 socket_path,
                 self._policy.launcher_socket_uid,
                 self._policy.launcher_socket_gid,
                 self._policy.launcher_socket_mode,
             )
+        except _TransientLauncherUnavailable:
+            raise
         except LauncherError:
             raise DecodeError("launcher_unavailable") from None
         except OSError:
             raise DecodeError("launcher_unavailable") from None
 
-    def _connect(self):
+    def _connect(self, timeout_s=None):
         conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            conn.settimeout(self._request_timeout_s)
+            conn.settimeout(
+                self._request_timeout_s if timeout_s is None else timeout_s
+            )
             conn.connect(self._policy.launcher_socket)
-        except OSError:
+        except OSError as exc:
             conn.close()
+            if is_transient_connect_error(exc):
+                raise _TransientLauncherUnavailable() from None
             raise DecodeError("launcher_unavailable") from None
         return conn
 

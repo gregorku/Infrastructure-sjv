@@ -125,6 +125,9 @@ class Launcher:
         if self.require_runtime_guard:
             refuse_privileged_launcher()
             require_process_identity(self.policy)
+        # cleanup_mode must run before the launcher socket is published.
+        # HelperClient retries a missing helper socket during this startup
+        # call; a later security or identity failure still fails closed.
         self.engine.cleanup_mode(self.mode)
         server = prepare_unix_socket(
             self.socket_path,

@@ -20,6 +20,8 @@ import weakref
 
 from sjv_decode.errors import DecodeError
 from sjv_decode.launcher_client import (
+    D5_STARTUP_CONNECT_INTERVAL_S,
+    D5_STARTUP_CONNECT_RETRY_S,
     DECODE_TIMEOUT_S,
     INSPECT_TIMEOUT_S,
     REQUEST_TIMEOUT_S,
@@ -109,6 +111,8 @@ class OfflineLauncherClient:
             response_timeout_s=RESPONSE_TIMEOUT_S,
             production=False,
             identity_missing_code="candidate_identity_missing",
+            connect_retry_s=D5_STARTUP_CONNECT_RETRY_S,
+            connect_interval_s=D5_STARTUP_CONNECT_INTERVAL_S,
         )
         self._inner_verified = None
         self._verified_image = None
@@ -153,6 +157,8 @@ def _isolated_d5_launcher_client(
     inspect_timeout_s=INSPECT_TIMEOUT_S,
     decode_timeout_s=DECODE_TIMEOUT_S,
     response_timeout_s=RESPONSE_TIMEOUT_S,
+    connect_retry_s=0,
+    connect_interval_s=D5_STARTUP_CONNECT_INTERVAL_S,
 ):
     """Test-only offline IPC client. Cannot satisfy D5 or production checks.
 
@@ -202,4 +208,6 @@ def _isolated_d5_launcher_client(
         response_timeout_s=response_timeout_s,
         production=False,
         identity_missing_code="candidate_identity_missing",
+        connect_retry_s=connect_retry_s,
+        connect_interval_s=connect_interval_s,
     )
