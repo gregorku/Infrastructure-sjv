@@ -36,12 +36,12 @@ running="${STUB_DOCKER_RUNNING:-true}"
 net="${STUB_DOCKER_NET:-1}"
 networks="${STUB_DOCKER_NETWORKS:-sjv-internal}"
 ip="${STUB_DOCKER_IP-172.30.11.8}"
-secondary="${STUB_DOCKER_SECONDARY:-}"
 ipam="${STUB_DOCKER_IPAM:-}"
 ipam_present="${STUB_DOCKER_IPAM_PRESENT:-}"
 subnet="${STUB_DOCKER_SUBNET:-172.30.11.0/24}"
 gateway="${STUB_DOCKER_GATEWAY:-172.30.11.1}"
 template_error="${STUB_DOCKER_TEMPLATE_ERROR:-0}"
+inspect_fail="${STUB_DOCKER_INSPECT_FAIL:-0}"
 
 if [[ "${1:-}" == inspect && "${2:-}" == sjv-postgresql && $# -eq 2 ]]; then
     [[ "${exists}" == 1 ]] || exit 1
@@ -49,6 +49,10 @@ if [[ "${1:-}" == inspect && "${2:-}" == sjv-postgresql && $# -eq 2 ]]; then
 fi
 if [[ "${1:-}" == inspect && "${2:-}" == -f && "${4:-}" == sjv-postgresql ]]; then
     [[ "${exists}" == 1 ]] || exit 1
+    if [[ "${inspect_fail}" == 1 ]]; then
+        printf '%s\n' "Error: No such object: sjv-postgresql" >&2
+        exit 1
+    fi
     if [[ "${template_error}" == 1 && "${3}" == *IPAMConfig* ]]; then
         printf '%s\n' "Template parsing error: template: :1:23: executing \"\" at <.IPAMConfig>: range can't iterate over *network.EndpointIPAMConfig" >&2
         exit 1
@@ -61,7 +65,8 @@ if [[ "${1:-}" == inspect && "${2:-}" == -f && "${4:-}" == sjv-postgresql ]]; th
             printf '%s\n' "${networks}"
             ;;
         *SecondaryIPAddresses*)
-            [[ -z "${secondary}" ]] || printf '%s\n' "${secondary}"
+            printf '%s\n' "Template parsing error: template: :1:10: executing \"\" at <.NetworkSettings.SecondaryIPAddresses>: can't evaluate field SecondaryIPAddresses in type *network.Settings" >&2
+            exit 1
             ;;
         *'if .IPAMConfig'*)
             if [[ -n "${ipam_present}" ]]; then
@@ -116,10 +121,10 @@ decode_d5_url_run() {
         STUB_DOCKER_NET="${STUB_DOCKER_NET:-1}" \
         STUB_DOCKER_NETWORKS="${STUB_DOCKER_NETWORKS:-sjv-internal}" \
         STUB_DOCKER_IP="${STUB_DOCKER_IP-172.30.11.8}" \
-        STUB_DOCKER_SECONDARY="${STUB_DOCKER_SECONDARY:-}" \
         STUB_DOCKER_IPAM="${STUB_DOCKER_IPAM:-}" \
         STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
         STUB_DOCKER_TEMPLATE_ERROR="${STUB_DOCKER_TEMPLATE_ERROR:-0}" \
+        STUB_DOCKER_INSPECT_FAIL="${STUB_DOCKER_INSPECT_FAIL:-0}" \
         STUB_DOCKER_SUBNET="${STUB_DOCKER_SUBNET:-172.30.11.0/24}" \
         STUB_DOCKER_GATEWAY="${STUB_DOCKER_GATEWAY:-172.30.11.1}" \
         "${DECODE_D5_URL_SH}"
@@ -131,10 +136,10 @@ decode_d5_url_reset_stub() {
     STUB_DOCKER_NET=1
     STUB_DOCKER_NETWORKS=sjv-internal
     STUB_DOCKER_IP=172.30.11.8
-    STUB_DOCKER_SECONDARY=""
     STUB_DOCKER_IPAM=""
     STUB_DOCKER_IPAM_PRESENT=""
     STUB_DOCKER_TEMPLATE_ERROR=0
+    STUB_DOCKER_INSPECT_FAIL=0
     STUB_DOCKER_SUBNET=172.30.11.0/24
     STUB_DOCKER_GATEWAY=172.30.11.1
 }
@@ -160,10 +165,10 @@ decode_d5_url_run_path() {
         STUB_DOCKER_NET="${STUB_DOCKER_NET:-1}" \
         STUB_DOCKER_NETWORKS="${STUB_DOCKER_NETWORKS:-sjv-internal}" \
         STUB_DOCKER_IP="${STUB_DOCKER_IP-172.30.11.8}" \
-        STUB_DOCKER_SECONDARY="${STUB_DOCKER_SECONDARY:-}" \
         STUB_DOCKER_IPAM="${STUB_DOCKER_IPAM:-}" \
         STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
         STUB_DOCKER_TEMPLATE_ERROR="${STUB_DOCKER_TEMPLATE_ERROR:-0}" \
+        STUB_DOCKER_INSPECT_FAIL="${STUB_DOCKER_INSPECT_FAIL:-0}" \
         STUB_DOCKER_SUBNET="${STUB_DOCKER_SUBNET:-172.30.11.0/24}" \
         STUB_DOCKER_GATEWAY="${STUB_DOCKER_GATEWAY:-172.30.11.1}" \
         "${DECODE_D5_URL_SH}"
@@ -252,6 +257,10 @@ test_decode_d5_url() {
     t_check "a successful write inspects only the fixed container and network" \
         bash -c 'log="$(cat "$1")"; [[ "$log" == *"inspect sjv-postgresql"* && "$log" == *"network inspect sjv-internal"* && "$log" != *"172.21.0.4"* && "$log" != *"172.21.0.5"* ]]' \
         _ "${docker_log}"
+    t_check "a successful path returns one discovered IPv4" \
+        bash -c '(( $1 == 0 )) && grep -q "@172.30.11.8:5432/sjv$" "$2"' _ "${T_RC}" "${url_file}"
+    t_check "unsupported SecondaryIPAddresses is not inspected" \
+        bash -c 'log="$(cat "$1")"; [[ "$log" != *"SecondaryIPAddresses"* ]]' _ "${docker_log}"
 
     before="$(sha256sum < "${url_file}")"
     decode_d5_url_write_env "${env_file}" PG_DECODE_D5_PASSWORD=
@@ -389,15 +398,6 @@ test_decode_d5_url() {
     decode_d5_url_reset_stub
     decode_d5_url_run
     t_check "the URL file is restored after the multi-address check" test "${T_RC}" -eq 0
-    STUB_DOCKER_SECONDARY=172.30.11.10
-    decode_d5_url_run
-    t_check "a secondary IPv4 address is refused" \
-        bash -c '(( $1 != 0 )) && [[ "$2" == *"ambiguous"* ]]' _ "${T_RC}" "${T_OUT}"
-    t_check "a secondary IPv4 address removes the previous URL file" test ! -e "${url_file}"
-
-    decode_d5_url_reset_stub
-    decode_d5_url_run
-    t_check "the URL file is restored after the secondary-address check" test "${T_RC}" -eq 0
     STUB_DOCKER_IPAM_PRESENT=present
     STUB_DOCKER_IPAM=172.30.11.8
     decode_d5_url_run
@@ -453,11 +453,29 @@ test_decode_d5_url() {
         _ "${T_RC}" "${T_OUT}"
     t_check "a Docker inspect template error removes the previous URL file" test ! -e "${url_file}"
     t_check "a Docker inspect template error is not treated as success" \
-        bash -c '[[ "$1" != *"database URL"* || "$2" != 0 ]]' _ "${T_OUT}" "${T_RC}"
+        bash -c '(( $2 != 0 )) && [[ "$1" != *"D5 database URL file is ready"* ]]' _ "${T_OUT}" "${T_RC}"
+    t_check "a nested inspect helper error reaches the writer" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"IPv4 discovery failed"* || "$2" == *"Docker inspect of sjv-postgresql failed"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
 
     decode_d5_url_reset_stub
     decode_d5_url_run
     t_check "the URL file is restored after the template-error check" test "${T_RC}" -eq 0
+    STUB_DOCKER_INSPECT_FAIL=1
+    decode_d5_url_run
+    t_check "a Docker inspect error during endpoint discovery is refused" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"Docker inspect of sjv-postgresql failed"* || "$2" == *"IPv4 discovery failed"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "a Docker inspect error makes the writer exit non-zero" test "${T_RC}" -ne 0
+    t_check "a Docker inspect error does not print writer success" \
+        bash -c '[[ "$1" != *"D5 database URL file is ready"* ]]' _ "${T_OUT}"
+    t_check "a Docker inspect error removes the previous URL file and leaves no new file" \
+        test ! -e "${url_file}"
+    t_check "a Docker inspect error does not print the password" t_no_secret_in "${T_OUT}" "${secret}"
+
+    decode_d5_url_reset_stub
+    decode_d5_url_run
+    t_check "the URL file is restored after the inspect-error check" test "${T_RC}" -eq 0
     STUB_DOCKER_IP=172.30.11.999
     decode_d5_url_run
     t_check "an invalid discovered IPv4 is refused" \

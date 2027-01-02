@@ -139,7 +139,11 @@ decode_d5_port="${DECODE_D5_PG_PORT}"
 [[ "${decode_d5_port}" == "5432" ]] || fail "PostgreSQL port must be 5432."
 
 # shellcheck disable=SC2119 # helper accepts no arguments
-decode_d5_host="$(docker_postgres_decode_d5_ipv4)"
+if ! decode_d5_host="$(docker_postgres_decode_d5_ipv4)"; then
+    decode_d5_host=""
+    decode_d5_url_invalidate
+    fail "sjv-postgresql IPv4 discovery failed."
+fi
 [[ -n "${decode_d5_host}" ]] || fail "sjv-postgresql IPv4 address is missing."
 env_ipv4_ok "${decode_d5_host}" || fail "sjv-postgresql IPv4 address is invalid."
 
