@@ -1648,12 +1648,12 @@ static_test_decode_d5_runtime() {
             inspect_rc="$(printf "%s\n" "$inspect" | grep -nF "inspect_rc=\$?" | head -n 1 | cut -d: -f1)"
             inspect_fail="$(printf "%s\n" "$inspect" | grep -n "inspect_rc.*-ne 0" | head -n 1 | cut -d: -f1)"
             inspect_ret="$(printf "%s\n" "$inspect" | grep -nF "return 1" | tail -n 1 | cut -d: -f1)"
-            inspect_print="$(printf "%s\n" "$inspect" | grep -nF "printf '%s'" | head -n 1 | cut -d: -f1)"
+            inspect_print="$(printf "%s\n" "$inspect" | grep -nF "printf '\''%s'\''" | head -n 1 | cut -d: -f1)"
             network_assign="$(printf "%s\n" "$network" | grep -nF "docker network inspect -f" | head -n 1 | cut -d: -f1)"
             network_rc="$(printf "%s\n" "$network" | grep -nF "inspect_rc=\$?" | head -n 1 | cut -d: -f1)"
             network_fail="$(printf "%s\n" "$network" | grep -n "inspect_rc.*-ne 0" | head -n 1 | cut -d: -f1)"
             network_ret="$(printf "%s\n" "$network" | grep -nF "return 1" | tail -n 1 | cut -d: -f1)"
-            network_print="$(printf "%s\n" "$network" | grep -nF "printf '%s'" | head -n 1 | cut -d: -f1)"
+            network_print="$(printf "%s\n" "$network" | grep -nF "printf '\''%s'\''" | head -n 1 | cut -d: -f1)"
             [[ "$inspect" == *"sjv-postgresql"* && "$inspect" == *"accepts one format"* && "$inspect" != *"2>/dev/null"* && "$inspect" != *"fail "* ]] || exit 1
             [[ "$network" == *"sjv-internal"* && "$network" == *"accepts one format"* && "$network" != *"2>/dev/null"* && "$network" != *"fail "* ]] || exit 1
             [[ -n "$inspect_assign" && -n "$inspect_rc" && -n "$inspect_fail" && -n "$inspect_ret" && -n "$inspect_print" ]] || exit 1
