@@ -1629,7 +1629,7 @@ static_test_decode_d5_runtime() {
         bash -c '[[ "$1" == *"if ! decode_d5_host=\"\$(docker_postgres_decode_d5_ipv4)\""* && "$1" == *"IPv4 discovery failed"* ]]' \
         _ "${url_body}"
     t_check "URL writer invalidates the previous file before environment, mounts and Docker" \
-        bash -c 'prep="$(printf "%s\n" "$1" | grep -nF "decode_d5_url_prepare_dir" | tail -n 1 | cut -d: -f1)"; inv="$(printf "%s\n" "$1" | grep -nF "decode_d5_url_invalidate" | tail -n 1 | cut -d: -f1)"; envc="$(printf "%s\n" "$1" | grep -nF "check_environment" | tail -n 1 | cut -d: -f1)"; mounts="$(printf "%s\n" "$1" | grep -nF "require_runtime_mounts" | tail -n 1 | cut -d: -f1)"; docker_cmd="$(printf "%s\n" "$1" | grep -nF "require_command docker" | tail -n 1 | cut -d: -f1)"; [[ -n "${prep}" && -n "${inv}" && -n "${envc}" && -n "${mounts}" && -n "${docker_cmd}" && "${prep}" -lt "${inv}" && "${inv}" -lt "${envc}" && "${inv}" -lt "${mounts}" && "${inv}" -lt "${docker_cmd}" ]]' \
+        bash -c 'prep="$(printf "%s\n" "$1" | grep -nF "decode_d5_url_prepare_dir" | tail -n 1 | cut -d: -f1)"; inv="$(printf "%s\n" "$1" | grep -nE "^[[:space:]]*decode_d5_url_invalidate$" | head -n 1 | cut -d: -f1)"; envc="$(printf "%s\n" "$1" | grep -nF "check_environment" | tail -n 1 | cut -d: -f1)"; mounts="$(printf "%s\n" "$1" | grep -nF "require_runtime_mounts" | tail -n 1 | cut -d: -f1)"; docker_cmd="$(printf "%s\n" "$1" | grep -nF "require_command docker" | tail -n 1 | cut -d: -f1)"; [[ -n "${prep}" && -n "${inv}" && -n "${envc}" && -n "${mounts}" && -n "${docker_cmd}" && "${prep}" -lt "${inv}" && "${inv}" -lt "${envc}" && "${inv}" -lt "${mounts}" && "${inv}" -lt "${docker_cmd}" ]]' \
         _ "${url_body}"
     t_check "D5 URL helper inspects only sjv-postgresql on sjv-internal" \
         bash -c 'body="$(awk "/^docker_postgres_decode_d5_ipv4\\(\\)/,/^}/" "$1")"; [[ "$body" == *"sjv-postgresql"* && "$body" == *"sjv-internal"* && "$body" == *"accepts no arguments"* && "$body" != *"172.21.0.4"* && "$body" != *"172.21.0.5"* && "$body" != *"${1}"* ]]' \
@@ -1637,9 +1637,30 @@ static_test_decode_d5_runtime() {
     t_check "D5 URL helper reads IPAMConfig as a struct and does not hide inspect errors" \
         bash -c 'body="$(awk "/^docker_postgres_decode_d5_inspect_format\\(\\)/,/^}/" "$1")$(awk "/^docker_postgres_decode_d5_ipv4\\(\\)/,/^}/" "$1")"; [[ "$body" == *".IPAMConfig.IPv4Address"* || "$body" == *"with .IPAMConfig"* ]] && [[ "$body" != *"range .IPAMConfig"* && "$body" != *"SecondaryIPAddresses"* && "$body" != *"2>/dev/null || true"* && "$body" == *"Docker inspect of sjv-postgresql failed"* ]]' \
         _ "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
-    t_check "D5 URL helper checks every inspect helper status" \
-        bash -c 'body="$(awk "/^docker_postgres_decode_d5_ipv4\\(\\)/,/^}/" "$1")"; [[ "$body" == *"docker_postgres_decode_d5_inspect_format"*"|| fail"* && "$body" == *"docker_postgres_decode_d5_network_format"*"|| fail"* && "$body" != *"SecondaryIPAddresses"* ]]' \
+    t_check "D5 URL helper returns immediately on inspect or validation failure" \
+        bash -c 'body="$(awk "/^docker_postgres_decode_d5_ipv4\\(\\)/,/^}/" "$1")"; [[ "$body" == *"docker_postgres_decode_d5_inspect_format"* && "$body" == *"docker_postgres_decode_d5_network_format"* && "$body" == *"return 1"* && "$body" != *"|| fail"* && "$body" != *"SecondaryIPAddresses"* && "$body" != *"172.21.0.4"* && "$body" != *"172.21.0.5"* ]]' \
         _ "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
+    t_check "D5 inspect wrappers return a failed Docker status before any printf" \
+        bash -c '
+            inspect="$(awk "/^docker_postgres_decode_d5_inspect_format\\(\\)/,/^}/" "$1")"
+            network="$(awk "/^docker_postgres_decode_d5_network_format\\(\\)/,/^}/" "$1")"
+            inspect_assign="$(printf "%s\n" "$inspect" | grep -nF "docker inspect -f" | head -n 1 | cut -d: -f1)"
+            inspect_rc="$(printf "%s\n" "$inspect" | grep -nF "inspect_rc=\$?" | head -n 1 | cut -d: -f1)"
+            inspect_fail="$(printf "%s\n" "$inspect" | grep -n "inspect_rc.*-ne 0" | head -n 1 | cut -d: -f1)"
+            inspect_ret="$(printf "%s\n" "$inspect" | grep -nF "return 1" | tail -n 1 | cut -d: -f1)"
+            inspect_print="$(printf "%s\n" "$inspect" | grep -nF "printf '%s'" | head -n 1 | cut -d: -f1)"
+            network_assign="$(printf "%s\n" "$network" | grep -nF "docker network inspect -f" | head -n 1 | cut -d: -f1)"
+            network_rc="$(printf "%s\n" "$network" | grep -nF "inspect_rc=\$?" | head -n 1 | cut -d: -f1)"
+            network_fail="$(printf "%s\n" "$network" | grep -n "inspect_rc.*-ne 0" | head -n 1 | cut -d: -f1)"
+            network_ret="$(printf "%s\n" "$network" | grep -nF "return 1" | tail -n 1 | cut -d: -f1)"
+            network_print="$(printf "%s\n" "$network" | grep -nF "printf '%s'" | head -n 1 | cut -d: -f1)"
+            [[ "$inspect" == *"sjv-postgresql"* && "$inspect" == *"accepts one format"* && "$inspect" != *"2>/dev/null"* && "$inspect" != *"fail "* ]] || exit 1
+            [[ "$network" == *"sjv-internal"* && "$network" == *"accepts one format"* && "$network" != *"2>/dev/null"* && "$network" != *"fail "* ]] || exit 1
+            [[ -n "$inspect_assign" && -n "$inspect_rc" && -n "$inspect_fail" && -n "$inspect_ret" && -n "$inspect_print" ]] || exit 1
+            [[ -n "$network_assign" && -n "$network_rc" && -n "$network_fail" && -n "$network_ret" && -n "$network_print" ]] || exit 1
+            [[ "$inspect_assign" -le "$inspect_rc" && "$inspect_rc" -le "$inspect_fail" && "$inspect_fail" -lt "$inspect_ret" && "$inspect_ret" -lt "$inspect_print" ]] || exit 1
+            [[ "$network_assign" -le "$network_rc" && "$network_rc" -le "$network_fail" && "$network_fail" -lt "$network_ret" && "$network_ret" -lt "$network_print" ]] || exit 1
+        ' _ "${REPO_ROOT}/scripts/lib/deploy/docker.sh"
 
     local url_unit="${REPO_ROOT}/ops/systemd/sjv-decode-d5-url.service"
     local url_unit_body

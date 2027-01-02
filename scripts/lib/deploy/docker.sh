@@ -43,8 +43,10 @@
 # IPv4Address, IPv6Address and LinkLocalIPs. It is not a slice. Current
 # Docker does not provide NetworkSettings.SecondaryIPAddresses, so that
 # field is not inspected. A failed inspect template is a failure, not empty
-# success. Callers must check the helper status; a later IPv4 print must
-# never replace a failed inspect. The helper does not change containers,
+# success. The helper returns 1 immediately on inspect or validation
+# failure and does not rely on errexit or on fail() exiting the process.
+# Callers must check the helper status; a later IPv4 print must never
+# replace a failed inspect. The helper does not change containers,
 # networks or addresses.
 
 docker_require_managed_name() {
@@ -407,15 +409,16 @@ docker_postgres_set_decode_d5_password() {
 # Runs a fixed docker inspect format against sjv-postgresql.
 # A non-zero inspect status is a failure. Empty output is not treated as
 # success for that failure. Extra arguments are refused. The helper returns
-# non-zero instead of exiting, so a command-substitution caller can see the
-# failure.
+# 1 immediately after a failed inspect and never lets later output turn
+# that failure into success. It does not rely on set -e or on fail().
 docker_postgres_decode_d5_inspect_format() {
-    local format="$1" out=""
+    local format="$1" out="" inspect_rc=0
     if [[ $# -ne 1 ]]; then
         error "Decode D5 inspect helper accepts one format."
         return 1
     fi
-    if ! out="$(docker inspect -f "${format}" sjv-postgresql)"; then
+    out="$(docker inspect -f "${format}" sjv-postgresql)" || inspect_rc=$?
+    if [[ "${inspect_rc}" -ne 0 ]]; then
         error "Docker inspect of sjv-postgresql failed."
         return 1
     fi
@@ -423,13 +426,16 @@ docker_postgres_decode_d5_inspect_format() {
 }
 
 # Runs a fixed docker network inspect format against sjv-internal.
+# A non-zero inspect status is a failure. The helper returns 1 immediately
+# and never lets later output turn that failure into success.
 docker_postgres_decode_d5_network_format() {
-    local format="$1" out=""
+    local format="$1" out="" inspect_rc=0
     if [[ $# -ne 1 ]]; then
         error "Decode D5 network inspect helper accepts one format."
         return 1
     fi
-    if ! out="$(docker network inspect -f "${format}" sjv-internal)"; then
+    out="$(docker network inspect -f "${format}" sjv-internal)" || inspect_rc=$?
+    if [[ "${inspect_rc}" -ne 0 ]]; then
         error "Docker network inspect of sjv-internal failed."
         return 1
     fi
@@ -446,86 +452,155 @@ docker_postgres_decode_d5_ipv4() {
     local subnet="" gateway="" count=0 ip_count=0 host_int="" net_int="" bcast_int="" gw_int=""
     local -a seen_ips=()
 
-    [[ $# -eq 0 ]] || fail "Decode D5 endpoint helper accepts no arguments."
-    [[ "${POSTGRES_CONTAINER}" == "sjv-postgresql" ]] \
-        || fail "PostgreSQL container is not sjv-postgresql."
-    [[ "${NETWORK_INTERNAL}" == "sjv-internal" ]] \
-        || fail "Internal network is not sjv-internal."
+    if [[ $# -ne 0 ]]; then
+        error "Decode D5 endpoint helper accepts no arguments."
+        return 1
+    fi
+    if [[ "${POSTGRES_CONTAINER}" != "sjv-postgresql" ]]; then
+        error "PostgreSQL container is not sjv-postgresql."
+        return 1
+    fi
+    if [[ "${NETWORK_INTERNAL}" != "sjv-internal" ]]; then
+        error "Internal network is not sjv-internal."
+        return 1
+    fi
 
-    docker inspect sjv-postgresql >/dev/null \
-        || fail "sjv-postgresql does not exist."
-    running="$(docker_postgres_decode_d5_inspect_format '{{.State.Running}}')" \
-        || fail "Docker inspect of sjv-postgresql failed."
-    [[ "${running}" == true ]] || fail "sjv-postgresql is not running."
-    docker network inspect sjv-internal >/dev/null \
-        || fail "Docker network sjv-internal is missing."
+    if ! docker inspect sjv-postgresql >/dev/null; then
+        error "sjv-postgresql does not exist."
+        return 1
+    fi
+    if ! running="$(docker_postgres_decode_d5_inspect_format '{{.State.Running}}')"; then
+        error "Docker inspect of sjv-postgresql failed."
+        return 1
+    fi
+    if [[ "${running}" != true ]]; then
+        error "sjv-postgresql is not running."
+        return 1
+    fi
+    if ! docker network inspect sjv-internal >/dev/null; then
+        error "Docker network sjv-internal is missing."
+        return 1
+    fi
 
     # shellcheck disable=SC2016 # Docker templates must keep $name unexpanded by the shell
-    networks="$(docker_postgres_decode_d5_inspect_format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')" \
-        || fail "Docker inspect of sjv-postgresql failed."
+    if ! networks="$(docker_postgres_decode_d5_inspect_format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')"; then
+        error "Docker inspect of sjv-postgresql failed."
+        return 1
+    fi
     while IFS= read -r net || [[ -n "${net}" ]]; do
         [[ -n "${net}" ]] || continue
         count=$((count + 1))
-        [[ "${net}" == "sjv-internal" ]] \
-            || fail "sjv-postgresql is not connected only to sjv-internal."
+        if [[ "${net}" != "sjv-internal" ]]; then
+            error "sjv-postgresql is not connected only to sjv-internal."
+            return 1
+        fi
     done <<< "${networks}"
-    [[ "${count}" -eq 1 ]] \
-        || fail "sjv-postgresql network attachment is missing or ambiguous."
+    if [[ "${count}" -ne 1 ]]; then
+        error "sjv-postgresql network attachment is missing or ambiguous."
+        return 1
+    fi
 
-    ip="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{.IPAddress}}{{end}}')" \
-        || fail "Docker inspect of sjv-postgresql failed."
+    if ! ip="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{.IPAddress}}{{end}}')"; then
+        error "Docker inspect of sjv-postgresql failed."
+        return 1
+    fi
     while IFS= read -r line || [[ -n "${line}" ]]; do
         [[ -n "${line}" ]] || continue
         ip_count=$((ip_count + 1))
         seen_ips+=("${line}")
     done <<< "${ip}"
-    [[ "${ip_count}" -eq 1 ]] \
-        || fail "sjv-postgresql IPv4 address is missing or ambiguous."
+    if [[ "${ip_count}" -ne 1 ]]; then
+        error "sjv-postgresql IPv4 address is missing or ambiguous."
+        return 1
+    fi
     ip="${seen_ips[0]}"
-    [[ -n "${ip}" ]] || fail "sjv-postgresql has no IPv4 address on sjv-internal."
-    env_ipv4_ok "${ip}" || fail "sjv-postgresql IPv4 address is invalid."
+    if [[ -z "${ip}" ]]; then
+        error "sjv-postgresql has no IPv4 address on sjv-internal."
+        return 1
+    fi
+    if ! env_ipv4_ok "${ip}"; then
+        error "sjv-postgresql IPv4 address is invalid."
+        return 1
+    fi
 
-    ipam_state="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{if .IPAMConfig}}present{{else}}absent{{end}}{{end}}')" \
-        || fail "Docker inspect of sjv-postgresql failed."
+    if ! ipam_state="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{if .IPAMConfig}}present{{else}}absent{{end}}{{end}}')"; then
+        error "Docker inspect of sjv-postgresql failed."
+        return 1
+    fi
     case "${ipam_state}" in
         absent) ;;
         present)
-            ipam="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{with .IPAMConfig}}{{.IPv4Address}}{{end}}{{end}}')" \
-                || fail "Docker inspect of sjv-postgresql failed."
-            [[ -n "${ipam}" ]] || fail "sjv-postgresql IPAMConfig is missing an IPv4 address."
-            env_ipv4_ok "${ipam}" || fail "sjv-postgresql IPAMConfig IPv4 address is invalid."
-            [[ "${ipam}" == "${ip}" ]] \
-                || fail "sjv-postgresql IPAMConfig IPv4 address does not match the assigned address."
+            if ! ipam="$(docker_postgres_decode_d5_inspect_format '{{with index .NetworkSettings.Networks "sjv-internal"}}{{with .IPAMConfig}}{{.IPv4Address}}{{end}}{{end}}')"; then
+                error "Docker inspect of sjv-postgresql failed."
+                return 1
+            fi
+            if [[ -z "${ipam}" ]]; then
+                error "sjv-postgresql IPAMConfig is missing an IPv4 address."
+                return 1
+            fi
+            if ! env_ipv4_ok "${ipam}"; then
+                error "sjv-postgresql IPAMConfig IPv4 address is invalid."
+                return 1
+            fi
+            if [[ "${ipam}" != "${ip}" ]]; then
+                error "sjv-postgresql IPAMConfig IPv4 address does not match the assigned address."
+                return 1
+            fi
             ;;
         *)
-            fail "sjv-postgresql IPAMConfig state is missing or invalid."
+            error "sjv-postgresql IPAMConfig state is missing or invalid."
+            return 1
             ;;
     esac
 
-    subnet="$(docker_postgres_decode_d5_network_format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')" \
-        || fail "Docker network inspect of sjv-internal failed."
-    gateway="$(docker_postgres_decode_d5_network_format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')" \
-        || fail "Docker network inspect of sjv-internal failed."
-    env_cidr_ok "${subnet}" || fail "sjv-internal subnet is invalid."
-    env_cidr_contains_ip "${subnet}" "${ip}" \
-        || fail "sjv-postgresql IPv4 address is outside sjv-internal."
-    host_int="$(env_ipv4_to_int "${ip}")" \
-        || fail "sjv-postgresql IPv4 address is invalid."
-    net_int="$(env_ipv4_to_int "${subnet%/*}")" \
-        || fail "sjv-internal network address is invalid."
-    bcast_int="$(env_cidr_broadcast_int "${subnet}")" \
-        || fail "sjv-internal broadcast address is invalid."
-    (( host_int != net_int )) \
-        || fail "sjv-postgresql IPv4 address is the sjv-internal network address."
-    (( host_int != bcast_int )) \
-        || fail "sjv-postgresql IPv4 address is the sjv-internal broadcast address."
+    if ! subnet="$(docker_postgres_decode_d5_network_format '{{range .IPAM.Config}}{{.Subnet}}{{end}}')"; then
+        error "Docker network inspect of sjv-internal failed."
+        return 1
+    fi
+    if ! gateway="$(docker_postgres_decode_d5_network_format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')"; then
+        error "Docker network inspect of sjv-internal failed."
+        return 1
+    fi
+    if ! env_cidr_ok "${subnet}"; then
+        error "sjv-internal subnet is invalid."
+        return 1
+    fi
+    if ! env_cidr_contains_ip "${subnet}" "${ip}"; then
+        error "sjv-postgresql IPv4 address is outside sjv-internal."
+        return 1
+    fi
+    if ! host_int="$(env_ipv4_to_int "${ip}")"; then
+        error "sjv-postgresql IPv4 address is invalid."
+        return 1
+    fi
+    if ! net_int="$(env_ipv4_to_int "${subnet%/*}")"; then
+        error "sjv-internal network address is invalid."
+        return 1
+    fi
+    if ! bcast_int="$(env_cidr_broadcast_int "${subnet}")"; then
+        error "sjv-internal broadcast address is invalid."
+        return 1
+    fi
+    if (( host_int == net_int )); then
+        error "sjv-postgresql IPv4 address is the sjv-internal network address."
+        return 1
+    fi
+    if (( host_int == bcast_int )); then
+        error "sjv-postgresql IPv4 address is the sjv-internal broadcast address."
+        return 1
+    fi
     if env_ipv4_ok "${gateway}"; then
-        gw_int="$(env_ipv4_to_int "${gateway}")" \
-            || fail "sjv-internal gateway address is invalid."
-        (( host_int != gw_int )) \
-            || fail "sjv-postgresql IPv4 address is the sjv-internal gateway."
+        if ! gw_int="$(env_ipv4_to_int "${gateway}")"; then
+            error "sjv-internal gateway address is invalid."
+            return 1
+        fi
+        if (( host_int == gw_int )); then
+            error "sjv-postgresql IPv4 address is the sjv-internal gateway."
+            return 1
+        fi
     fi
     printf '%s\n' "${ip}"
+    return 0
 }
 
 # One-shot mosquitto_passwd -U inside the pinned Mosquitto image.

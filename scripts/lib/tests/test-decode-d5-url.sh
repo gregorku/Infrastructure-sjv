@@ -42,6 +42,7 @@ subnet="${STUB_DOCKER_SUBNET:-172.30.11.0/24}"
 gateway="${STUB_DOCKER_GATEWAY:-172.30.11.1}"
 template_error="${STUB_DOCKER_TEMPLATE_ERROR:-0}"
 inspect_fail="${STUB_DOCKER_INSPECT_FAIL:-0}"
+fail_after_output="${STUB_DOCKER_FAIL_AFTER_OUTPUT:-0}"
 
 if [[ "${1:-}" == inspect && "${2:-}" == sjv-postgresql && $# -eq 2 ]]; then
     [[ "${exists}" == 1 ]] || exit 1
@@ -87,6 +88,9 @@ if [[ "${1:-}" == inspect && "${2:-}" == -f && "${4:-}" == sjv-postgresql ]]; th
             exit 1
             ;;
     esac
+    if [[ "${fail_after_output}" == 1 ]]; then
+        exit 1
+    fi
     exit 0
 fi
 if [[ "${1:-}" == network && "${2:-}" == inspect && "${3:-}" == sjv-internal && $# -eq 3 ]]; then
@@ -106,6 +110,9 @@ if [[ "${1:-}" == network && "${2:-}" == inspect && "${3:-}" == -f && "${5:-}" =
             exit 1
             ;;
     esac
+    if [[ "${fail_after_output}" == 1 ]]; then
+        exit 1
+    fi
     exit 0
 fi
 exit 1
@@ -125,6 +132,7 @@ decode_d5_url_run() {
         STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
         STUB_DOCKER_TEMPLATE_ERROR="${STUB_DOCKER_TEMPLATE_ERROR:-0}" \
         STUB_DOCKER_INSPECT_FAIL="${STUB_DOCKER_INSPECT_FAIL:-0}" \
+        STUB_DOCKER_FAIL_AFTER_OUTPUT="${STUB_DOCKER_FAIL_AFTER_OUTPUT:-0}" \
         STUB_DOCKER_SUBNET="${STUB_DOCKER_SUBNET:-172.30.11.0/24}" \
         STUB_DOCKER_GATEWAY="${STUB_DOCKER_GATEWAY:-172.30.11.1}" \
         "${DECODE_D5_URL_SH}"
@@ -140,6 +148,7 @@ decode_d5_url_reset_stub() {
     STUB_DOCKER_IPAM_PRESENT=""
     STUB_DOCKER_TEMPLATE_ERROR=0
     STUB_DOCKER_INSPECT_FAIL=0
+    STUB_DOCKER_FAIL_AFTER_OUTPUT=0
     STUB_DOCKER_SUBNET=172.30.11.0/24
     STUB_DOCKER_GATEWAY=172.30.11.1
 }
@@ -169,9 +178,95 @@ decode_d5_url_run_path() {
         STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
         STUB_DOCKER_TEMPLATE_ERROR="${STUB_DOCKER_TEMPLATE_ERROR:-0}" \
         STUB_DOCKER_INSPECT_FAIL="${STUB_DOCKER_INSPECT_FAIL:-0}" \
+        STUB_DOCKER_FAIL_AFTER_OUTPUT="${STUB_DOCKER_FAIL_AFTER_OUTPUT:-0}" \
         STUB_DOCKER_SUBNET="${STUB_DOCKER_SUBNET:-172.30.11.0/24}" \
         STUB_DOCKER_GATEWAY="${STUB_DOCKER_GATEWAY:-172.30.11.1}" \
         "${DECODE_D5_URL_SH}"
+}
+
+# Calls the endpoint helper in the same command-substitution context as the
+# URL writer. fail() is replaced with a version that only prints and returns
+# 1, so a helper that continues after failure would leak an IPv4 and exit 0.
+decode_d5_url_ipv4_with_returning_fail() {
+    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" PATH="${stub_dir}:${PATH}" \
+        STUB_DOCKER_LOG="${docker_log}" \
+        STUB_DOCKER_EXISTS="${STUB_DOCKER_EXISTS:-1}" \
+        STUB_DOCKER_RUNNING="${STUB_DOCKER_RUNNING:-true}" \
+        STUB_DOCKER_NET="${STUB_DOCKER_NET:-1}" \
+        STUB_DOCKER_NETWORKS="${STUB_DOCKER_NETWORKS:-sjv-internal}" \
+        STUB_DOCKER_IP="${STUB_DOCKER_IP-172.30.11.8}" \
+        STUB_DOCKER_IPAM="${STUB_DOCKER_IPAM:-}" \
+        STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
+        STUB_DOCKER_TEMPLATE_ERROR="${STUB_DOCKER_TEMPLATE_ERROR:-0}" \
+        STUB_DOCKER_INSPECT_FAIL="${STUB_DOCKER_INSPECT_FAIL:-0}" \
+        STUB_DOCKER_FAIL_AFTER_OUTPUT="${STUB_DOCKER_FAIL_AFTER_OUTPUT:-0}" \
+        STUB_DOCKER_SUBNET="${STUB_DOCKER_SUBNET:-172.30.11.0/24}" \
+        STUB_DOCKER_GATEWAY="${STUB_DOCKER_GATEWAY:-172.30.11.1}" \
+        bash --noprofile --norc -c '
+            set +e
+            source "$1/scripts/config.sh"
+            source "$1/scripts/lib/logging.sh"
+            source "$1/scripts/lib/common.sh"
+            source "$1/scripts/lib/env/env.sh"
+            source "$1/scripts/lib/deploy/docker.sh"
+            fail() { error "$*"; return 1; }
+            ip=""
+            if ! ip="$(docker_postgres_decode_d5_ipv4)"; then
+                exit 1
+            fi
+            printf "%s\n" "${ip}"
+            exit 0
+        ' _ "${REPO_ROOT}"
+}
+
+# Calls both inspect wrappers in command substitution under if !, with fail()
+# that only prints and returns 1. A wrapper that printed captured output and
+# returned 0 after a failed inspect would leak the IPv4 or subnet.
+decode_d5_url_wrappers_fail_after_output() {
+    t_run env NO_COLOR=1 SJV_TEST_BASE_DIR="${test_base}" PATH="${stub_dir}:${PATH}" \
+        STUB_DOCKER_LOG="${docker_log}" \
+        STUB_DOCKER_EXISTS="${STUB_DOCKER_EXISTS:-1}" \
+        STUB_DOCKER_RUNNING="${STUB_DOCKER_RUNNING:-true}" \
+        STUB_DOCKER_NET="${STUB_DOCKER_NET:-1}" \
+        STUB_DOCKER_NETWORKS="${STUB_DOCKER_NETWORKS:-sjv-internal}" \
+        STUB_DOCKER_IP="${STUB_DOCKER_IP-172.30.11.8}" \
+        STUB_DOCKER_IPAM="${STUB_DOCKER_IPAM:-}" \
+        STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
+        STUB_DOCKER_TEMPLATE_ERROR="${STUB_DOCKER_TEMPLATE_ERROR:-0}" \
+        STUB_DOCKER_INSPECT_FAIL="${STUB_DOCKER_INSPECT_FAIL:-0}" \
+        STUB_DOCKER_FAIL_AFTER_OUTPUT="${STUB_DOCKER_FAIL_AFTER_OUTPUT:-0}" \
+        STUB_DOCKER_SUBNET="${STUB_DOCKER_SUBNET:-172.30.11.0/24}" \
+        STUB_DOCKER_GATEWAY="${STUB_DOCKER_GATEWAY:-172.30.11.1}" \
+        bash --noprofile --norc -c '
+            set +e
+            source "$1/scripts/config.sh"
+            source "$1/scripts/lib/logging.sh"
+            source "$1/scripts/lib/common.sh"
+            source "$1/scripts/lib/env/env.sh"
+            source "$1/scripts/lib/deploy/docker.sh"
+            fail() { error "$*"; return 1; }
+            inspect_out=""
+            network_out=""
+            inspect_rc=0
+            network_rc=0
+            if ! inspect_out="$(docker_postgres_decode_d5_inspect_format "{{with index .NetworkSettings.Networks \"sjv-internal\"}}{{.IPAddress}}{{end}}")"; then
+                inspect_rc=1
+            fi
+            if ! network_out="$(docker_postgres_decode_d5_network_format "{{range .IPAM.Config}}{{.Subnet}}{{end}}")"; then
+                network_rc=1
+            fi
+            printf "inspect_rc=%s\n" "${inspect_rc}"
+            printf "network_rc=%s\n" "${network_rc}"
+            printf "inspect_out=%s\n" "${inspect_out}"
+            printf "network_out=%s\n" "${network_out}"
+            if [[ "${inspect_rc}" -eq 0 || "${network_rc}" -eq 0 ]]; then
+                exit 0
+            fi
+            if [[ -n "${inspect_out}" || -n "${network_out}" ]]; then
+                exit 0
+            fi
+            exit 1
+        ' _ "${REPO_ROOT}"
 }
 
 decode_d5_url_verify_unit() {
@@ -472,10 +567,45 @@ test_decode_d5_url() {
     t_check "a Docker inspect error removes the previous URL file and leaves no new file" \
         test ! -e "${url_file}"
     t_check "a Docker inspect error does not print the password" t_no_secret_in "${T_OUT}" "${secret}"
+    t_check "a Docker inspect error does not print the URL" \
+        bash -c '[[ "$1" != *"postgresql://"* ]]' _ "${T_OUT}"
 
     decode_d5_url_reset_stub
     decode_d5_url_run
     t_check "the URL file is restored after the inspect-error check" test "${T_RC}" -eq 0
+    : > "${docker_log}"
+    STUB_DOCKER_INSPECT_FAIL=1
+    decode_d5_url_ipv4_with_returning_fail
+    t_check "a returning fail() still makes endpoint discovery exit non-zero" \
+        test "${T_RC}" -ne 0
+    t_check "a returning fail() does not leak a discovered IPv4" \
+        bash -c '[[ "$1" != *"172.30.11.8"* && "$1" != *"172.21.0.4"* && "$1" != *"172.21.0.5"* ]]' \
+        _ "${T_OUT}"
+    t_check "a returning fail() uses only the stub Docker command" \
+        bash -c 'log="$(cat "$1")"; [[ "$log" == *"inspect"* && "$log" != *"172.21.0.4"* ]]' \
+        _ "${docker_log}"
+
+    decode_d5_url_reset_stub
+    decode_d5_url_run
+    t_check "the URL file is restored after the returning-fail check" test "${T_RC}" -eq 0
+    decode_d5_url_reset_stub
+    STUB_DOCKER_FAIL_AFTER_OUTPUT=1
+    decode_d5_url_wrappers_fail_after_output
+    t_check "inspect wrappers return non-zero after Docker prints output and then fails" \
+        bash -c '(( $1 != 0 )) && [[ "$2" == *"inspect_rc=1"* && "$2" == *"network_rc=1"* ]]' \
+        _ "${T_RC}" "${T_OUT}"
+    t_check "inspect wrappers do not return partial Docker output as a valid IPv4" \
+        bash -c '[[ "$1" == *"inspect_out="* && "$1" != *"inspect_out=172.30.11.8"* && "$1" != *"network_out=172.30.11.0/24"* ]]' \
+        _ "${T_OUT}"
+    decode_d5_url_run
+    t_check "a Docker inspect that prints IPv4 and then fails does not create database.url" \
+        bash -c '(( $1 != 0 )) && [[ ! -e "$2" ]]' _ "${T_RC}" "${url_file}"
+    t_check "a Docker inspect that prints IPv4 and then fails does not print the password or URL" \
+        bash -c '[[ "$1" != *"$2"* && "$1" != *"postgresql://"* ]]' _ "${T_OUT}" "${secret}"
+
+    decode_d5_url_reset_stub
+    decode_d5_url_run
+    t_check "the URL file is restored after the fail-after-output check" test "${T_RC}" -eq 0
     STUB_DOCKER_IP=172.30.11.999
     decode_d5_url_run
     t_check "an invalid discovered IPv4 is refused" \
