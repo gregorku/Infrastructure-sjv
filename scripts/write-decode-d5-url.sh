@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
+set -Eeuo pipefail
 # Writes the D5 database URL file from runtime .env and the live
 # sjv-postgresql address on sjv-internal. Host and port are never taken
 # from arguments or from PG_DECODE_D5_HOST / PG_DECODE_D5_PORT.
 # Never enable xtrace: the password must not land in logs or process arguments.
-set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/config.sh
 source "${SCRIPT_DIR}/config.sh"
@@ -54,6 +54,7 @@ case "${1:-}" in
 esac
 [[ $# -eq 0 ]] || fail "This script accepts no arguments."
 
+require_root
 print_header "Decode D5 database URL file"
 
 decode_d5_url_require_existing_dir() {
@@ -137,6 +138,7 @@ decode_d5_port="${DECODE_D5_PG_PORT}"
 [[ -n "${decode_d5_db}" ]] || fail "PG_DB is missing."
 [[ "${decode_d5_port}" == "5432" ]] || fail "PostgreSQL port must be 5432."
 
+# shellcheck disable=SC2119 # helper accepts no arguments
 decode_d5_host="$(docker_postgres_decode_d5_ipv4)"
 [[ -n "${decode_d5_host}" ]] || fail "sjv-postgresql IPv4 address is missing."
 env_ipv4_ok "${decode_d5_host}" || fail "sjv-postgresql IPv4 address is invalid."

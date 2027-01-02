@@ -135,7 +135,9 @@ test_decode_d5_systemd_install() {
     t_check "the installer calls systemctl daemon-reload" \
         bash -c '[[ "$(cat "$1")" == "daemon-reload" ]]' _ "${systemctl_log}"
     t_check "the installer never calls enable, start or restart" \
-        bash -c 'log="$(cat "$1")"$'\n'"$(cat "$2")"; [[ "$log" != *"enable"* && "$log" != *" start"* && "$log" != *"restart"* && "$log" != *"start "* ]]' \
+        bash -c 'log="$(cat "$1")
+$(cat "$2")"
+[[ "$log" != *"enable"* && "$log" != *" start"* && "$log" != *"restart"* && "$log" != *"start "* ]]' \
         _ "${install_log}" "${systemctl_log}"
     t_check "the installer writes units only under the test directory" \
         bash -c '[[ "$1" == *"$2/etc/systemd/system/sjv-decode-d5-url.service"* && "$1" == *"$2/etc/systemd/system/sjv-decode-d5.service"* ]]' \

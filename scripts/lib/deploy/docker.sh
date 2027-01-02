@@ -445,6 +445,7 @@ docker_postgres_decode_d5_ipv4() {
     docker network inspect sjv-internal >/dev/null \
         || fail "Docker network sjv-internal is missing."
 
+    # shellcheck disable=SC2016 # Docker templates must keep $name unexpanded by the shell
     networks="$(docker_postgres_decode_d5_inspect_format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}')"
     while IFS= read -r net || [[ -n "${net}" ]]; do
         [[ -n "${net}" ]] || continue
@@ -565,12 +566,14 @@ docker_mqtt_users() {
         || fail "sjv-mqtt-admin is missing or is not an internal network."
     internal="$(docker network inspect --format '{{.Internal}}' sjv-mqtt-admin 2>/dev/null || true)"
     [[ "${internal}" == true ]] || fail "sjv-mqtt-admin is missing or is not an internal network."
+    # shellcheck disable=SC2016 # Docker templates must keep $name unexpanded by the shell
     mosq_nets="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' sjv-mosquitto 2>/dev/null || true)"
     printf '%s\n' "${mosq_nets}" | grep -qx 'sjv-mqtt-admin' \
         || fail "sjv-mosquitto is not attached to sjv-mqtt-admin."
     printf '%s\n' "${mosq_nets}" | grep -qx 'sjv-internal' \
         || fail "sjv-mosquitto is not attached to sjv-internal."
     if docker inspect sjv-postgresql >/dev/null 2>&1; then
+        # shellcheck disable=SC2016 # Docker templates must keep $name unexpanded by the shell
         pg_nets="$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' sjv-postgresql 2>/dev/null || true)"
         [[ -n "${pg_nets}" ]] || fail "sjv-postgresql network membership is ambiguous."
         if printf '%s\n' "${pg_nets}" | grep -qx 'sjv-mqtt-admin'; then

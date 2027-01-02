@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
+set -Eeuo pipefail
 # Installs the D5 systemd units from the Git checkout into the unit
 # directory. Intended only for the Debian Incus container that runs SJV.
 # Copies both units as root:root mode 0644 and reloads systemd. Does not
 # enable, start or restart any unit and does not change other services.
-set -Eeuo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/config.sh
 source "${SCRIPT_DIR}/config.sh"

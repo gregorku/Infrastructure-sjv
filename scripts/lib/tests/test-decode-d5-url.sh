@@ -35,7 +35,7 @@ exists="${STUB_DOCKER_EXISTS:-1}"
 running="${STUB_DOCKER_RUNNING:-true}"
 net="${STUB_DOCKER_NET:-1}"
 networks="${STUB_DOCKER_NETWORKS:-sjv-internal}"
-ip="${STUB_DOCKER_IP:-172.30.11.8}"
+ip="${STUB_DOCKER_IP-172.30.11.8}"
 secondary="${STUB_DOCKER_SECONDARY:-}"
 ipam="${STUB_DOCKER_IPAM:-}"
 ipam_present="${STUB_DOCKER_IPAM_PRESENT:-}"
@@ -115,7 +115,7 @@ decode_d5_url_run() {
         STUB_DOCKER_RUNNING="${STUB_DOCKER_RUNNING:-true}" \
         STUB_DOCKER_NET="${STUB_DOCKER_NET:-1}" \
         STUB_DOCKER_NETWORKS="${STUB_DOCKER_NETWORKS:-sjv-internal}" \
-        STUB_DOCKER_IP="${STUB_DOCKER_IP:-172.30.11.8}" \
+        STUB_DOCKER_IP="${STUB_DOCKER_IP-172.30.11.8}" \
         STUB_DOCKER_SECONDARY="${STUB_DOCKER_SECONDARY:-}" \
         STUB_DOCKER_IPAM="${STUB_DOCKER_IPAM:-}" \
         STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
@@ -159,7 +159,7 @@ decode_d5_url_run_path() {
         STUB_DOCKER_RUNNING="${STUB_DOCKER_RUNNING:-true}" \
         STUB_DOCKER_NET="${STUB_DOCKER_NET:-1}" \
         STUB_DOCKER_NETWORKS="${STUB_DOCKER_NETWORKS:-sjv-internal}" \
-        STUB_DOCKER_IP="${STUB_DOCKER_IP:-172.30.11.8}" \
+        STUB_DOCKER_IP="${STUB_DOCKER_IP-172.30.11.8}" \
         STUB_DOCKER_SECONDARY="${STUB_DOCKER_SECONDARY:-}" \
         STUB_DOCKER_IPAM="${STUB_DOCKER_IPAM:-}" \
         STUB_DOCKER_IPAM_PRESENT="${STUB_DOCKER_IPAM_PRESENT:-}" \
@@ -204,7 +204,7 @@ test_decode_d5_url() {
     local noawk_dir="${url_parent}/noawk-bin"
     local nodocker_path="" noawk_path=""
     local -a url_cmds=(
-        bash env awk base64 cmp cp date find findmnt flock head install
+        bash env awk base64 cmp cp date dirname find findmnt flock head install
         mktemp sort stat tr chmod mv rm cat grep ln mkdir
     )
 
@@ -315,7 +315,7 @@ test_decode_d5_url() {
 
     decode_d5_url_run
     t_check "the URL file is restored after the missing-Docker check" test "${T_RC}" -eq 0
-    decode_d5_url_make_path "${noawk_dir}" bash env base64 cmp cp date find findmnt flock \
+    decode_d5_url_make_path "${noawk_dir}" bash env base64 cmp cp date dirname find findmnt flock \
         head install mktemp sort stat tr chmod mv rm cat grep ln mkdir
     noawk_path="${noawk_dir}"
     decode_d5_url_run_path "${noawk_path}"
@@ -367,7 +367,7 @@ test_decode_d5_url() {
     decode_d5_url_run
     t_check "a missing sjv-internal network is refused" \
         bash -c '(( $1 != 0 )) && [[ "$2" == *"sjv-internal is missing"* ]]' _ "${T_RC}" "${T_OUT}"
-    t_check "a missing internal network removes the previous URL file" test ! -e "${url_file}"
+    t_check "a missing sjv-internal attachment drops the previous URL file" test ! -e "${url_file}"
 
     decode_d5_url_reset_stub
     decode_d5_url_run
@@ -375,7 +375,7 @@ test_decode_d5_url() {
     STUB_DOCKER_NETWORKS=$'sjv-internal\nsjv-proxy'
     decode_d5_url_run
     t_check "an extra container network is refused" bash -c '(( $1 != 0 ))' _ "${T_RC}"
-    t_check "an extra container network removes the previous URL file" test ! -e "${url_file}"
+    t_check "an extra container attachment drops the previous URL file" test ! -e "${url_file}"
 
     decode_d5_url_reset_stub
     decode_d5_url_run
